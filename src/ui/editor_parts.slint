@@ -51,18 +51,23 @@ export component Band inherits Rectangle {
 /// has one. A click takes the keyboard first, as a button does (`FocusSink`).
 export component Mark inherits Rectangle {
   in property <bool> copy;
+  /// A delete mark pressed once, where that is how deleting goes: it says "delete" in red, and
+  /// the next press deletes. Its own width, wider, from its right edge.
+  in property <bool> armed;
   /// What the row is, for the accessible name: "copy this rule", "delete this fixture".
   in property <string> what: "rule";
   out property <bool> has-hover: touch.has-hover;
   callback clicked;
 
-  width: 20px;
+  width: root.armed ? 52px : 20px;
   height: 20px;
-  background: touch.pressed ? Wf.face-pressed : touch.has-hover ? Wf.face-hover : Wf.sheet;
+  background: root.armed ? (touch.pressed ? Wf.panic-pressed : touch.has-hover ? Wf.panic-hover : Wf.panic)
+    : touch.pressed ? Wf.face-pressed : touch.has-hover ? Wf.face-hover : Wf.sheet;
   border-width: 2px;
-  border-color: Wf.edge;
+  border-color: root.armed ? Wf.panic : Wf.edge;
   accessible-role: button;
-  accessible-label: (root.copy ? "copy this " : "delete this ") + root.what;
+  accessible-label: root.armed ? "really delete this " + root.what
+    : (root.copy ? "copy this " : "delete this ") + root.what;
   accessible-action-default => {
     root.clicked();
   }
@@ -85,9 +90,9 @@ export component Mark inherits Rectangle {
     border-color: Wf.edge;
   }
   if !root.copy: Text {
-    text: "×";
-    color: Wf.ink;
-    font-size: 14px;
+    text: root.armed ? "delete" : "×";
+    color: root.armed ? Wf.on-panic : Wf.ink;
+    font-size: root.armed ? 12px : 14px;
     font-weight: 700;
     horizontal-alignment: center;
     vertical-alignment: center;

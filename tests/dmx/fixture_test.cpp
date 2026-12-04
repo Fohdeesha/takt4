@@ -271,3 +271,29 @@ TEST_CASE("hue, saturation and value survive the trip back", "[dmx][color]") {
         CHECK(saturation == 0.0);
     }
 }
+
+TEST_CASE("a built-in mode is named without its ch, and its channels are counted in words",
+          "[dmx][fixture]") {
+    using takt4::dmx::channelsLabel;
+    using takt4::dmx::modeLabel;
+    CHECK(modeLabel("LED par (6ch)") == "LED par");
+    CHECK(modeLabel("dimmer (1ch)") == "dimmer");
+    CHECK(modeLabel("moving head 16-bit (12ch)") == "moving head 16-bit");
+    // Anything else as it is: no space before it, no number, a word that is not "ch".
+    CHECK(modeLabel("LED par(6ch)") == "LED par(6ch)");
+    CHECK(modeLabel("LED par (ch)") == "LED par (ch)");
+    CHECK(modeLabel("LED par (6 ch)") == "LED par (6 ch)");
+    CHECK(modeLabel("custom (the channels below)") == "custom (the channels below)");
+    CHECK(modeLabel("") == "");
+    // Every built-in mode has one to drop, and keeps a name.
+    for (const takt4::dmx::FixtureMode& mode : takt4::dmx::builtinModes()) {
+        INFO(mode.name);
+        CHECK(modeLabel(mode.name) != mode.name);
+        CHECK_FALSE(modeLabel(mode.name).empty());
+    }
+
+    CHECK(channelsLabel("1") == "1 channel");
+    CHECK(channelsLabel("12") == "12 channels");
+    CHECK(channelsLabel("16 + 16") == "16 + 16 channels");
+    CHECK(channelsLabel("").empty());
+}

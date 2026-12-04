@@ -1637,8 +1637,10 @@ export component RulesWindow inherits Window {
                       root.trigger-picked(index);
                     }
                   }
+                  // A Euclidean pattern's two numbers are its steps and its hits: "every 8 with
+                  // 3" named neither.
                   if root.trigger-takes-every: Word {
-                    text: "every";
+                    text: root.trigger-takes-pulses ? "steps" : "every";
                   }
                   // Two digits at most, so 52 px: A's first row is the widest the editor has.
                   if root.trigger-takes-every: Count {
@@ -1655,7 +1657,7 @@ export component RulesWindow inherits Window {
                     }
                   }
                   if root.trigger-takes-pulses: Word {
-                    text: "with";
+                    text: "hits";
                   }
                   if root.trigger-takes-pulses: Count {
                     width: 64px;
@@ -1722,6 +1724,7 @@ export component RulesWindow inherits Window {
                   VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
+                    min-width: 52px; // whole, however narrow: the prose beside them gives way first
                     Btn {
                       text: "÷2";
                       font-size: 18px;
@@ -1734,6 +1737,7 @@ export component RulesWindow inherits Window {
                   VerticalLayout {
                     alignment: center;
                     horizontal-stretch: 0;
+                    min-width: 52px; // whole, however narrow: the prose beside them gives way first
                     Btn {
                       text: "×2";
                       font-size: 18px;
@@ -2664,6 +2668,13 @@ export component RulesWindow inherits Window {
                       }
                       if slot.takes-pool && slot.is-color: Rectangle { horizontal-stretch: 1; }
 
+                      // A word before the box: its placeholder said what it held, and went as
+                      // soon as it held something. Not in the OSC value's row, whose "send a
+                      // value" tick leaves the box no room for it: there it squeezed the box to a
+                      // digit and cut the tick's words.
+                      if slot.takes-pool && !slot.is-color && !slot.is-list && !slot.is-osc-value: Word {
+                        text: "range";
+                      }
                       // Empty while the number is still to be chosen: a default range showing here
                       // read as one chosen.
                       if slot.takes-pool && !slot.is-color && !slot.is-list: Entry {
@@ -2770,6 +2781,9 @@ export component RulesWindow inherits Window {
                         }
                       }
 
+                      if slot.is-weighted: Word {
+                        text: slot.is-clip ? "clip:weight" : "value:weight";
+                      }
                       if slot.is-weighted: Entry {
                         value: slot.wanting ? "" : slot.weights;
                         placeholder: slot.wanting ? "choose them, 7:3, 12:1"
@@ -3237,7 +3251,7 @@ export component RulesWindow inherits Window {
                   height: 18px;
                   spacing: 10px;
                   Rectangle {
-                    width: 118px;
+                    width: 140px;
                     horizontal-stretch: 0;
                   }
                   Word {
@@ -3247,7 +3261,9 @@ export component RulesWindow inherits Window {
                 for row[index] in root.remote-rows: HorizontalLayout {
                   height: 34px;
                   spacing: 10px;
+                  // 140 px, wider than the other sections' labels: "enabled while held" whole.
                   RowLabel {
+                    width: 140px;
                     text: row.label;
                   }
                   // A control in mono, a state in words, as the main window's MIDI row says them.

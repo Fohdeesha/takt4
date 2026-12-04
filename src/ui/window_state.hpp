@@ -197,6 +197,10 @@ struct TimingView {
     std::string reading;
     std::string detail;
     std::string note;
+    /// `note` as the tempo banner says it, in its half of the window — about 58 characters — where
+    /// the note is longer than that; empty where the note itself fits. With the inputs folded the
+    /// banner is the only place it is seen, and it was cut to "…is not o…".
+    std::string bannerNote;
     /// What stops the source, in full, on a red line of its own under the row — a CDJ port
     /// another program holds, Link's discovery that cannot be heard — where the reading says it
     /// in a few words. At the reading's width the end of it, which is what to do, was cut off.
@@ -312,6 +316,14 @@ std::string describePair(const audio::InputDevice& device, int first);
 
 /// One decimal place or two, without disturbing any stream's flags.
 std::string fixed(double value, int places);
+
+/// What an output's row says when it is set further ahead than a cue can be sent: at `bpm`, with
+/// the beats reaching the outputs `heardAfter` seconds after they were in the music, a beat is
+/// fired at most two beats past the last one heard (`output::BeatScheduler::kMaxAhead`), so no
+/// more than that, less `heardAfter`, ahead of its moment. Empty where `delaySeconds` is within
+/// it, and where there is no tempo to judge by; the times to 10 ms. At 174 BPM an output set
+/// 900 ms early had every cue about 270 ms late, and its row said nothing.
+std::string lateNote(double delaySeconds, double bpm, double heardAfter);
 
 /// The version as the status bar's corner shows it, on two lines: the version, and under it
 /// "release" for a release or "dev" for a build between releases.

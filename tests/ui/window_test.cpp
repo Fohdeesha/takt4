@@ -669,10 +669,13 @@ TEST_CASE("a mixed rig's output rows fit the window at its narrowest", "[ui]") {
     INFO("headings at y=" << headingY << ": " << Catch::Detail::stringify(headings));
     // on, name, protocol, host / device, port, this output's own delay
     REQUIRE(headings.size() == 6);
-    const auto checkRow = [&](std::size_t index, std::vector<std::size_t> columns) {
+    const auto boxesOf = [&](std::size_t index) {
         const int middle = (rows[index].first + rows[index].second) / 2;
-        const std::vector<std::pair<int, int>> boxes = inkAlong(shot, middle, 20, 505, kSheet, 2);
-        INFO("row " << index << " at y=" << middle << ": " << Catch::Detail::stringify(boxes));
+        return inkAlong(shot, middle, 20, 505, kSheet, 2);
+    };
+    const auto checkRow = [&](std::size_t index, std::vector<std::size_t> columns) {
+        const std::vector<std::pair<int, int>> boxes = boxesOf(index);
+        INFO("row " << index << ": " << Catch::Detail::stringify(boxes));
         REQUIRE(boxes.size() >= columns.size());
         for (std::size_t c = 0; c < columns.size(); ++c) {
             const std::size_t h = columns[c];
@@ -684,7 +687,20 @@ TEST_CASE("a mixed rig's output rows fit the window at its narrowest", "[ui]") {
     // The tick, the name, the protocol, the host and the port under their headings.
     checkRow(0, {0, 1, 2, 3, 4}); // an OSC row
     checkRow(3, {0, 1, 2, 3, 4}); // the Art-Net row
-    checkRow(2, {0, 1, 2, 3});    // the MIDI row: its device where the host is, and no port
+    // The MIDI row: the tick, the name and the protocol under theirs, and its device across the
+    // host and port columns both — it has no port, and the end of a device's name is what tells
+    // two ports of one interface apart.
+    checkRow(2, {0, 1, 2});
+    {
+        const std::vector<std::pair<int, int>> osc = boxesOf(0);
+        const std::vector<std::pair<int, int>> midi = boxesOf(2);
+        INFO("OSC row: " << Catch::Detail::stringify(osc)
+                         << "; MIDI row: " << Catch::Detail::stringify(midi));
+        REQUIRE(osc.size() >= 5);
+        REQUIRE(midi.size() >= 4);
+        CHECK(std::abs(midi[3].first - osc[3].first) <= 3);   // from the host box's left edge
+        CHECK(std::abs(midi[3].second - osc[4].second) <= 3); // to the port box's right edge
+    }
     // The delay heading over the slider and its reading, not over the × column.
     CHECK(std::abs(middleOf(headings[5]) - (kWidth - 26 - 24 - 6 - 239 / 2.0f)) <= 3.0f);
 }
@@ -763,8 +779,9 @@ TEST_CASE("a delay slider follows its row after it has been dragged", "[ui]") {
     targets->set_row_data(0, deck);
     const float afterTyped = handleOn(takt4::tests::render(*window, kWidth, kHeight), middle);
     INFO("handle at " << afterDrag << " after the drag and " << afterTyped << " at +500 ms");
-    // A quarter of the way along the 150 px the handle travels, from the middle.
-    CHECK(afterTyped == Catch::Approx(atZero + 37.5f).margin(1.5f));
+    // A quarter of the way along the 141 px the handle travels, from the middle: a 159 px track
+    // (the column's 239 less the reading's 68 and the gap) less its 18 px handle.
+    CHECK(afterTyped == Catch::Approx(atZero + 141.0f / 4.0f).margin(1.5f));
 
     // And with nobody writing it back, a drag moves nothing: the slider shows its row.
     owner = false;
@@ -4549,7 +4566,7 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     CHECK_FALSE(controller.statusIsError());
     // And the latency figures with it, which a reopen can change — they were said after START
     // alone, so a buffer size changed in the driver's panel went on showing the old ones.
-    CHECK(std::string(controller.window().get_status()).find("ms centred framing") !=
+    CHECK(std::string(controller.window().get_status()).find(" of it the input's") !=
           std::string::npos);
 
     // A clock moved by another program: reopened at once, and said.
@@ -4560,7 +4577,7 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     restarted(controller, 102.0);
     CHECK(tracker.running());
     CHECK(std::string(controller.window().get_status()).find("moved from") != std::string::npos);
-    CHECK(std::string(controller.window().get_status()).find("ms centred framing") !=
+    CHECK(std::string(controller.window().get_status()).find(" of it the input's") !=
           std::string::npos);
     CHECK_FALSE(controller.statusIsError());
 
@@ -10976,9 +10993,16 @@ TEST_CASE("what the window says about the CDJs while joining, with nothing comin
     facts.cdjNote = "the card picked for the CDJs, 10.9.9.9, is not on this computer \xE2\x80\x94 "
                     "joined on Ethernet 2 \xC2\xB7 169.254.20.7";
     CHECK(describeTiming(facts).note == facts.cdjNote);
+    // And in the banner's half of the window, short enough to be read whole there.
+    facts.cdjPickMissing = true;
+    facts.cdjHeardOn = "Ethernet 2 \xC2\xB7 169.254.20.7";
+    CHECK(describeTiming(facts).bannerNote ==
+          "the card picked is not here \xE2\x80\x94 on Ethernet 2 \xC2\xB7 169.254.20.7");
     facts.cdjSendsFailing = true;
     CHECK(describeTiming(facts).note ==
           "takt4's packets to the CDJs are not getting out \xE2\x80\x94 joining again");
+    CHECK(describeTiming(facts).bannerNote ==
+          "packets to the CDJs are not getting out \xE2\x80\x94 joining again");
     // And the master's beatless track before either.
     facts.cdjFollowed = 0;
     facts.cdjLeaders = 0;
@@ -11272,7 +11296,8 @@ TEST_CASE("the MIDI clock's amber line gives way to the audio's when the audio i
             "Pick the MIDI input the clock comes in on, then press Start.");
     controller.pickTiming(0);
     controller.tick();
-    CHECK(std::string(controller.window().get_status()) == "pick an input and press Start.");
+    CHECK(std::string(controller.window().get_status()) ==
+          "press Start to listen to " + motuAt(0).name + ".");
     CHECK_FALSE(controller.window().get_status_is_error());
 }
 
@@ -13873,8 +13898,8 @@ TEST_CASE("PRESETS opens its window, whose own box and buttons save, load and de
     REQUIRE(presets.get_presets()->row_count() == 1);
 
     // The row's buttons: its x's right-hand edge is a tall off-white run down the column just
-    // inside the sheet's right-hand padding; LOAD and x are what is there, projected over its
-    // height.
+    // inside the sheet's right-hand padding; LOAD and x are the last two things there, projected
+    // over its height, after "the show" — the show was just saved as it.
     shot = shoot();
     const int edgeX = kW - 28;
     float rowY = -1.0f;
@@ -13894,25 +13919,83 @@ TEST_CASE("PRESETS opens its window, whose own box and buttons save, load and de
     const auto buttons = occupied(shot, static_cast<int>(rowY) - 17, static_cast<int>(rowY) + 17,
                                   kW / 2, kW - 20, kSheet, 4);
     INFO("the row at " << rowY << ": " << spans(buttons));
-    REQUIRE(buttons.size() == 2); // LOAD and x
+    REQUIRE(buttons.size() == 3); // the note, LOAD and x
+    CHECK(std::string(presets.get_presets()->row_data(0)->note) == "the show");
+    const std::pair<int, int> load = buttons[1];
+    const std::pair<int, int> cross = buttons[2];
 
     controller.setPhraseBars(3);
-    clickAt(inside, middleOf(buttons[0]), rowY);
+    clickAt(inside, middleOf(load), rowY);
     settle();
     CHECK(controller.currentSettings().preset.phraseBars == 12);
     CHECK(std::string(presets.get_said()).starts_with("Loaded preset \"Encore\": "));
 
     // A double click on x arms it and nothing more; a press after it deletes the file.
-    clickAt(inside, middleOf(buttons[1]), rowY);
-    clickAt(inside, middleOf(buttons[1]), rowY);
+    clickAt(inside, middleOf(cross), rowY);
+    clickAt(inside, middleOf(cross), rowY);
     settle();
     CHECK(presets.get_presets()->row_data(0)->armed);
     CHECK(std::filesystem::exists(temp.path() / "presets" / "Encore.json"));
     std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(50));
-    clickAt(inside, middleOf(buttons[1]), rowY);
+    clickAt(inside, middleOf(cross), rowY);
     settle();
     CHECK_FALSE(std::filesystem::exists(temp.path() / "presets" / "Encore.json"));
     CHECK(presets.get_presets()->row_count() == 0);
     CHECK(std::string(presets.get_said()) == "Deleted preset \"Encore\".");
     nothingReal.check();
+}
+
+TEST_CASE("the presets window says which preset the show is, however it was loaded, and when it "
+          "has changed since",
+          "[ui]") {
+    // Its line went on saying what its own last button did over a show that was by then another
+    // preset's, loaded from elsewhere, and nothing said which preset the show was.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir temp;
+    controller.usePresetsFolder(temp.path() / "presets");
+    controller.openPresets();
+    REQUIRE(controller.presetsWindow() != nullptr);
+    PresetsWindow& presets = *controller.presetsWindow();
+    const auto noteOf = [&presets](std::size_t row) {
+        return std::string(presets.get_presets()->row_data(row)->note);
+    };
+    controller.setPhraseBars(4);
+    REQUIRE(controller.savePreset("A"));
+    controller.setPhraseBars(8);
+    REQUIRE(controller.savePreset("B"));
+    REQUIRE(presets.get_presets()->row_count() == 2);
+    CHECK(noteOf(0).empty());
+    CHECK(noteOf(1) == "the show");
+
+    // Loaded as a show controller loads one: not through this window's button.
+    REQUIRE(controller.loadPreset("A"));
+    CHECK(std::string(presets.get_said()).starts_with("Loaded preset \"A\": "));
+    CHECK(noteOf(0) == "the show");
+    CHECK(noteOf(1).empty());
+    CHECK_FALSE(presets.get_presets()->row_data(0)->changed);
+
+    // Changed since: said on its row once the redraw has looked, twice a second.
+    controller.setPhraseBars(16);
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    controller.tick();
+    CHECK(noteOf(0) == "the show, changed since");
+    CHECK(presets.get_presets()->row_data(0)->changed);
+}
+
+TEST_CASE("an output set further ahead than a cue can go says how late its cues are", "[ui]") {
+    // At 174 BPM a beat is fired at most two beats past the last one heard: 690 ms, less the
+    // 60 ms it took to hear it. An output set 900 ms early had every cue some 270 ms late, and its
+    // row said nothing.
+    using takt4::ui::lateNote;
+    CHECK(lateNote(-0.900, 174.0, 0.060) ==
+          "at 174 BPM a cue goes at most 630 ms early, so this output's are about 270 ms late");
+    CHECK(lateNote(-0.500, 174.0, 0.060).empty()); // within it
+    CHECK(lateNote(-0.632, 174.0, 0.060).empty()); // within a round of it
+    CHECK(lateNote(0.200, 174.0, 0.060).empty());  // late on purpose is no lead
+    CHECK(lateNote(-0.900, 0.0, 0.060).empty());   // no tempo to judge by
+    // And slower music reaches further: 1.84 s at 64 BPM.
+    CHECK(lateNote(-0.900, 64.0, 0.060).empty());
+    // To 10 ms: a tempo drifting in its decimals does not change the line.
+    CHECK(lateNote(-0.900, 174.2, 0.060) == lateNote(-0.900, 174.0, 0.060));
 }

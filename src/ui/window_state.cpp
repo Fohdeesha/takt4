@@ -3,6 +3,7 @@
 #include "core/audio/hop_meter.hpp"
 #include "core/io/chars.hpp"
 #include "core/io/utf8.hpp"
+#include "core/output/beat_scheduler.hpp"
 #include "core/output/midi_ports.hpp"
 #include "core/output/output_target.hpp"
 #include "core/settings/settings.hpp"
@@ -170,6 +171,10 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
             ? std::string("nothing at all is coming in \xE2\x80\x94 a firewall may be blocking "
                           "takt4: allow it on Public networks too")
             : std::string();
+    const std::string firewallShort =
+        firewall.empty() ? std::string()
+                         : std::string("nothing is coming in \xE2\x80\x94 a firewall may be "
+                                       "blocking it");
     if (!facts.running) {
         // Listened to, and nothing announced, until START.
         if (!facts.cdjProblem.empty()) {
@@ -179,6 +184,7 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
         } else if (!heard) {
             view.reading = "no CDJs heard on this network yet";
             view.note = firewall;
+            view.bannerNote = firewallShort;
         } else {
             view.reading = devicesHeard(facts.cdjPlayers, facts.cdjMixers) + " heard";
         }
@@ -237,6 +243,7 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
                 view.wait = TimingView::Wait::Absent;
                 view.waitingWord = "no CDJs";
                 view.note = firewall;
+                view.bannerNote = firewallShort;
             }
         }
     } else if (view.coasting) {
@@ -259,6 +266,7 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
             // A master with a track rekordbox has not analysed, or a CD: it leads nothing.
             view.waitingWord = "no beat grid";
             view.note = "the master's track has no beat grid, so it sends no beats";
+            view.bannerNote = "the master's track has no beat grid";
         } else {
             view.wait = TimingView::Wait::Stopped;
             view.waitingWord = "no deck";
@@ -270,9 +278,15 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
     // Then what stops nothing yet, after anything more pressing.
     if (view.note.empty() && facts.cdjSendsFailing) {
         view.note = "takt4's packets to the CDJs are not getting out \xE2\x80\x94 joining again";
+        view.bannerNote = "packets to the CDJs are not getting out \xE2\x80\x94 joining again";
     }
     if (view.note.empty()) {
         view.note = facts.cdjNote;
+        if (facts.cdjPickMissing && !facts.cdjNote.empty()) {
+            view.bannerNote =
+                "the card picked is not here" +
+                (facts.cdjHeardOn.empty() ? std::string() : " \xE2\x80\x94 on " + facts.cdjHeardOn);
+        }
     }
     if (view.stripBeat > 0 && facts.cdjFollowed != 0) {
         view.stripLabel = "player " + std::to_string(facts.cdjFollowed) + dot +
@@ -440,6 +454,25 @@ void readCdjFacts(const timing::prolink::Network::Snapshot& snapshot, TimingFact
     }
 }
 
+std::string lateNote(double delaySeconds, double bpm, double heardAfter) {
+    if (!(bpm > 0.0) || !(delaySeconds < 0.0) || !std::isfinite(heardAfter)) {
+        return {};
+    }
+    const double reach = std::max(
+        0.0, static_cast<double>(output::BeatScheduler::kMaxAhead) * 60.0 / bpm - heardAfter);
+    const double ahead = -delaySeconds;
+    // Within a few milliseconds is within it: a round of the output thread is one.
+    if (ahead <= reach + 0.005) {
+        return {};
+    }
+    // To 10 ms, so the line does not change with every drift of the tempo's last decimal.
+    const auto tens = [](double seconds) {
+        return std::to_string(std::lround(seconds * 100.0) * 10);
+    };
+    return "at " + fixed(bpm, 0) + " BPM a cue goes at most " + tens(reach) +
+           " ms early, so this output's are about " + tens(ahead - reach) + " ms late";
+}
+
 void publishTimingView(MainWindow& window, const TimingView& view) {
     // **Through `io::validUtf8`, every one**: a card's name is whatever the system allows, a
     // problem names the card, and one byte that is not UTF-8 aborts the window.
@@ -452,6 +485,7 @@ void publishTimingView(MainWindow& window, const TimingView& view) {
     window.set_timing_reading(shown(view.reading));
     window.set_timing_detail(shown(view.detail));
     window.set_timing_note(shown(view.note));
+    window.set_timing_banner_note(shown(view.bannerNote.empty() ? view.note : view.bannerNote));
     window.set_timing_problem(shown(view.problem));
     window.set_timing_waiting(view.waiting);
     window.set_timing_wait_tone(static_cast<int>(view.wait));

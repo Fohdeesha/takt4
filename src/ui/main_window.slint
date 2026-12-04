@@ -83,6 +83,9 @@ export struct OutputRow {
   /// empty. Shown under the row in the alarm colour, for as long as it is true: the status
   /// line said it once and the next message wrote it away.
   problem: string,
+  /// Set further ahead than a cue can be sent at the tempo playing: how late its cues are, or
+  /// empty (`ui::lateNote`). In amber under the row, where `problem` is not.
+  late: string,
   /// How long everything to this target is held back, in milliseconds — `OutputTarget::
   /// delaySeconds`. Milliseconds here rather than seconds because that is what the slider
   /// moves in and what the row reads out; the C++ side owns the conversion.
@@ -447,6 +450,9 @@ export component MainWindow inherits Window {
   /// What the operator has to do about the source, under its row — "no start received — press
   /// downbeat on the beat" — or empty.
   in-out property <string> timing-note;
+  /// `timing-note` in the tempo banner's words: shorter, where it has to be
+  /// (`TimingView::bannerNote`).
+  in-out property <string> timing-banner-note;
   /// More about the source, for the tempo sheet: "3 peers · 4 beats to the bar".
   in-out property <string> timing-detail;
   /// What stops the source, in full, on a red line under its rows — or empty.
@@ -1260,7 +1266,7 @@ export component MainWindow inherits Window {
               truth-key := Text {
                 x: 0;
                 y: 0;
-                text: "truth source:";
+                text: "tempo from:";
                 color: Wf.tempo-ink2;
                 font-family: Wf.sans;
                 font-size: 13px;
@@ -1269,7 +1275,7 @@ export component MainWindow inherits Window {
                 x: truth-key.width + 4px;
                 y: 0;
                 text: root.following ? root.timing-name
-                  : root.refined ? "beat spacing" : "tempo filter";
+                  : root.refined ? "the beats' spacing" : "the tracker's estimate";
                 color: Wf.tempo-ink;
                 font-family: Wf.sans;
                 font-size: 13px;
@@ -1360,8 +1366,8 @@ export component MainWindow inherits Window {
               x: tempo-sheet.right-x;
               y: 51px - self.font-metrics.ascent;
               width: tempo-sheet.half;
-              text: root.timing-note != "" ? root.timing-note : root.timing-detail;
-              color: root.timing-note != "" ? Wf.holding : Wf.tempo-ink2;
+              text: root.timing-banner-note != "" ? root.timing-banner-note : root.timing-detail;
+              color: root.timing-banner-note != "" ? Wf.holding : Wf.tempo-ink2;
               font-family: Wf.sans;
               font-size: 13px;
               overflow: elide;
@@ -1634,14 +1640,17 @@ export component MainWindow inherits Window {
               // The input's own complaints, under the meter they are about. An explicit height,
               // because an `if` row in a vertical layout otherwise takes a share of the spare
               // height — measured: `vertical-stretch: 0` does not stop it.
+              // **On as many lines as it takes**: cut to one, a stereo pair's warning lost
+              // either its remedy or its reason ("averaged, they cancel the kick and the bass")
+              // at the opening width. Its own height, written, for the reason above.
               if !root.following && root.input-trouble != "": Text {
-                height: 20px;
+                height: self.preferred-height;
                 text: root.input-trouble;
                 color: Wf.holding;
                 font-size: 13px;
                 horizontal-alignment: right;
                 vertical-alignment: bottom;
-                overflow: elide;
+                wrap: word-wrap;
               }
             }
           }
@@ -1791,7 +1800,9 @@ export component MainWindow inherits Window {
                 // One slider with two handles: the two ends cannot cross, because `foldInto`
                 // quietly returns the tempo unfolded when the window is inverted, which would look
                 // like the fold having no effect rather than like a setting being wrong.
+                // At most this wide: at 1500 px it ran 880, for a range of 20 to 500 BPM.
                 SpanTrack {
+                  max-width: 360px;
                   low: root.fold-min;
                   high: root.fold-max;
                   minimum: root.fold-limit-min;
@@ -1820,6 +1831,11 @@ export component MainWindow inherits Window {
                   font-size: 14px;
                   vertical-alignment: center;
                   horizontal-stretch: 0;
+                }
+                // What the slider's cap leaves, before the column's edge rather than between the
+                // label and its tick. Barely stretching, so the slider takes the width first.
+                Rectangle {
+                  horizontal-stretch: 0.001;
                 }
                 VerticalLayout {
                   alignment: center;
@@ -1993,7 +2009,9 @@ export component MainWindow inherits Window {
                       root.cdj-follow-picked(index);
                     }
                   }
-                  if root.timing-index == 2: Label { text: "port"; }
+                  // "clock port", not "port": the MIDI row's control port is the next line
+                  // down, and the two read as one and the same.
+                  if root.timing-index == 2: Label { text: "clock port"; }
                   // Built as the control port's list is: "select input" first, and a port saved
                   // and not here kept on the list, saying so.
                   if root.timing-index == 2: Pick {
@@ -2675,9 +2693,13 @@ export component MainWindow inherits Window {
 
                     // The machine's own devices, never a name to be typed: nobody knows what
                     // their interface enumerated as, and a mistyped one sends nowhere.
+                    // **And the port column with it**, which a MIDI row has no use for: the
+                    // name's end — "Midi Out 1", "Out 2", what tells two ports of one interface
+                    // apart — was what the box cut at the opening width. As wide as the host, the
+                    // gap and the port box together, so the delay column lines up with an OSC row's.
                     if target.kind-index == 1 || target.kind-index == 3: Pick {
                       horizontal-stretch: 1;
-                      min-width: 100px;
+                      min-width: 100px + 6px + 58px;
                       model: root.output-devices;
                       changed open => {
                         root.hand-on = self.open;
@@ -2691,7 +2713,6 @@ export component MainWindow inherits Window {
                         root.output-device-picked(index, device);
                       }
                     }
-                    if target.kind-index == 1 || target.kind-index == 3: Rectangle { width: 58px; }
 
                     // Link has no destination to ask for: it finds its peers by itself. What goes
                     // here is how many, because "on with nobody there" is the state to see — and
@@ -2769,8 +2790,9 @@ export component MainWindow inherits Window {
                           root.output-delay-changed(index, v);
                         }
                       }
+                      // 68 px: "-1000 ms", the limit, whole (59 cut it to "-1000 m").
                       if target.kind-index != 4 || root.timing-index != 1: Reading {
-                        width: 59px;
+                        width: 68px;
                         text: (target.delay-ms > 0 ? "+" : "") + round(target.delay-ms) + " ms";
                         value-text: round(target.delay-ms);
                         enabled: target.enabled;
@@ -2814,6 +2836,17 @@ export component MainWindow inherits Window {
                     padding-left: 36px;
                     Alarm {
                       text: target.problem;
+                    }
+                  }
+                  if target.problem == "" && target.late != "": HorizontalLayout {
+                    height: 22px;
+                    padding-left: 36px;
+                    Text {
+                      text: target.late;
+                      color: Wf.holding;
+                      font-size: 13px;
+                      vertical-alignment: center;
+                      overflow: elide;
                     }
                   }
 
@@ -3134,12 +3167,21 @@ export component MainWindow inherits Window {
 
             // Held, the window's changes reach no file until SAVE: said for as long as that lasts,
             // where the status line's notice of it at the start had long been replaced.
-            if root.autosave-held: Text {
-              text: "autosave off";
-              color: Wf.holding;
-              font-size: 13px;
+            // Two short lines rather than one long one, which pushed the status's second line
+            // off the bar — and saying what turns it back on, which it did not.
+            if root.autosave-held: VerticalLayout {
+              alignment: center;
               horizontal-stretch: 0;
-              vertical-alignment: center;
+              Text {
+                text: "autosave off";
+                color: Wf.holding;
+                font-size: 12px;
+              }
+              Text {
+                text: "until save";
+                color: Wf.holding;
+                font-size: 12px;
+              }
             }
 
             // Saving, which until 2026-09-12 happened only when the window closed, the two file

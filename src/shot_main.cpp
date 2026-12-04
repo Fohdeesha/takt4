@@ -46,7 +46,7 @@ void printUsage(std::ostream& out) {
            "                  remote, remote-learn, remote-off, qlc, and\n"
            "                  the Liberation prompt: liberation, liberation-4,\n"
            "                  liberation-clash, liberation-warning; with --fixtures: par,\n"
-           "                  none, message; and\n"
+           "                  blinder, none, message; and\n"
            "                  for the main window: halved, apart, frozen, no-beat,\n"
            "                  no-beat-before, no-meter, and where\n"
            "                  the beats come from: link, link-alone, link-joining,\n"
@@ -58,8 +58,12 @@ void printUsage(std::ostream& out) {
            "  --fixtures      draw the lighting patch editor instead of the main window\n"
            "  --about         draw the About box instead of the main window\n"
            "  --presets       draw the presets window instead, holding a made-up list;\n"
-           "                  --state replace, armed, empty or error for its others\n"
+           "                  --state replace, armed, changed, empty or error for its others\n"
            "  --widgets       draw one of each of the main window's controls, in each state\n"
+           "\n"
+           "The rule editor, the patch editor and the presets window are filled by hand,\n"
+           "as their controllers fill them: a picture of the markup. What the controllers\n"
+           "say is the UI tests' to check.\n"
            "\n"
            "Draws the real component with Slint's software renderer, so it needs no\n"
            "display: the readouts are filled by running the tracker over\n"
@@ -192,6 +196,10 @@ int main(int argc, char** argv) {
 
     if (out.empty()) {
         printUsage(std::cerr);
+        return 2;
+    }
+    if (options.dmx && !options.rules) {
+        std::cerr << "takt4-shot: --dmx is the rule editor's lighting half; it goes with --rules\n";
         return 2;
     }
 

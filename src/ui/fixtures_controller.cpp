@@ -25,10 +25,10 @@ slint::SharedString shared(const std::string& text) {
     return slint::SharedString(io::validUtf8(text));
 }
 
-/// "0 · 1-3" — the universe and the channels the fixture occupies, spelled the way the
+/// "universe 0 · 1-3" — the universe and the channels the fixture occupies, spelled the way the
 /// display on the back of the fixture spells them.
 std::string whereOf(const dmx::Fixture& fixture) {
-    std::string text = dmx::describePortAddress(fixture.universe) + " · ";
+    std::string text = "universe " + dmx::describePortAddress(fixture.universe) + " · ";
     text += std::to_string(static_cast<unsigned int>(fixture.address));
     if (fixture.channels.size() > 1) {
         text += "-" + std::to_string(static_cast<unsigned int>(dmx::lastChannelOf(fixture)));
@@ -108,9 +108,20 @@ FixturesController::FixturesController(output::OutputRunner& runner,
     // Through `DeleteGuard`, which drops the second click of a double-click on ×: the row
     // below moves up under the pointer and would take it.
     window_->on_removed_at(finishing([this](int index) {
-        if (fixtureMarks_.press(index)) {
-            removeAt(index);
+        if (!fixtureMarks_.press(index) || index < 0 ||
+            static_cast<std::size_t>(index) >= fixtures_.size()) {
+            return;
         }
+        // Once to arm it, and once more to delete it — the second click of a double-click
+        // dropped by the guard above, so that is an arming and nothing more.
+        const std::string& id = fixtures_[static_cast<std::size_t>(index)].id;
+        if (fixtureArmed_ != id) {
+            fixtureArmed_ = id;
+            publishList();
+            return;
+        }
+        fixtureArmed_.clear();
+        removeAt(index);
     }));
     window_->on_enabled_changed(
         finishing([this](int index, bool on) { setEnabledAt(index, on); }));
@@ -245,6 +256,7 @@ void FixturesController::show() {
 
 void FixturesController::hide() {
     commitDrafts();
+    fixtureArmed_.clear();
     visible_ = false;
     window_->hide();
     // A list goes with the window, and says nothing of it; rows held for it are written now.
@@ -292,6 +304,7 @@ void FixturesController::commitLibrary() {
 
 void FixturesController::setFixtures(std::vector<dmx::Fixture> fixtures) {
     fixtures_ = std::move(fixtures);
+    fixtureArmed_.clear();
     dmx::ensureFixtureIds(fixtures_);
     resettle(selected_);
     // A new patch, so nothing half-typed is carried into it — not even into a fixture that happens
@@ -353,7 +366,9 @@ void FixturesController::publishList() {
     std::vector<FixtureRow> rows;
     rows.reserve(fixtures_.size());
     for (const dmx::Fixture& fixture : fixtures_) {
-        rows.push_back(rowOf(fixture));
+        FixtureRow row = rowOf(fixture);
+        row.armed = !fixtureArmed_.empty() && fixture.id == fixtureArmed_;
+        rows.push_back(row);
     }
     // In place: a row's dot, a row's marks and the box being typed in survive an edit elsewhere.
     writeRows(*listModel_, rows);
@@ -410,7 +425,7 @@ void FixturesController::publishModes(const dmx::Fixture* fixture) {
             std::find(names.begin(), names.end(), fixture->profile.mode) == names.end();
         if (edited) {
             entries.push_back(shared(fixture->profile.mode + " (edited)"));
-            asides.push_back(shared(std::to_string(fixture->channels.size())));
+            asides.push_back(shared(dmx::channelsLabel(std::to_string(fixture->channels.size()))));
             modeNames_.emplace_back();
         }
         for (const std::string& name : names) {
@@ -419,8 +434,9 @@ void FixturesController::publishModes(const dmx::Fixture* fixture) {
             }
             entries.push_back(shared(name));
             const fixtures::ProfileMode* const mode = fixtures::findMode(*profile, name);
-            asides.push_back(
-                shared(mode == nullptr ? std::string() : fixtures::channelCountOf(*mode)));
+            asides.push_back(shared(mode == nullptr
+                                        ? std::string()
+                                        : dmx::channelsLabel(fixtures::channelCountOf(*mode))));
             modeNames_.push_back(name);
         }
         window_->set_mode_footnote(shared("picking one puts its channels back as imported"));
@@ -433,8 +449,10 @@ void FixturesController::publishModes(const dmx::Fixture* fixture) {
         // honest to be — and so picking nothing is a state rather than a fixture nobody meant.
         // Worded as what it is, since picking it changes nothing (see `pickMode`).
         entries.push_back(shared("custom (the channels below)"));
+        asides.emplace_back();
         for (const dmx::FixtureMode& mode : dmx::builtinModes()) {
-            entries.push_back(shared(std::string(mode.name)));
+            entries.push_back(shared(dmx::modeLabel(mode.name)));
+            asides.push_back(shared(dmx::channelsLabel(std::to_string(mode.channels.size()))));
         }
         index = fixture == nullptr ? 0 : modeOf(*fixture);
         window_->set_mode_footnote(shared({}));
@@ -727,6 +745,11 @@ void FixturesController::pick(int index) {
     if (index < 0 || static_cast<std::size_t>(index) >= fixtures_.size()) {
         return;
     }
+    // Another fixture picked: a × pressed once on the last one is let go of.
+    if (!fixtureArmed_.empty() && fixtures_[static_cast<std::size_t>(index)].id != fixtureArmed_) {
+        fixtureArmed_.clear();
+        publishList();
+    }
     if (index != selected_) {
         // What the line said was about the fixture before — "Identifying head 1…" over head 2.
         // Before the drafts are committed, so a universe refused on the way out is still said.
@@ -939,7 +962,8 @@ void FixturesController::setUniverse(const std::string& text) {
     if (!dmx::parsePortAddress(text, universe)) {
         // Refused rather than clamped, because what a half-typed box holds is not a universe
         // and writing 0 into the patch on the way to "12" would move the fixture twice.
-        setStatus("A universe is a number from 0 to 32767, or net:sub:uni past the first 256.",
+        setStatus("A universe is a number from 0 to 32767, or net:sub-net:universe past the "
+                  "first 256, like 1:0:4.",
                   true);
         return;
     }
@@ -1196,6 +1220,14 @@ void FixturesController::identify() {
         payload.curve = dmx::Curve::EaseIn;
         payload.durationSeconds = static_cast<float>(kIdentifySeconds);
         runner_.post(output::OutputCommand::effect(mask, payload));
+    }
+    // **A laser zone shows nothing**: it stays disarmed, so the flashes light nothing — and the
+    // line said "Identifying" over a zone that did not.
+    if (dmx::has(*fixture, dmx::Role::Arm)) {
+        setStatus(fixture->name + " is a laser zone and stays disarmed, so IDENTIFY shows nothing: "
+                                  "TEST its arm channel to see it (3 s at most).",
+                  false);
+        return;
     }
     setStatus("Identifying " + fixture->name + "…", false);
 }
@@ -1497,15 +1529,22 @@ void FixturesController::answerReplace() {
     pickFirstImportMode();
     commitLibrary();
     commit(); // the fixtures made from it, brought up to date
-    std::string said = model + " replaced";
-    if (users > 0) {
-        said +=
-            ": " + counted(users - unlinked.size(), "fixture", "fixtures") + " brought up to date";
-    }
+    // **What went wrong first**: the line is one line, and a long answer lost its end — which
+    // was the part saying which fixtures lost their link, and why.
+    std::string said;
     if (!unlinked.empty()) {
-        said += "; " + listed(unlinked) + (unlinked.size() == 1 ? " keeps its" : " keep their") +
-                " channels but " + (unlinked.size() == 1 ? "is" : "are") + " no longer linked — " +
-                (unlinked.size() == 1 ? "its" : "their") + " mode is not in the new file";
+        said = listed(unlinked) + (unlinked.size() == 1 ? " is" : " are") +
+               " no longer linked: " + (unlinked.size() == 1 ? "its" : "their") +
+               " mode is not in the new " + model + " (channels kept)";
+        if (users > unlinked.size()) {
+            said += "; " + counted(users - unlinked.size(), "fixture", "fixtures") +
+                    " brought up to date";
+        }
+    } else {
+        said = model + " replaced";
+        if (users > 0) {
+            said += ": " + counted(users, "fixture", "fixtures") + " brought up to date";
+        }
     }
     setStatus(said + ".", !unlinked.empty());
 }
@@ -1553,7 +1592,8 @@ void FixturesController::setImportCount(int count) {
 void FixturesController::setImportUniverse(const std::string& text) {
     dmx::PortAddress universe = 0;
     if (!dmx::parsePortAddress(text, universe)) {
-        setStatus("A universe is a number from 0 to 32767, or net:sub:uni past the first 256.",
+        setStatus("A universe is a number from 0 to 32767, or net:sub-net:universe past the "
+                  "first 256, like 1:0:4.",
                   true);
         publishImport();
         return;
@@ -1697,9 +1737,17 @@ void FixturesController::publishImport() {
                 users.push_back(fixture.name);
             }
         }
+        // What differs, where nothing in its modes does: "not the same" over "0 changed" read
+        // as a contradiction when the revision was all.
+        const bool modesAlike =
+            changed == 0 && gone == 0 && incoming.modes.size() == asked->modes.size();
         window_->set_ask_question(shared(asked->model +
-                                         " is in this preset's library already, and this file is "
-                                         "not the same."));
+                                         " is in this preset's library already, and this file " +
+                                         (!modesAlike ? std::string("is not the same.")
+                                          : incoming.revision != asked->revision
+                                              ? std::string("differs only in its revision.")
+                                              : std::string("differs only in what it says "
+                                                            "of the fixture, not its modes."))));
         window_->set_ask_library(
             shared(revised(*asked) + " · used by " +
                    (users.empty() ? std::string("no fixture")

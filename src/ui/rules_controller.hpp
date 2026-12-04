@@ -598,8 +598,10 @@ private:
         const char* label;
     };
     static constexpr std::array<RemoteVerb, 5> kRemoteVerbs{{
-        {control::ControlAction::RuleEnable, "enabled"},
-        {control::ControlAction::RuleMute, "mute"},
+        // "while held": a pad lets go as it is let go, and its release switches the rule off,
+        // or unmutes it — and the editor saves it so (`ControlSurface`'s `RuleEnable`).
+        {control::ControlAction::RuleEnable, "enabled while held"},
+        {control::ControlAction::RuleMute, "muted while held"},
         {control::ControlAction::RuleHalve, "\xC3\xB7"
                                             "2 faster"},
         {control::ControlAction::RuleDouble, "\xC3\x97"

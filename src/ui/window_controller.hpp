@@ -954,6 +954,14 @@ private:
     /// From the runner's snapshot, the lost MIDI devices, and a Link peer list that could not
     /// listen (`linkPeersProblem_`). See `publishRowProblems`.
     std::map<std::string, std::string> rowProblems_;
+    /// Each row's `lateNote` as last published, by id, and when it was last worked out.
+    std::map<std::string, std::string> rowLate_;
+    double lateCheckedAt_ = -1.0;
+    /// The tempo they are judged at: the last lock's, while the input is listened to; 0 for none.
+    double lateBpm_ = 0.0;
+    /// The rows' `lateNote`s against the tempo playing, twice a second; the rows written again
+    /// only when one has changed.
+    void refreshLateNotes();
     std::string linkPeersProblem_;
     /// True until the constructor has finished, and the errors it met meanwhile — shown
     /// together at the end of it rather than each writing the last away.

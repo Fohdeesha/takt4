@@ -13,6 +13,10 @@ export struct PresetRow {
     name: string,
     /// Its × pressed once: the button now says "delete", and a second press deletes the file.
     armed: bool,
+    /// The show was last loaded from or saved as this one: "the show", or "the show, changed
+    /// since" once it differs. Empty for the rest.
+    note: string,
+    changed: bool,
 }
 
 /// A sheet of this window: charcoal on the page, 16 px in from its edges.
@@ -119,6 +123,13 @@ export component PresetsWindow inherits Window {
               horizontal-stretch: 1;
               min-width: 60px;
               overflow: elide;
+            }
+            if row.note != "": Text {
+              text: row.note;
+              color: row.changed ? Wf.holding : Wf.ink2;
+              font-size: 13px;
+              vertical-alignment: center;
+              horizontal-stretch: 0;
             }
             VerticalLayout {
               alignment: center;

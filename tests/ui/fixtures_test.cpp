@@ -84,6 +84,15 @@ struct Rig {
     OutputRunner runner{*engine, Transports::Config{}};
 };
 
+/// Deletes the list's row `index` as an operator does: × once, which arms it, and once more after
+/// a double-click's time, which deletes it.
+template <typename Window>
+void deleteRow(Window& window, int index) {
+    window.invoke_removed_at(index);
+    std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(50));
+    window.invoke_removed_at(index);
+}
+
 /// Where a built-in mode sits in the window's dropdown, which puts "custom" at 0.
 int modeIndexOf(std::string_view name) {
     const auto modes = takt4::dmx::builtinModes();
@@ -1314,7 +1323,7 @@ TEST_CASE("a channel's dropdown shows the next fixture's role after a delete or 
         REQUIRE(patch.fixtures()[1].id == saved[1].id);
         patch.pick(1);
     } else {
-        patch.window().invoke_removed_at(1); // par 2 goes; par 3 takes its place in the list
+        deleteRow(patch.window(), 1); // par 2 goes; par 3 takes its place in the list
         REQUIRE(patch.fixtures().size() == 2);
         REQUIRE(patch.selected() == 1);
         REQUIRE(patch.fixtures()[1].name == "par 3");
@@ -1731,6 +1740,9 @@ TEST_CASE("what is typed in the patch editor goes to the fixture it was typed fo
         /// That the click did what it is for — or the case tests nothing.
         std::function<bool()> happened;
         bool firstChannelGone = false;
+        /// Done before the box is clicked into: a fixture's × pressed once, so that `go`'s press
+        /// is the one that deletes it, with the typing still pending.
+        std::function<void()> before{};
     };
     // A × is pressed past the double-click time since the last press on it: a quicker one is taken
     // for the second click of a double-click and ignored (`DeleteGuard`), and the cases run a few
@@ -1760,7 +1772,13 @@ TEST_CASE("what is typed in the patch editor goes to the fixture it was typed fo
              pastDoubleClick();
              shown.click(at::kKillX, at::rowY(0));
          },
-         [&] { return byId(patch.fixtures(), original[0].id) == nullptr; }},
+         [&] { return byId(patch.fixtures(), original[0].id) == nullptr; }, false,
+         [&] {
+             pastDoubleClick();
+             shown.click(at::kKillX, at::rowY(0)); // armed: it says "delete"
+             shown.settle();
+             REQUIRE(patch.window().get_fixtures()->row_data(0)->armed);
+         }},
         {"in the show", [&] { shown.click(at::kTickX, at::kTopY); },
          [&] { return !headNow().enabled; }},
         {"identify", [&] { shown.click(at::kIdentifyX, at::kTopY); },
@@ -1807,6 +1825,9 @@ TEST_CASE("what is typed in the patch editor goes to the fixture it was typed fo
         for (const Next& next : nexts) {
             INFO(box.name << ", typed, then " << next.name);
             reset();
+            if (next.before) {
+                next.before();
+            }
             shown.click(box.x, box.y);
             shown.clearBox();
             shown.type(box.text);
@@ -1878,19 +1899,32 @@ TEST_CASE("a box clicked into and left without typing changes nothing on the fix
 
 TEST_CASE("deleting the fixture being typed for, or the last one, keeps the next one as it was",
           "[ui][dmx]") {
-    // A name typed for head 1, and head 1's own × clicked: the typed name goes with head 1 and not
-    // onto head 2, which takes its place in the list and in the editor. Then every fixture deleted
-    // the same way, each with something typed, down to an empty patch — which says what to do —
-    // and + gives a fixture whose boxes hold its own name, not the last one's typing.
+    // Head 1's × pressed once, which arms it; a name typed for head 1; and the × pressed again,
+    // which deletes it: the typed name goes with head 1 and not onto head 2, which takes its place
+    // in the list and in the editor. Then every fixture deleted the same way, each with something
+    // typed, down to an empty patch — which says what to do — and + gives a fixture whose boxes
+    // hold its own name, not the last one's typing.
     Rig rig;
     const std::vector<Fixture> original = rigOfFive();
     FixturesController patch(rig.runner, original);
     const Patching shown(patch, at::kWidth, at::kHeight);
+    // Past the DeleteGuard's window for a double-click, which a quick second × is not meant to
+    // reach. The system's window, not a guess at it: 450 ms passed on the rig (410) and failed on
+    // every CI runner (500).
+    const auto pastDoubleClick = [] {
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                    std::chrono::milliseconds(60));
+    };
     patch.pick(2);
     shown.settle();
+    shown.click(at::kKillX, at::rowY(2));
+    shown.settle();
+    REQUIRE(patch.fixtures().size() == 5); // armed, not deleted
+    CHECK(patch.window().get_fixtures()->row_data(2)->armed);
     shown.click(at::kNameX, at::kTopY);
     shown.clearBox();
     shown.type("doomed");
+    pastDoubleClick();
     shown.click(at::kKillX, at::rowY(2));
     shown.settle();
     shown.settle();
@@ -1903,18 +1937,18 @@ TEST_CASE("deleting the fixture being typed for, or the last one, keeps the next
         CHECK(fixture.name != "doomed");
     }
 
-    // Down to nothing, typing into whatever is showing before each ×.
+    // Down to nothing, typing into whatever is showing before each × that deletes.
     while (!patch.fixtures().empty()) {
         const int at = patch.selected();
         REQUIRE(at >= 0);
+        const std::size_t before = patch.fixtures().size();
+        pastDoubleClick(); // the row that moved up under the pointer is a new press
+        shown.click(at::kKillX, at::rowY(at));
+        shown.settle();
+        REQUIRE(patch.fixtures().size() == before);
         shown.click(at::kNameX, at::kTopY);
         shown.type("x");
-        // Past the DeleteGuard's window for a double-click, which a quick second × on the row that
-        // moved up is not meant to reach. The system's window, not a guess at it: 450 ms passed on
-        // the rig (410) and failed on every CI runner (500).
-        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
-                                    std::chrono::milliseconds(60));
-        const std::size_t before = patch.fixtures().size();
+        pastDoubleClick();
         shown.click(at::kKillX, at::rowY(at));
         shown.settle();
         REQUIRE(patch.fixtures().size() + 1 == before);
@@ -2379,7 +2413,7 @@ TEST_CASE("nothing the patch editor does builds its rows again", "[ui][dmx]") {
     enterName(window, "head two");
     window.invoke_added();
     window.invoke_duplicated_at(1);
-    window.invoke_removed_at(0);
+    deleteRow(window, 0);
     patch.setFixtures(original);
     patch.pick(4);
     patch.tick();
@@ -2540,7 +2574,7 @@ TEST_CASE("the patch editor's message goes with the fixture it was about", "[ui]
     patch.pick(2);
     window.invoke_identify();
     REQUIRE(std::string(window.get_status()).find("Identifying head 1") != std::string::npos);
-    window.invoke_removed_at(2);
+    deleteRow(window, 2);
     CHECK(std::string(window.get_status()).empty());
     window.invoke_channel_tested(0);
     REQUIRE_FALSE(std::string(window.get_status()).empty());
@@ -2561,7 +2595,7 @@ TEST_CASE("the patch editor's message goes with the fixture it was about", "[ui]
     patch.pick(washR);
     window.invoke_identify();
     std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(60));
-    window.invoke_removed_at(washR == 0 ? 1 : 0);
+    deleteRow(window, washR == 0 ? 1 : 0);
     CHECK(std::string(window.get_status()).find("Identifying wash R") != std::string::npos);
 }
 
@@ -2663,4 +2697,99 @@ TEST_CASE("TEST and IDENTIFY on a fixture left out of the show say so and light 
     patch.window().invoke_channel_tested(2);
     CHECK(engine.levels(5)[71] == 180);
     CHECK(said().find("left out") == std::string::npos);
+}
+
+TEST_CASE("a fixture's x arms it, and only a press after that deletes it", "[ui][dmx]") {
+    // One small click beside the copy mark deleted a fixture, with every rule's aim at it, and no
+    // undo. Pressed once it says "delete"; a double click only arms it; a press after it deletes;
+    // another fixture picked lets go of it.
+    Rig rig;
+    FixturesController patch(rig.runner, rigOfFive());
+    auto& window = patch.window();
+    const auto armed = [&window](std::size_t row) {
+        return window.get_fixtures()->row_data(row)->armed;
+    };
+    window.invoke_removed_at(1);
+    CHECK(patch.fixtures().size() == 5);
+    CHECK(armed(1));
+    CHECK_FALSE(armed(0));
+
+    // Another picked: let go of.
+    patch.pick(3);
+    CHECK_FALSE(armed(1));
+
+    // A double click — a gesture of its own, after the last — arms, and deletes nothing.
+    std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(50));
+    window.invoke_removed_at(1);
+    window.invoke_removed_at(1);
+    CHECK(patch.fixtures().size() == 5);
+    CHECK(armed(1));
+
+    // The press after it deletes that one, and no other.
+    const std::string gone = patch.fixtures()[1].id;
+    std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(50));
+    window.invoke_removed_at(1);
+    REQUIRE(patch.fixtures().size() == 4);
+    for (const auto& fixture : patch.fixtures()) {
+        CHECK(fixture.id != gone);
+    }
+    for (std::size_t row = 0; row < 4; ++row) {
+        CHECK_FALSE(armed(row));
+    }
+}
+
+TEST_CASE("IDENTIFY on a laser zone says what it can show", "[ui][dmx]") {
+    // A zone stays disarmed, so the flashes lit nothing — under a line saying "Identifying".
+    Rig rig;
+    std::vector<Fixture> rig1 = {takt4::dmx::fixtureFromMode(
+        "zone 1", static_cast<std::size_t>(modeIndexOf(takt4::dmx::liberation::kZoneModeName) - 1),
+        0, 1)};
+    FixturesController patch(rig.runner, rig1);
+    patch.pick(0);
+    patch.identify();
+    const std::string said = std::string(patch.window().get_status());
+    CHECK(said.find("laser zone") != std::string::npos);
+    CHECK(said.find("Identifying") == std::string::npos);
+}
+
+TEST_CASE("the patch editor says what its numbers are: the universe, and a mode's channels",
+          "[ui][dmx]") {
+    // "0 · 11-22" with nothing saying 0 is the universe; "(6ch)", and "ch" over the channel
+    // column, taught nowhere; "net:sub:uni".
+    Rig rig;
+    FixturesController patch(rig.runner, rigOfFive());
+    auto& window = patch.window();
+    const auto rows = window.get_fixtures();
+    REQUIRE(rows->row_count() == 5);
+    CHECK(std::string(rows->row_data(0)->where) == "universe 0 \xC2\xB7 1-4");
+    CHECK(std::string(rows->row_data(2)->where) == "universe 0 \xC2\xB7 11-22");
+
+    patch.pick(1); // wash R, an LED par
+    const auto modes = window.get_modes();
+    const auto asides = window.get_mode_asides();
+    const auto builtin = takt4::dmx::builtinModes();
+    REQUIRE(modes->row_count() == builtin.size() + 1);
+    REQUIRE(asides->row_count() == modes->row_count());
+    CHECK(std::string(*asides->row_data(0)).empty()); // "custom" counts nothing
+    for (std::size_t i = 0; i < builtin.size(); ++i) {
+        const std::string entry(*modes->row_data(i + 1));
+        INFO(entry);
+        CHECK(entry.find("ch)") == std::string::npos);
+        CHECK(std::string(*asides->row_data(i + 1)) ==
+              std::to_string(builtin[i].channels.size()) +
+                  (builtin[i].channels.size() == 1 ? " channel" : " channels"));
+    }
+    REQUIRE(window.get_mode_index() >= 1);
+    CHECK(std::string(*modes->row_data(static_cast<std::size_t>(window.get_mode_index()))) ==
+          "LED par");
+    CHECK(std::string(*asides->row_data(static_cast<std::size_t>(window.get_mode_index()))) ==
+          "6 channels");
+
+    // And a universe that is not one says how one is written.
+    enterUniverse(window, "1:2");
+    CHECK(window.get_status_error());
+    CHECK(std::string(window.get_status()) ==
+          "A universe is a number from 0 to 32767, or net:sub-net:universe past the first 256, "
+          "like 1:0:4.");
+    CHECK(patch.fixtures()[1].universe == 0);
 }

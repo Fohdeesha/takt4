@@ -362,6 +362,28 @@ std::span<const FixtureMode> builtinModes() noexcept {
     return kModes;
 }
 
+std::string modeLabel(std::string_view name) {
+    // " (Nch)" at the end, N one or more digits.
+    const std::size_t open = name.rfind(" (");
+    if (open == std::string_view::npos || name.size() < open + 6 ||
+        name.substr(name.size() - 3) != "ch)") {
+        return std::string(name);
+    }
+    const std::string_view digits = name.substr(open + 2, name.size() - open - 5);
+    if (digits.empty() ||
+        !std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::string(name);
+    }
+    return std::string(name.substr(0, open));
+}
+
+std::string channelsLabel(std::string_view count) {
+    if (count.empty()) {
+        return {};
+    }
+    return std::string(count) + (count == "1" ? " channel" : " channels");
+}
+
 Fixture fixtureFromMode(std::string_view name, std::size_t mode, PortAddress universe,
                         std::uint16_t address) {
     Fixture fixture;

@@ -319,6 +319,9 @@ private:
     /// A fixture row's ×, and a channel row's: a double-click on either is one deletion. And a
     /// row's copy mark, where a double-click made two copies on the same channels.
     DeleteGuard fixtureMarks_;
+    /// The fixture whose × was pressed once, by id: the next press on it deletes it. Let go of by
+    /// picking another, and by anything that writes the list afresh.
+    std::string fixtureArmed_;
     DeleteGuard channelMarks_;
     DeleteGuard copyMarks_;
     /// Redraws since the summary line was last worked out — see `tick`.

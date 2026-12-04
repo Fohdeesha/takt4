@@ -380,15 +380,15 @@ std::string describeFollowUp(const trigger::FollowUp& entry, const Rule::Config&
     }
     switch (rule.sendKind) {
     case trigger::Message::Kind::MidiNote:
-        return "note off, same note, ch " + std::to_string(rule.channel);
+        return "note off, same note, channel " + std::to_string(rule.channel);
     case trigger::Message::Kind::MidiNoteOff:
         return "note off again, same note";
     case trigger::Message::Kind::MidiCc:
-        return "the same CC, ch " + std::to_string(rule.channel);
+        return "the same CC, channel " + std::to_string(rule.channel);
     case trigger::Message::Kind::MidiProgramChange:
         return "the same program — nothing to release";
     case trigger::Message::Kind::MidiPitchBend:
-        return "pitch bend, ch " + std::to_string(rule.channel);
+        return "pitch bend, channel " + std::to_string(rule.channel);
     case trigger::Message::Kind::Dmx:
         if (entry.dmx) {
             // An effect of its own, which only a file gives (`FollowUp::dmx`) and this row has
@@ -577,8 +577,8 @@ std::string describeSend(const Rule::Config& rule, const std::vector<output::Out
                (names.empty() ? std::string("no fixtures — it sends nowhere") : join(names)) +
                head + clips;
     }
-    return std::string(trigger::labelOf(rule.sendKind)) + " ch " + std::to_string(rule.channel) +
-           " to " + routedTo(rule, targets);
+    return std::string(trigger::labelOf(rule.sendKind)) + " channel " +
+           std::to_string(rule.channel) + " to " + routedTo(rule, targets);
 }
 
 std::string describeThen(const Rule::Config& rule) {

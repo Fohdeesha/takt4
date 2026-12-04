@@ -1995,7 +1995,7 @@ TEST_CASE("a trigger sends a note on and a real note off, from one rule", "[ui][
     // read as making note on and note off exclusive.
     const auto follows = editor.window().get_follow_ups();
     REQUIRE(follows->row_count() == 1);
-    CHECK(std::string(follows->row_data(0)->summary) == "note off, same note, ch 10");
+    CHECK(std::string(follows->row_data(0)->summary) == "note off, same note, channel 10");
 
     // And what really leaves. The runner has to be going for a follow-up to come due, since
     // it is a clock rather than a beat that pays it out.
@@ -2060,7 +2060,7 @@ TEST_CASE("a shuffled note is let go of on the note that was drawn", "[ui][trigg
         CHECK_FALSE(row.takes_number); // a release has no number of its own — that is the point
         CHECK(row.takes_value);
         CHECK(std::string(row.value_label) == "velocity");
-        CHECK(std::string(row.summary) == "note off, same note, ch 3");
+        CHECK(std::string(row.summary) == "note off, same note, channel 3");
     }
 
     // Picking the explicit note off instead is the trap. It is still allowed
@@ -7481,8 +7481,8 @@ TEST_CASE("a pad learned in a rule's own section drives that rule, and goes with
     // rule 0 or 1, and a rate of 0 or 1 is no fader.
     std::vector<RemoteRow> rows = remoteRows(editor);
     REQUIRE(rows.size() == 5);
-    CHECK(std::string(rows[0].label) == "enabled");
-    CHECK(std::string(rows[1].label) == "mute");
+    CHECK(std::string(rows[0].label) == "enabled while held");
+    CHECK(std::string(rows[1].label) == "muted while held");
     CHECK(std::string(rows[2].label) == "\xC3\xB7"
                                         "2 faster");
     CHECK(std::string(rows[3].label) == "\xC3\x97"
@@ -7529,7 +7529,7 @@ TEST_CASE("a pad learned in a rule's own section drives that rule, and goes with
     CHECK(rows[0].bound);
     CHECK_FALSE(rows[0].words);
     CHECK(std::string(rows[0].reading) == "note 36 ch 10");
-    CHECK(std::string(editor.window().get_remote_summary()) == "enabled: note 36 ch 10");
+    CHECK(std::string(editor.window().get_remote_summary()) == "enabled while held: note 36 ch 10");
     REQUIRE(editor.rules().front().enabled);
 
     // And it works the rule: held, it is on; let go, it is off — a rule switched by a pad.
@@ -7677,4 +7677,80 @@ TEST_CASE("a rule's pad is learned and forgotten with the section's own buttons"
     shown.click(forget.x, forget.y);
     editor.tick();
     CHECK_FALSE(pads.control.learning().has_value());
+}
+
+TEST_CASE("a color or a movement aimed where it cannot act says it reaches nothing", "[ui][dmx]") {
+    // "reaches 2 fixtures" was said of a color swept over dimmers and of a movement aimed at pars,
+    // which did nothing: the line counts what the effect can act on (`dmx::effectReaches`).
+    Rig rig;
+    std::vector<takt4::dmx::Fixture> patch = {takt4::dmx::fixtureFromMode("dim 1", 0, 0, 1),
+                                              takt4::dmx::fixtureFromMode("dim 2", 0, 0, 2),
+                                              takt4::dmx::fixtureFromMode("par", 1, 0, 3),
+                                              takt4::dmx::fixtureFromMode("head", 6, 0, 10)};
+    takt4::dmx::ensureFixtureIds(patch);
+    Rule::Config color;
+    color.id = "color";
+    color.sendKind = takt4::trigger::Message::Kind::Dmx;
+    color.dmx.effect = takt4::dmx::EffectKind::Color;
+    color.dmx.fixtures = {patch[0].id, patch[1].id};
+    Rule::Config move = color;
+    move.id = "move";
+    move.dmx.effect = takt4::dmx::EffectKind::Position;
+    move.dmx.fixtures = {patch[2].id, patch[3].id};
+    RulesController editor(rig.runner, {color, move});
+    editor.setPatch(patch);
+    editor.pick(0);
+    CHECK(std::string(editor.window().get_fixtures_available()) ==
+          "its fixtures have no color channel \xE2\x80\x94 this reaches nothing");
+    CHECK(editor.window().get_fixtures_reaches_nothing());
+    editor.pick(1);
+    CHECK(std::string(editor.window().get_fixtures_available()) ==
+          "reaches 1 fixture, 1 cannot move");
+    CHECK_FALSE(editor.window().get_fixtures_reaches_nothing());
+}
+
+TEST_CASE("with no rule picked the editor's controls hold nothing of the last one", "[ui]") {
+    // Dashed and switched off, they went on showing the deleted rule's trigger, count, host preset
+    // and reach: "bars · every 4", "Resolume 7 — clip", "reaches 1 output".
+    Rig rig;
+    Rule::Config rule;
+    rule.id = "bars";
+    rule.trigger = takt4::trigger::Trigger::Bar;
+    rule.every = 4;
+    rule.address = "/composition/layers/7/clips/1/connect";
+    RulesController editor(rig.runner, {rule});
+    editor.pick(0);
+    REQUIRE(editor.window().get_trigger_index() >= 0);
+    editor.setRules({});
+    CHECK(editor.window().get_trigger_index() == -1);
+    CHECK_FALSE(editor.window().get_trigger_takes_every());
+    CHECK(editor.window().get_send_index() == -1);
+    CHECK(editor.window().get_host_preset_index() == -1);
+    CHECK(std::string(editor.window().get_outputs_available()).empty());
+    CHECK_FALSE(editor.window().get_sends_osc());
+    CHECK_FALSE(editor.window().get_sends_dmx());
+}
+
+TEST_CASE("TEST says why it sends nothing, under PANIC and on a rule that cannot fire", "[ui]") {
+    // It sent nothing and said nothing: a button that looked broken.
+    Rig rig;
+    Rule::Config broken;
+    broken.id = "broken";
+    broken.address = "/clip/{}"; // a placeholder and nothing to fill it
+    Rule::Config fine;
+    fine.id = "fine";
+    fine.address = "/cue";
+    RulesController editor(rig.runner, {broken, fine});
+    editor.pick(1);
+    editor.panic();
+    editor.test();
+    CHECK(std::string(editor.window().get_status()).find("PANIC") != std::string::npos);
+    CHECK(editor.window().get_status_is_error());
+    editor.releasePanic();
+    CHECK(std::string(editor.window().get_status()).empty()); // and gone with the PANIC
+    editor.pick(0);
+    const std::string problem = Rule(broken).problem();
+    REQUIRE_FALSE(problem.empty());
+    editor.test();
+    CHECK(std::string(editor.window().get_status()) == "TEST sends nothing: " + problem);
 }

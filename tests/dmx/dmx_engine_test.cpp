@@ -1496,3 +1496,44 @@ TEST_CASE("a TEST on a par with no dimmer shows while a rule animates the par", 
     CHECK(at(engine, 0, 2) == 0);
     CHECK(at(engine, 0, 1) > 0); // and the red still pulsing
 }
+
+TEST_CASE("what the rule editor says an effect reaches is what the engine starts",
+          "[dmx][engine]") {
+    // `dmx::effectReaches` is the editor's word for whether a color or a movement does anything on
+    // a fixture; the engine's is `missed()`, an effect that wrote no channel at all. For every
+    // built-in mode and three drawn by hand, the two agree for a fixed color, a hue sweep and the
+    // three movements.
+    std::vector<Fixture> fixtures;
+    for (std::size_t m = 0; m < takt4::dmx::builtinModes().size(); ++m) {
+        fixtures.push_back(
+            takt4::dmx::fixtureFromMode(std::string(takt4::dmx::builtinModes()[m].name), m, 0, 1));
+    }
+    const auto drawn = [](std::string name, std::vector<Role> channels) {
+        Fixture fixture;
+        fixture.name = std::move(name);
+        fixture.address = 1;
+        fixture.channels = std::move(channels);
+        fixture.parked.assign(fixture.channels.size(), 0);
+        return fixture;
+    };
+    fixtures.push_back(drawn("CMY head", {Role::Dimmer, Role::Cyan, Role::Magenta, Role::Yellow}));
+    fixtures.push_back(drawn("pan only", {Role::Pan}));
+    fixtures.push_back(drawn("tilting bar", {Role::Dimmer, Role::Tilt}));
+    takt4::dmx::FixtureSet all;
+    all.set();
+    for (const EffectKind kind : {EffectKind::Color, EffectKind::HueSweep, EffectKind::Position,
+                                  EffectKind::Path, EffectKind::Home}) {
+        for (const Fixture& fixture : fixtures) {
+            DmxEngine engine;
+            engine.setPatch({fixture});
+            const std::uint64_t before = engine.missed();
+            Payload payload;
+            payload.kind = kind;
+            payload.color = Color{255, 128, 0};
+            payload.durationSeconds = 1.0f;
+            engine.start(all, payload, 0.0, "");
+            INFO(fixture.name << ", effect " << static_cast<int>(kind));
+            CHECK((engine.missed() == before) == takt4::dmx::effectReaches(fixture, kind));
+        }
+    }
+}

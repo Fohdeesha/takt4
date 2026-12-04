@@ -15,6 +15,14 @@
 
 namespace takt4::dmx {
 
+/// **Whether an effect of `kind` has anything to drive on `fixture`** — the engine's own test, so
+/// the rule editor says what the effect will do rather than what it is aimed at: a color needs a
+/// red, green or blue channel, a CMY head's flags, or — a fixed color — a white one; a movement a
+/// pan or a tilt on a head it names (`heads`, a bit a head, 0 for all of them). A color on a
+/// dimmer and a movement on a par start nothing there (`DmxEngine::missed`). True for every other
+/// kind, which the editor judges by its role or its clip.
+bool effectReaches(const Fixture& fixture, EffectKind kind, std::uint32_t heads = 0) noexcept;
+
 /// The universe buffers and the effects running against them.
 ///
 /// **This is the piece that makes DMX different from everything else takt4 sends, and it is

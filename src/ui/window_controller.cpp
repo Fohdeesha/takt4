@@ -2838,6 +2838,40 @@ void WindowController::applyTargets() {
     publishOutputs();
 }
 
+void WindowController::refreshLateNotes() {
+    // Only for the tracker's own beats: a prediction is what an early cue rides on. (A followed
+    // source's beats are its grid's own, sent as far ahead as it likes.) Judged at the tempo of
+    // the last lock, held while the lock is lost for a moment — a note that came and went with
+    // the lock moved every row under it — and let go of when nothing is listened to.
+    const tracking::TempoState state = tracker_.engine().state();
+    const audio::InputStream* stream = tracker_.stream();
+    if (!tracker_.running() || following() || stream == nullptr) {
+        lateBpm_ = 0.0;
+    } else if (state.locked) {
+        lateBpm_ = state.bpm;
+    }
+    const bool judged = lateBpm_ > 0.0;
+    double heardAfter = 0.0;
+    if (judged) {
+        heardAfter = stream->inputLatencySeconds() +
+                     static_cast<double>(stream->resamplerDelayFrames()) / stream->sampleRate() +
+                     0.040; // the centred framing (`latencyLine`)
+    }
+    std::map<std::string, std::string> late;
+    for (const OutputRow& row : targetDrafts_) {
+        const std::string note =
+            judged ? lateNote(static_cast<double>(row.delay_ms) / 1000.0, lateBpm_, heardAfter)
+                   : std::string{};
+        if (!note.empty()) {
+            late.emplace(std::string(row.id), note);
+        }
+    }
+    if (late != rowLate_) {
+        rowLate_ = std::move(late);
+        publishTargetRows();
+    }
+}
+
 void WindowController::publishTargetRows() {
     // In place. `applyTargets` calls this, and `setTargetDelay` calls `applyTargets` on every
     // step of a drag — so replacing the model here destroyed and rebuilt the very slider the
@@ -2856,6 +2890,8 @@ void WindowController::publishTargetRows() {
     for (OutputRow& row : targetDrafts_) {
         const auto found = rowProblems_.find(std::string(row.id));
         row.problem = shared(found == rowProblems_.end() ? std::string{} : found->second);
+        const auto late = rowLate_.find(std::string(row.id));
+        row.late = shared(late == rowLate_.end() ? std::string{} : late->second);
         on += row.enabled ? 1 : 0;
         failing += row.problem.empty() ? 0 : 1;
     }
@@ -4004,6 +4040,11 @@ void WindowController::showIsPreset(const std::string& name) {
     } else {
         loadedShow_ = currentSettings().preset;
     }
+    // **And the presets window says so, however it came about** — a remote LOAD or an IMPORT
+    // included: its line went on saying what its own last button did, over a show that was by
+    // then another preset's.
+    publishPresets();
+    presetsSay();
 }
 
 void WindowController::usePresetsFolder(std::filesystem::path folder) {
@@ -4147,6 +4188,12 @@ void WindowController::publishPresets() {
         PresetRow row;
         row.name = slint::SharedString(io::validUtf8(name));
         row.armed = name == presetArmed_;
+        // Which of them the show is, and whether it has changed since: the window never said,
+        // though a show controller is told both (`remote::Status::loadedPreset`).
+        if (!loadedPreset_.empty() && name == loadedPreset_) {
+            row.note = showModified_ ? "the show, changed since" : "the show";
+            row.changed = showModified_;
+        }
         rows.push_back(row);
     }
     if (std::find(presetList_.begin(), presetList_.end(), presetArmed_) == presetList_.end()) {
@@ -4445,8 +4492,12 @@ std::string WindowController::latencyLine() const {
     // changed in the driver's panel reopens the input and is said again here. The figures alone:
     // "latency taken out of the beat times: " before them made the line so long the window had
     // to be widened a long way to stop it wrapping.
-    return fixed(stream->inputLatencySeconds() * 1000.0, 1) + " ms input + " +
-           fixed(resamplerMs, 1) + " ms resampler + 40.0 ms centred framing";
+    // The total, and the input's share of it — the part a buffer size changed in the driver's
+    // panel moves; the conversion and the analysis are takt4's own and do not. Short enough for
+    // the bar's second line beside "autosave off" at the window's opening width.
+    const double inputMs = stream->inputLatencySeconds() * 1000.0;
+    return "latency " + fixed(inputMs + resamplerMs + 40.0, 1) + " ms, " + fixed(inputMs, 1) +
+           " of it the input's";
 }
 
 void WindowController::publishOpenStream(const std::string& said) {
@@ -4468,10 +4519,10 @@ void WindowController::publishOpenStream(const std::string& said) {
             : inputName(running.selection.channels[0]);
     // Two lines: what is being listened to, and the latency figures on a line of their own,
     // so neither is broken across the other.
+    // What is listened to, at what rate: the rate it is converted to, and whether the driver
+    // or takt4 picks the channel out ("native pick"), said nothing an operator could act on.
     setStatus(inputs + " of " + running.device.name + " \xC2\xB7 " +
-                  fixed(stream->sampleRate(), 0) + " Hz \xE2\x86\x92 " +
-                  fixed(audio::kInternalSampleRate, 0) + " Hz \xC2\xB7 " +
-                  audio::toString(stream->picker().mode()) + " pick\n" + latencyLine(),
+                  fixed(stream->sampleRate(), 0) + " Hz\n" + latencyLine(),
               false);
 }
 
@@ -4606,11 +4657,18 @@ void WindowController::pumpWhileDragged(void* self) {
 
 void WindowController::tick() {
     redraw();
+    if (nowSeconds() - lateCheckedAt_ >= 0.5) {
+        lateCheckedAt_ = nowSeconds();
+        refreshLateNotes();
+    }
     // Whether the show is still the preset last loaded or saved: twice a second rather than every
     // round, as it compares the whole show, and only until it first differs ("changed since").
     if (loadedShow_ && !showModified_ && nowSeconds() - modifiedCheckedAt_ >= 0.5) {
         modifiedCheckedAt_ = nowSeconds();
         showModified_ = !(currentSettings().preset == *loadedShow_);
+        if (showModified_) {
+            publishPresets(); // "changed since", on its row
+        }
     }
     // What takt4 says about itself, for the heartbeat and the control socket's answers: after the
     // redraw, whichever way it ended, so it says what the window has just shown — a lock with the
@@ -5033,7 +5091,13 @@ void WindowController::sayHowToStart() {
         } else {
             // The version is not repeated here: it is in the title bar and the status bar's
             // corner now, and unlike this line neither of them is spent by the next status.
-            setStatus("pick an input and press Start.", false);
+            // An input is always shown picked when there is one: "pick an input" contradicted
+            // the box above it.
+            setStatus(device_ >= 0 && static_cast<std::size_t>(device_) < devices_.size()
+                          ? "press Start to listen to " +
+                                devices_[static_cast<std::size_t>(device_)].name + "."
+                          : "pick an input and press Start.",
+                      false);
         }
     } else if (timing_ == Timing::MidiClock && clockPort_.empty()) {
         setStatus("Pick the MIDI input the clock comes in on, then press Start.", true);

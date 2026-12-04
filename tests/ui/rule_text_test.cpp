@@ -336,7 +336,7 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
         rule.sendKind = Message::Kind::MidiNote;
         rule.channel = 10;
         rule.outputs = {"o-2"};
-        CHECK(rule_text::describeSend(rule, targets, {}) == "MIDI note ch 10 to out o-2");
+        CHECK(rule_text::describeSend(rule, targets, {}) == "MIDI note channel 10 to out o-2");
 
         takt4::dmx::Fixture heads;
         heads.id = "f-00000001";

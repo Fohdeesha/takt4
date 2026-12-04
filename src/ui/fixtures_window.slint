@@ -25,14 +25,16 @@ import { Band, Mark, Note, RowLabel, Section, Word } from "editor_parts.slint";
 /// One row of the fixture list — everything it shows without the editor being open.
 export struct FixtureRow {
   name: string,
-  /// "0 · 1-3", the universe and the channels it occupies. What an operator checks against
-  /// the display on the back of the fixture, so it is spelled the way that display is.
+  /// "universe 0 · 1-3", the universe and the channels it occupies. What an operator checks
+  /// against the display on the back of the fixture, so it is spelled the way that display is.
   where: string,
   group: string,
   enabled: bool,
   /// Empty when the fixture is usable; otherwise `dmx::problemWith`, which is why it is not.
   /// Held and shown rather than refused — the same policy a rule follows.
   problem: string,
+  /// Its × pressed once: it says "delete", and a press after it deletes the fixture.
+  armed: bool,
 }
 
 /// One channel of the fixture being edited.
@@ -186,14 +188,17 @@ component FixtureLine inherits Rectangle {
     y: 11px;
     copy: true;
     what: "fixture " + root.entry.name;
-    visible: root.showing;
+    visible: root.showing && !root.entry.armed;
     clicked => {
       root.copy-clicked();
     }
   }
+  // **Pressed twice to delete**, as a preset is: a fixture deleted takes every rule's aim at
+  // it with it, there is no undo, and this is a 20 px square beside the copy mark.
   kill-mark := Mark {
-    x: parent.width - 9px - 20px;
+    x: parent.width - 9px - self.width;
     y: 11px;
+    armed: root.entry.armed;
     what: "fixture " + root.entry.name;
     visible: root.showing;
     clicked => {
@@ -778,8 +783,10 @@ export component FixturesWindow inherits Window {
                   border-color: Wf.locked;
                 }
               }
+              // The instruction is in the foot: on this line, at the list's narrowest, it was cut
+              // to "left out —…".
               Text {
-                text: "left out — click a dot";
+                text: "left out";
                 color: Wf.ink2;
                 font-size: 13px;
                 vertical-alignment: center;
@@ -830,6 +837,12 @@ export component FixturesWindow inherits Window {
                 text: root.summary;
                 color: Wf.ink2;
                 font-size: 14px;
+                wrap: word-wrap;
+              }
+              if root.fixtures.length > 0: Text {
+                text: "click a dot to leave one out of the show, or put it back";
+                color: Wf.ink2;
+                font-size: 13px;
                 wrap: word-wrap;
               }
             }
@@ -1103,8 +1116,9 @@ export component FixturesWindow inherits Window {
                       }
                       // A flat number, which is how every desk and node front panel spells it. The
                       // three-part "net:sub:uni" form is accepted too — see `dmx::parsePortAddress`.
+                      // 88 px: a three-part universe, "12:10:5", was clipped at 72.
                       universe-box := Entry {
-                        width: 72px;
+                        width: 88px;
                         horizontal-stretch: 0;
                         value: root.universe;
                         placeholder: "0";
@@ -1137,10 +1151,15 @@ export component FixturesWindow inherits Window {
                           root.address-changed(value);
                         }
                       }
+                      // Past the universe's last channel said here, in amber, where it is put
+                      // right: the list's line for it ("runs off the end of the universe — 12
+                      // channels from 505") is cut at the list's width.
                       Note {
                         text: root.channels.length == 0 ? "takes no channels yet"
                           : root.channels.length == 1 ? "takes channel " + root.address
-                          : "takes channels " + root.address + " to " + root.last-channel;
+                          : "takes channels " + root.address + " to " + root.last-channel
+                            + (root.last-channel > 512 ? ", past 512" : "");
+                        color: root.channels.length > 0 && root.last-channel > 512 ? Wf.holding : Wf.ink2;
                       }
                     }
 
@@ -1229,7 +1248,8 @@ export component FixturesWindow inherits Window {
 
                       Text {
                         width: root.has-labels ? 36px : 44px;
-                        text: "ch";
+                        // The DMX channel each is on — "ch" was taught nowhere.
+                        text: "DMX";
                         color: Wf.ink2;
                         font-size: 14px;
                         font-weight: 700;
@@ -1283,7 +1303,9 @@ export component FixturesWindow inherits Window {
                         // Wide enough for its heading whole: beside the names' column, at the
                         // window's narrowest, 80 cut it to "sending nov" (the render of 2026-10-05).
                         min-width: root.has-labels ? 92px : 80px;
-                        max-width: root.has-labels ? 160px : 100000px;
+                        // At most this wide: unbounded, at 1800 px the meters ran a thousand
+                        // and TEST and × ended 1200 px from the role they test.
+                        max-width: root.has-labels ? 160px : 260px;
                         text: "sending now";
                         color: Wf.ink2;
                         font-size: 14px;
@@ -1382,7 +1404,7 @@ export component FixturesWindow inherits Window {
                           HorizontalLayout {
                             horizontal-stretch: 1;
                             min-width: root.has-labels ? 92px : 80px;
-                            max-width: root.has-labels ? 160px : 100000px;
+                            max-width: root.has-labels ? 160px : 260px;
                             spacing: 8px;
                             VerticalLayout {
                               alignment: center;
@@ -1580,7 +1602,11 @@ export component FixturesWindow inherits Window {
 
                       Note {
                         height: 20px;
-                        text: "every random position and path stays inside this, so no head points at the audience";
+                        // Said of the whole travel it read as a protection that was not set.
+                        text: root.pan-min <= 0 && root.pan-max >= 100 && root.tilt-min <= 0
+                            && root.tilt-max >= 100
+                          ? "the whole travel: narrow it so no random position or path reaches the audience"
+                          : "every random position and path stays inside this, so none reaches the audience";
                       }
                     }
                   }
@@ -1766,8 +1792,10 @@ export component FixturesWindow inherits Window {
                             horizontal-stretch: 0;
                             Btn {
                               width: 110px;
-                              text: "cancel";
-                              accessible-text: "leave the library as it is";
+                              // Not "cancel", which the import's own button above is: this one
+                              // drops the file and goes on with the import.
+                              text: "drop it";
+                              accessible-text: "drop this file and leave the library as it is";
                               enabled: root.import-asking;
                               clicked => {
                                 root.ask-cancel-clicked();
@@ -1775,7 +1803,7 @@ export component FixturesWindow inherits Window {
                             }
                           }
                           Text {
-                            text: "leave the library as it is";
+                            text: "drop this file and leave the library as it is";
                             color: Wf.ink2;
                             font-size: 14px;
                             horizontal-stretch: 1;
@@ -1888,7 +1916,7 @@ export component FixturesWindow inherits Window {
                             text: "universe";
                           }
                           Entry {
-                            width: 72px;
+                            width: 88px; // as the editor's own universe box
                             horizontal-stretch: 0;
                             value: root.import-universe;
                             placeholder: "0";

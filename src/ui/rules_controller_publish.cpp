@@ -183,6 +183,18 @@ void RulesController::publishSelected() {
         window_->set_beat_of_bar_note(slint::SharedString(""));
         window_->set_delay_on(false);
         window_->set_remote_osc(slint::SharedString(""));
+        // And what the rule's own controls showed, emptied: dashed, they went on showing the
+        // deleted rule's — "bars · every 4", "Resolume 7 — clip", "reaches 1 output".
+        window_->set_trigger_index(-1);
+        window_->set_trigger_takes_every(false);
+        window_->set_trigger_takes_pulses(false);
+        window_->set_trigger_takes_cooldown(false);
+        window_->set_send_index(-1);
+        window_->set_host_preset_index(-1);
+        window_->set_outputs_available(slint::SharedString(""));
+        window_->set_sends_osc(false);
+        window_->set_sends_midi(false);
+        window_->set_sends_dmx(false);
         publishFollowUps();
         publishSummaries();
         publishRemote();
@@ -621,23 +633,46 @@ void RulesController::publishFixtureChoices() {
     // what is in the show**: a fixture the patch editor has left out is sent nothing, and was
     // counted as reached, so a rule aimed at nothing else said it reached them.
     const dmx::FixtureSet targeted = dmx::resolveFixtures(patch_, aims);
+    // **And of those, the ones the effect can do anything on** (`dmx::effectReaches`): a color
+    // swept over dimmers, or a movement aimed at pars, read "reaches 2 fixtures" and did nothing.
+    const bool lighting = rule->sendKind == trigger::Message::Kind::Dmx;
     std::size_t reached = 0;
     std::size_t off = 0;
+    std::size_t unable = 0;
     for (std::size_t i = 0; i < patch_.size() && i < dmx::kMaxRoutableFixtures; ++i) {
-        if (targeted.test(i)) {
-            ++(patch_[i].enabled ? reached : off);
+        if (!targeted.test(i)) {
+            continue;
+        }
+        if (!patch_[i].enabled) {
+            ++off;
+        } else if (lighting && !dmx::effectReaches(patch_[i], rule->dmx.effect, rule->dmx.heads)) {
+            ++unable;
+        } else {
+            ++reached;
         }
     }
+    // What the rest lack, said of one or of several.
+    const bool moving = lighting && dmx::takesMovement(rule->dmx.effect);
+    const auto lack = [&](std::size_t count) -> std::string {
+        if (moving) {
+            return rule->dmx.heads != 0 ? "cannot move the heads ticked" : "cannot move";
+        }
+        return count == 1 ? "has no color channel" : "have no color channel";
+    };
     std::string available;
     if (aims.empty()) {
         available = "pick at least one — a DMX rule with no fixtures does nothing";
+    } else if (reached == 0 && unable > 0) {
+        available = std::string(unable == 1 ? "its fixture " : "its fixtures ") + lack(unable) +
+                    " — this reaches nothing";
     } else if (reached == 0) {
         available =
             off > 0 ? "its fixtures are left out of the show" : "reaches nothing on this rig";
     } else {
-        available = "reaches " + std::to_string(reached) +
-                    (reached == 1 ? " fixture" : " fixtures") +
-                    (off > 0 ? ", " + std::to_string(off) + " left out" : std::string{});
+        available =
+            "reaches " + std::to_string(reached) + (reached == 1 ? " fixture" : " fixtures") +
+            (unable > 0 ? ", " + std::to_string(unable) + " " + lack(unable) : std::string{}) +
+            (off > 0 ? ", " + std::to_string(off) + " left out" : std::string{});
         // And their heads, for a movement aimed at fixtures with more than one: "2 heads each".
         if (rule->sendKind == trigger::Message::Kind::Dmx && dmx::takesMovement(rule->dmx.effect) &&
             headsAimedAt(rule->dmx) >= 2) {

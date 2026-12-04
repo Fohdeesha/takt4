@@ -230,7 +230,9 @@ inline std::string bindFailure(int error, unsigned port) {
         why = "that is not an address on this machine";
         break;
     default:
-        why = "port " + number + " could not be opened";
+        // The system's number only here, where there is no reason to give in words: "in use by
+        // another program (10048)" said nothing an operator could use the number for.
+        why = "port " + number + " could not be opened (" + std::to_string(error) + ")";
         break;
     }
 #else
@@ -245,17 +247,17 @@ inline std::string bindFailure(int error, unsigned port) {
         why = "that is not an address on this machine";
         break;
     default:
-        why = "port " + number + " could not be opened";
+        why = "port " + number + " could not be opened (" + std::to_string(error) + ")";
         break;
     }
 #endif
-    return why + " (" + std::to_string(error) + ")";
+    return why;
 }
 
 /// Whether the test binaries' sandbox lets a datagram go to `address` — always, outside them.
 /// A refusal is counted here. See `sandbox.hpp`: in short, a loopback port a test's own receiver
-/// was given, or 0.0.0.0/8, and nothing else. IPv6's loopback is held to the same port rule;
-/// every other IPv6 address is off the machine.
+/// was given, or 0.0.0.1 where the system refuses it, and nothing else. IPv6's loopback is held
+/// to the same port rule; every other IPv6 address is off the machine.
 inline bool sandboxLets(const sockaddr_storage& address) noexcept {
     if (!sandbox::active()) {
         return true;

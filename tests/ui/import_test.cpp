@@ -629,7 +629,7 @@ TEST_CASE("an import from a file adds its fixtures, linked, and the definition t
         REQUIRE(entries->row_count() == 3);
         CHECK(std::string(*entries->row_data(0)) == "Standard");
         CHECK(window.get_mode_index() == 0);
-        CHECK(std::string(*window.get_mode_asides()->row_data(2)) == "56");
+        CHECK(std::string(*window.get_mode_asides()->row_data(2)) == "56 channels");
         CHECK(std::string(window.get_mode_footnote()) ==
               "picking one puts its channels back as imported");
         // A channel the mapping had something to say about says it on its band.
@@ -759,6 +759,63 @@ TEST_CASE("a file the library has another version of asks before anything change
         CHECK(patch.library().size() == 1);
         CHECK(patch.library()[0].revision == "2019-07-24");
     }
+}
+
+TEST_CASE("a file that differs only in its revision says so, rather than that it is not the same",
+          "[ui][dmx][import]") {
+    // "this file is not the same" over "3 modes, 0 changed" read as a contradiction.
+    Rig rig;
+    FixturesController patch(rig.runner, onePar());
+    auto& window = patch.window();
+    patch.openImport();
+    patch.importFile(diabloS());
+    patch.confirmImport();
+
+    std::string revised = readText(diabloS());
+    const std::string date = "\"lastModifyDate\": \"2019-07-24\"";
+    REQUIRE(revised.find(date) != std::string::npos);
+    revised.replace(revised.find(date), date.size(), "\"lastModifyDate\": \"2026-07-11\"");
+    const TempFile newer("diablo-s-revised.json", revised);
+    patch.openImport();
+    patch.importFile(newer.path);
+    REQUIRE(window.get_import_asking());
+    CHECK(std::string(window.get_ask_question()) ==
+          "Diablo-S is in this preset's library already, and this file differs only in its "
+          "revision.");
+    CHECK_THAT(std::string(window.get_ask_file()), ContainsSubstring("3 modes, 0 changed"));
+}
+
+TEST_CASE("a replaced definition that drops a mode in use says first which fixtures it unlinks",
+          "[ui][dmx][import]") {
+    // The answer is one line, and a long one lost its end — the part naming the fixtures that
+    // lost their link, and why.
+    Rig rig;
+    FixturesController patch(rig.runner, onePar());
+    auto& window = patch.window();
+    patch.openImport();
+    patch.importFile(diabloS());
+    patch.setImportCount(2);
+    patch.confirmImport();
+    REQUIRE(patch.fixtures().size() == 3);
+    REQUIRE(patch.fixtures()[1].profile.mode == "Standard");
+
+    // The mode the two are in, renamed: gone from the new file.
+    std::string renamed = readText(diabloS());
+    const std::string standard = "\"name\": \"Standard\",";
+    REQUIRE(renamed.find(standard) != std::string::npos);
+    renamed.replace(renamed.find(standard), standard.size(), "\"name\": \"Standard 2\",");
+    const TempFile newer("diablo-s-renamed.json", renamed);
+    patch.openImport();
+    patch.importFile(newer.path);
+    REQUIRE(window.get_import_asking());
+    CHECK(std::string(window.get_ask_question()) ==
+          "Diablo-S is in this preset's library already, and this file is not the same.");
+    window.invoke_ask_replace_clicked();
+    CHECK(window.get_status_error());
+    CHECK(std::string(window.get_status()) ==
+          "Diablo-S 1 and Diablo-S 2 are no longer linked: their mode is not in the new Diablo-S "
+          "(channels kept).");
+    CHECK(patch.fixtures()[1].profile.id.empty());
 }
 
 TEST_CASE("a definition no fixture is made from can be taken out of the library, and only that",

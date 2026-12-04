@@ -982,6 +982,29 @@ void DmxEngine::preempt(const Running& running) {
     std::erase_if(running_, [](const Running& r) { return r.tracks.empty() && r.moves.empty(); });
 }
 
+bool effectReaches(const Fixture& fixture, EffectKind kind, std::uint32_t heads) noexcept {
+    if (takesColor(kind)) {
+        // `buildFor`'s `Color` and `HueSweep`: what each counts as reaching the fixture.
+        return has(fixture, Role::Red) || has(fixture, Role::Green) || has(fixture, Role::Blue) ||
+               has(fixture, Role::Cyan) || has(fixture, Role::Magenta) ||
+               has(fixture, Role::Yellow) ||
+               (kind == EffectKind::Color && has(fixture, Role::White));
+    }
+    if (takesMovement(kind)) {
+        // `buildFor`'s `addMove`: a head it names, with a pan or a tilt of its own.
+        const std::size_t count = headsOf(fixture);
+        for (std::size_t nth = 0; nth < count; ++nth) {
+            const bool named = heads == 0 || (nth < 32 && (heads & (std::uint32_t{1} << nth)) != 0);
+            if (named && (channelOf(fixture, Role::Pan, nth) != 0 ||
+                          channelOf(fixture, Role::Tilt, nth) != 0)) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return true;
+}
+
 void DmxEngine::start(const FixtureSet& fixtures, const Payload& payload, double now,
                       std::string_view owner) {
     launch(payload, now, fixtures, false, ownerIndex(owner));

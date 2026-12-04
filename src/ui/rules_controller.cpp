@@ -1157,10 +1157,28 @@ void RulesController::nudgeRate(double factor) {
     publishSelected();
 }
 
+namespace {
+constexpr std::string_view kTestUnderPanic =
+    "TEST sends nothing while PANIC holds: release it first.";
+} // namespace
+
 void RulesController::test() {
-    if (const Rule::Config* rule = current()) {
-        runner_.post(output::OutputCommand::testRule(rule->id));
+    const Rule::Config* rule = current();
+    if (rule == nullptr) {
+        return;
     }
+    // **Said, where it sends nothing**: under PANIC, and on a rule that cannot fire, TEST sent
+    // nothing and said nothing — a button that looked broken. (The color preview says so under
+    // PANIC itself.)
+    if (window_->get_panicked()) {
+        setStatus(std::string(kTestUnderPanic), true);
+        return;
+    }
+    if (const std::string problem = Rule(*rule).problem(); !problem.empty()) {
+        setStatus("TEST sends nothing: " + problem, true);
+        return;
+    }
+    runner_.post(output::OutputCommand::testRule(rule->id));
 }
 
 void RulesController::panic() {
@@ -1178,6 +1196,10 @@ void RulesController::panic() {
 void RulesController::releasePanic() {
     runner_.panic(false);
     window_->set_panicked(false);
+    // TEST's word on PANIC goes with it.
+    if (std::string_view(window_->get_status()) == kTestUnderPanic) {
+        setStatus({}, false);
+    }
 }
 
 void RulesController::pickTrigger(int index) {

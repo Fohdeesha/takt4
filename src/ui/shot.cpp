@@ -21,9 +21,11 @@
 #include "core/audio/stereo_check.hpp"
 #include "core/build_info.hpp"
 #include "core/control/control_action.hpp"
+#include "core/dmx/artnet_packet.hpp"
 #include "core/dmx/effect.hpp"
 #include "core/dmx/fixture.hpp"
 #include "core/engine/beat_engine.hpp"
+#include "core/io/utf8.hpp"
 #include "core/io/wav_file.hpp"
 #include "core/model/weights.hpp"
 #include "core/output/midi_ports.hpp"
@@ -57,6 +59,7 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace takt4::ui {
@@ -229,7 +232,9 @@ void fillFromSyntheticRun(MainWindow& window,
 
 /// The device and channel pickers, filled from the machine this is running on so the
 /// picture shows the real list rather than a placeholder.
-void fillPickers(MainWindow& window) {
+/// The input picked, or empty.
+std::string fillPickers(MainWindow& window) {
+    std::string picked;
     auto devices = std::make_shared<slint::VectorModel<slint::SharedString>>();
     auto channels = std::make_shared<slint::VectorModel<slint::SharedString>>();
     try {
@@ -258,6 +263,7 @@ void fillPickers(MainWindow& window) {
                     window.set_device_index(static_cast<int>(i));
                 }
             }
+            picked = chosen->name;
         }
     } catch (const std::exception&) {
         // A machine with no audio at all still gets a picture; the pickers are just empty.
@@ -265,13 +271,21 @@ void fillPickers(MainWindow& window) {
     window.set_devices(devices);
     window.set_channels(channels);
     window.set_channel_index(0);
+    return picked;
 }
+
+/// The states `--state` names for the patch editor and the presets window: any other is refused
+/// rather than drawn as the window's first.
+constexpr std::array<std::string_view, 5> kFixturesStates{"", "par", "blinder", "none", "message"};
+constexpr std::array<std::string_view, 6> kPresetsStates{"",        "replace", "armed",
+                                                         "changed", "empty",   "error"};
 
 /// The lighting patch editor, with a made-up rig: two washes,
 /// two heads — one left out of the show — and a blinder that runs off the end of its universe,
-/// which between them exercise every branch the list has. `state` is "" or "fit" (the 16-bit head
-/// picked), "par" (the LED par picked, which cannot move, so no C), "none" (nothing patched) or
-/// "message" (the head, with a line under the top row).
+/// which between them exercise every branch the list has. `state` is one of `kFixturesStates`:
+/// "" (the 16-bit head picked), "par" (the LED par picked, which cannot move, so no C),
+/// "blinder" (the one past the universe's end picked), "none" (nothing patched) or "message" (the
+/// head, with a line under the top row).
 void fillFixtures(FixturesWindow& window, const std::string& state) {
     auto roles = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const dmx::Role role : dmx::kRoles) {
@@ -282,10 +296,15 @@ void fillFixtures(FixturesWindow& window, const std::string& state) {
     // As `FixturesController` words them.
     auto modes = std::make_shared<slint::VectorModel<slint::SharedString>>();
     modes->push_back(slint::SharedString("custom (the channels below)"));
+    auto asides = std::make_shared<slint::VectorModel<slint::SharedString>>();
+    asides->push_back(slint::SharedString());
     for (const dmx::FixtureMode& mode : dmx::builtinModes()) {
-        modes->push_back(slint::SharedString(std::string(mode.name)));
+        modes->push_back(slint::SharedString(dmx::modeLabel(mode.name)));
+        asides->push_back(
+            slint::SharedString(dmx::channelsLabel(std::to_string(mode.channels.size()))));
     }
     window.set_modes(modes);
+    window.set_mode_asides(asides);
     window.set_test_level(255);
     window.set_test_seconds(3);
 
@@ -298,43 +317,59 @@ void fillFixtures(FixturesWindow& window, const std::string& state) {
         return;
     }
 
-    const auto row = [](const char* name, const char* where, const char* group, bool enabled,
-                        const char* problem) {
+    // Each row from a real fixture, worded as `FixturesController` words it: where it sits, and
+    // `dmx::problemWith`'s sentence for one that cannot be driven.
+    const auto row = [](const dmx::Fixture& fixture, const char* group, bool enabled) {
         FixtureRow one{};
-        one.name = slint::SharedString(name);
+        one.name = slint::SharedString(fixture.name);
+        std::string where = "universe " + dmx::describePortAddress(fixture.universe) + " · " +
+                            std::to_string(static_cast<unsigned int>(fixture.address));
+        if (fixture.channels.size() > 1) {
+            where += "-" + std::to_string(static_cast<unsigned int>(dmx::lastChannelOf(fixture)));
+        }
         one.where = slint::SharedString(where);
         one.group = slint::SharedString(group);
         one.enabled = enabled;
-        one.problem = slint::SharedString(problem);
+        one.problem = slint::SharedString(dmx::problemWith(fixture));
         return one;
     };
+    // The built-in modes by index: 3 "dimmer + RGB (4ch)", 4 "LED par (6ch)", 6 "moving head
+    // 16-bit (12ch)".
     auto fixtures = std::make_shared<slint::VectorModel<FixtureRow>>();
-    fixtures->push_back(row("wash L", "0 · 1-4", "washes", true, ""));
-    fixtures->push_back(row("wash R", "0 · 5-10", "washes", true, ""));
-    fixtures->push_back(row("head 1", "0 · 11-22", "heads", true, ""));
-    fixtures->push_back(row("head 2", "0 · 23-34", "heads", false, ""));
-    // One that cannot be driven, because that is the state the list has to be able to show.
-    fixtures->push_back(
-        row("blinder", "0 · 505-516", "", true, "runs off the end of the universe"));
+    fixtures->push_back(row(dmx::fixtureFromMode("wash L", 3, 0, 1), "washes", true));
+    fixtures->push_back(row(dmx::fixtureFromMode("wash R", 4, 0, 5), "washes", true));
+    fixtures->push_back(row(dmx::fixtureFromMode("head 1", 6, 0, 11), "heads", true));
+    fixtures->push_back(row(dmx::fixtureFromMode("head 2", 6, 0, 23), "heads", false));
+    // One that cannot be driven, because that is the state the list has to be able to show: 12
+    // channels from 505, past the universe's 512.
+    fixtures->push_back(row(dmx::fixtureFromMode("blinder", 6, 0, 505), "", true));
     window.set_fixtures(fixtures);
     window.set_summary(slint::SharedString("5 fixtures on 1 universe, going to 1 node"));
     window.set_universe(slint::SharedString("0"));
     window.set_enabled(true);
 
     const bool par = state == "par";
+    const bool blinder = state == "blinder";
     const std::size_t mode = par ? 4 : 6; // "LED par (6ch)", "moving head 16-bit (12ch)"
-    const dmx::Fixture fixture =
-        dmx::fixtureFromMode(par ? "wash R" : "head 1", mode, 0, par ? 5 : 11);
-    window.set_selected(par ? 1 : 2);
+    const dmx::Fixture fixture = dmx::fixtureFromMode(par       ? "wash R"
+                                                      : blinder ? "blinder"
+                                                                : "head 1",
+                                                      mode, 0,
+                                                      par       ? 5
+                                                      : blinder ? 505
+                                                                : 11);
+    window.set_selected(par ? 1 : blinder ? 4 : 2);
     window.set_name(slint::SharedString(fixture.name));
-    window.set_group(slint::SharedString(par ? "washes" : "heads"));
+    window.set_group(slint::SharedString(par ? "washes" : blinder ? "" : "heads"));
     window.set_address(static_cast<int>(fixture.address));
     window.set_mode_index(static_cast<int>(mode) + 1); // after the "custom" entry
     window.set_moves(!par);
-    window.set_pan_min(10);
-    window.set_pan_max(90);
-    window.set_tilt_min(20);
-    window.set_tilt_max(70);
+    // The head's travel narrowed; the blinder's the whole of it, as a new fixture's is, so C's
+    // note for each is drawn.
+    window.set_pan_min(blinder ? 0.0f : 10.0f);
+    window.set_pan_max(blinder ? 100.0f : 90.0f);
+    window.set_tilt_min(blinder ? 0.0f : 20.0f);
+    window.set_tilt_max(blinder ? 100.0f : 70.0f);
     if (state == "message") {
         window.set_status(slint::SharedString("Channel 18 at 255 for 3 s."));
         window.set_status_error(false);
@@ -624,8 +659,8 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         return row;
     };
     auto remotes = std::make_shared<slint::VectorModel<RemoteRow>>();
-    remotes->push_back(remote("enabled", "note 36 ch 10", false, false, true));
-    remotes->push_back(remote("mute", "not bound", true, false, false));
+    remotes->push_back(remote("enabled while held", "note 36 ch 10", false, false, true));
+    remotes->push_back(remote("muted while held", "not bound", true, false, false));
     remotes->push_back(remote("\xC3\xB7"
                               "2 faster",
                               "not bound", true, false, false));
@@ -634,7 +669,7 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
                               "not bound", true, false, false));
     remotes->push_back(remote("rate as written", "not bound", true, false, false));
     window.set_remote_rows(remotes);
-    window.set_remote_summary(slint::SharedString("enabled: note 36 ch 10"));
+    window.set_remote_summary(slint::SharedString("enabled while held: note 36 ch 10"));
     window.set_remote_midi_on(true);
     window.set_remote_osc(slint::SharedString(
         "over OSC, while the main window listens: /takt4/ctl/rule/layer1/ then enable 0|1 "
@@ -767,6 +802,7 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         window.set_trigger_index(6);
         window.set_trigger_takes_every(false);
         window.set_trigger_takes_cooldown(true);
+        window.set_beat_of_bar_shown(false); // nothing of the bar for a burst (`publishSelected`)
         window.set_when_summary(slint::SharedString("onset · at most once every 250 ms"));
     } else if (state == "beat") {
         // A bar rule on beat 3 of every bar, sent half a beat late: the "and" of 3.
@@ -865,6 +901,21 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         window.set_address(slint::SharedString(""));
         window.set_when_summary(slint::SharedString(""));
         window.set_only_if_summary(slint::SharedString(""));
+        window.set_send_summary(slint::SharedString(""));
+        window.set_then_summary(slint::SharedString(""));
+        window.set_remote_summary(slint::SharedString(""));
+        // And the rule's own controls emptied, as `publishSelected` leaves them.
+        window.set_trigger_index(-1);
+        window.set_trigger_takes_every(false);
+        window.set_trigger_takes_pulses(false);
+        window.set_trigger_takes_cooldown(false);
+        window.set_beat_of_bar_shown(false);
+        window.set_send_index(-1);
+        window.set_host_preset_index(-1);
+        window.set_outputs_available(slint::SharedString(""));
+        window.set_sends_osc(false);
+        window.set_sends_midi(false);
+        window.set_sends_dmx(false);
         for (std::size_t i = 0; i < rules->row_count(); ++i) {
             RuleRow row = *rules->row_data(i);
             row.chosen = false;
@@ -876,6 +927,15 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
             slint::SharedString("pick at least one — a DMX rule with no fixtures does nothing"));
         window.set_fixtures_list_note(slint::SharedString("pick at least one"));
         window.set_fixtures_reaches_nothing(true);
+        // And its row in the list, as the controller marks a rule that cannot fire: not green.
+        for (std::size_t i = 0; i < rules->row_count(); ++i) {
+            RuleRow row = *rules->row_data(i);
+            if (row.chosen) {
+                row.problem =
+                    slint::SharedString("a DMX rule needs at least one fixture or group to aim at");
+                rules->set_row_data(i, row);
+            }
+        }
     } else if (state.rfind("liberation", 0) == 0) {
         fillLiberation(window, state);
     }
@@ -1109,7 +1169,7 @@ void fillFollowing(MainWindow& window, slint::VectorModel<TracePoint>& trace,
     if (cdjBlocked) {
         // What `Network::open` says when the port is taken, word for word.
         facts.cdjProblem = "cannot listen for CDJs: port 50000 is in use by another program "
-                           "(10048) \xE2\x80\x94 is rekordbox running on this computer?";
+                           "\xE2\x80\x94 is rekordbox running on this computer?";
         facts.cdjJoined = false;
     }
     facts.cdjInterface = running ? "Ethernet 2 \xC2\xB7 169.254.20.7" : "";
@@ -1237,6 +1297,12 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     }
 
     if (options.fixtures) {
+        if (std::find(kFixturesStates.begin(), kFixturesStates.end(), options.state) ==
+            kFixturesStates.end()) {
+            std::cerr << "takt4-shot: the patch editor has no state '" << options.state
+                      << "': par, blinder, none or message\n";
+            return 2;
+        }
         return renderWindow(out, width, height, options.scale, [&options] {
             auto window = FixturesWindow::create();
             fillFixtures(*window, options.state);
@@ -1264,6 +1330,12 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     }
 
     if (options.presets) {
+        if (std::find(kPresetsStates.begin(), kPresetsStates.end(), options.state) ==
+            kPresetsStates.end()) {
+            std::cerr << "takt4-shot: the presets window has no state '" << options.state
+                      << "': replace, armed, changed, empty or error\n";
+            return 2;
+        }
         return renderWindow(out, width, height, options.scale, [&options] {
             auto window = PresetsWindow::create();
             const std::string& state = options.state;
@@ -1274,6 +1346,12 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
                     PresetRow row;
                     row.name = slint::SharedString(name);
                     row.armed = state == "armed" && std::string_view(name) == "Sunday chill";
+                    // The show, as the window marks the preset it was last loaded from.
+                    if (std::string_view(name) == "Sunday chill") {
+                        row.changed = state == "changed";
+                        row.note = slint::SharedString(row.changed ? "the show, changed since"
+                                                                   : "the show");
+                    }
                     rows->push_back(row);
                 }
             }
@@ -1319,7 +1397,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     auto window = MainWindow::create();
     publishControlLimits(*window);
     window->set_tap_needs(3);
-    fillPickers(*window);
+    const std::string picked = fillPickers(*window);
 
     // The machine's real MIDI outputs, as the window offers them; the first entry is the
     // "nothing picked" label, exactly as WindowController builds it.
@@ -1502,9 +1580,8 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         window->set_rules_total(3);
         window->set_rules_last_fired(
             slint::SharedString("/composition/layers/3/clips/7/connect 1"));
-        window->set_status(slint::SharedString(
-            "In 7 of MOTU Pro Audio \xC2\xB7 48000 Hz \xE2\x86\x92 22050 Hz \xC2\xB7 native pick\n"
-            "12.0 ms input + 16.4 ms resampler + 40.0 ms centred framing"));
+        window->set_status(slint::SharedString("In 7 of MOTU Pro Audio \xC2\xB7 48000 Hz\n"
+                                               "latency 68.4 ms, 12.0 of it the input's"));
         if (options.trouble) {
             // What each thing that cannot be reached says under itself, in the words the window
             // really uses (`output::midiPortBusyMessage`, `net::bindFailure`): a drum machine's
@@ -1518,6 +1595,11 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
                     row.host = slint::SharedString("wall.local");
                     row.problem =
                         slint::SharedString("looking up \"wall.local\" failed: no such host is known");
+                } else if (std::string(row.name) == "deck") {
+                    // Set further ahead than a cue can go at the tempo playing, in the words the
+                    // window works out (`lateNote`, at the status line's latency).
+                    row.delay_ms = -1000.0f;
+                    row.late = slint::SharedString(lateNote(-1.0, 128.3, 0.0684));
                 } else {
                     continue;
                 }
@@ -1544,7 +1626,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
             window->set_input_trouble(slint::SharedString(audio::StereoCheck::describe(
                 audio::StereoCheck::Verdict::OutOfPhase, "In 11", "In 12")));
             window->set_osc_control_reading(slint::SharedString(
-                "NOT LISTENING \xE2\x80\x94 port 7001 is in use by another program (10048). Trying "
+                "NOT LISTENING \xE2\x80\x94 port 7001 is in use by another program. Trying "
                 "again every 5 s."));
         }
     } else {
@@ -1581,7 +1663,9 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         window->set_osc_control_port(slint::SharedString("7001"));
         window->set_osc_control_reading(slint::SharedString("off"));
         window->set_osc_control_reading_words(true);
-        window->set_status(slint::SharedString("pick an input and press Start."));
+        window->set_status(slint::SharedString(picked.empty() ? "pick an input and press Start."
+                                                              : "press Start to listen to " +
+                                                                    io::validUtf8(picked) + "."));
     }
     window->set_status_is_error(false);
     // The timing row as it was before it had beats per bar, running or not, for a before-and-after.

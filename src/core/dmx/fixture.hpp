@@ -385,6 +385,14 @@ struct FixtureMode {
 
 std::span<const FixtureMode> builtinModes() noexcept;
 
+/// A built-in mode's name as the patch editor shows it, without its "(6ch)" — "ch" is taught
+/// nowhere, and spelt out it would not fit the box: its list says "6 channels" beside it instead
+/// (`channelsLabel`), as it does for a mode imported from a file.
+std::string modeLabel(std::string_view name);
+
+/// "1 channel", "12 channels", "16 + 16 channels": a channel count as the mode list says it.
+std::string channelsLabel(std::string_view count);
+
 /// A fixture built from one of `builtinModes()`, at `universe` and `address`. The mode's
 /// channel map and parked levels, and nothing else touched.
 Fixture fixtureFromMode(std::string_view name, std::size_t mode, PortAddress universe,
