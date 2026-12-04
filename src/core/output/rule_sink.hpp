@@ -58,6 +58,9 @@ public:
     /// The same, from a rule: a lighting effect remembers whose it is, so the rule's channels
     /// can be given back (`letGoOfLighting`).
     bool sendFrom(const trigger::Message& message, std::string_view ruleId) override;
+    /// What is held on `beat` or before, MIDI, lighting and OSC, brought forward to `moment`: see
+    /// `trigger::Sink::bringForward`.
+    void bringForward(std::uint64_t beat, double moment) override;
     /// **The lighting of the rules `stale` names, back to parked** — those rules muted, switched
     /// off or deleted. Their effects still held for their moment are dropped, and every channel
     /// one of them drove last goes back to its fixture's parked level (`dmx::DmxEngine::release`).
@@ -79,10 +82,9 @@ public:
     /// Sends every held MIDI message, and starts every held lighting effect, whose time has
     /// come. Every round, after the rules.
     void releaseDue(double now);
-    /// Sends and starts everything held, now, whatever it was waiting for. For a PANIC and a
-    /// stop, where a release held back for a delayed target must still go; and before the
-    /// targets or the patch are replaced, which would change what a held message's output bit
-    /// or fixture mask names.
+    /// Sends and starts everything held, now, whatever it was waiting for. For a PANIC, a stop
+    /// and quitting, where a release held back for a delayed target must still go. (When the
+    /// targets or the patch are replaced, what is held is moved instead: `remap`.)
     void flushQueued();
     /// Sends now every held MIDI message for the outputs in `outputs` (routing bits), and keeps
     /// the rest. For an output that is going: see `trigger::TriggerEngine::flushFollowUpsTo`.
@@ -161,8 +163,8 @@ private:
     bool lightingHeld_ = false;
 
     /// One MIDI message held for one target. The target's index rather than its port: the
-    /// port is looked up again when it goes, and `flushQueued` runs before the list changes,
-    /// so the index still names the device it was meant for.
+    /// port is looked up again when it goes, and `remap` moves the index when the list changes,
+    /// so it still names the device it was meant for.
     ///
     /// **Its moment, not a time it is due**: when it goes is worked out as it is looked at, from
     /// the rig's offset and the target's delay as they are then. A due time fixed as it was held
@@ -176,6 +178,9 @@ private:
         std::size_t length = 0;
         /// A press rather than a release: see `dropQueuedPresses`.
         bool press = false;
+        /// A follow-up's beat and its press's moment: see `bringForward`.
+        std::uint64_t beat = 0;
+        double pressMoment = 0.0;
     };
     /// One lighting effect held until its start, by its moment for the same reason.
     struct HeldDmx {
@@ -186,6 +191,9 @@ private:
         std::string rule;
         /// A press rather than a release: see `dropQueuedPresses`.
         bool press = false;
+        /// A follow-up's beat and its press's moment: see `bringForward`.
+        std::uint64_t beat = 0;
+        double pressMoment = 0.0;
     };
     /// When each goes, as things are now.
     double dueOf(const HeldMidi& held) const noexcept;

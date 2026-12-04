@@ -2212,8 +2212,8 @@ TEST_CASE("the patch editor lays out the same at any height, and fits its narrow
     Rig rig;
     FixturesController patch(rig.runner, rigOfFive());
     patch.pick(2);
-    const auto edges = [&patch](int height) {
-        const takt4::tests::Shot shot = takt4::tests::render(patch.window(), 1000, height);
+    const auto edgesOf = [](FixturesController& editor, int height) {
+        const takt4::tests::Shot shot = takt4::tests::render(editor.window(), 1000, height);
         // x = 285 is inside the editor's sheets, left of everything drawn on them.
         std::vector<int> found;
         bool sheet = false;
@@ -2227,15 +2227,28 @@ TEST_CASE("the patch editor lays out the same at any height, and fits its narrow
         }
         return found;
     };
+    const auto edges = [&](int height) { return edgesOf(patch, height); };
     const std::vector<int> at800 = edges(800);
     const std::vector<int> at1280 = edges(1280);
     INFO("edges at 800: " << at800.size() << ", at 1280: " << at1280.size());
     REQUIRE(at800.size() >= 4); // the top row's sheet and A's, at least
     CHECK(at800 == at1280);
 
-    // With nothing patched, and with a fixture that cannot move (no C), the same.
+    // With a fixture that cannot move (no C), the same.
     patch.pick(1);
     CHECK(edges(800) == edges(1280));
+
+    // And with nothing patched: the editor's sheets give way to what says so, and that is laid
+    // out the same at both heights too.
+    {
+        FixturesController empty(rig.runner, {});
+        const std::vector<int> bare800 = edgesOf(empty, 800);
+        const std::vector<int> bare1280 = edgesOf(empty, 1280);
+        INFO("nothing patched, edges at 800: " << bare800.size()
+                                               << ", at 1280: " << bare1280.size());
+        REQUIRE_FALSE(bare800.empty());
+        CHECK(bare800 == bare1280);
+    }
 
     // The narrowest: the editor's column of sheets gets at least what its rows need, the list
     // having given way first.

@@ -131,6 +131,7 @@ public:
     /// moment its seconds put it at — brought forward to `beatMoment`, the beat's own, and never
     /// before its press. A tempo shown a few per cent slow put "release after one beat" a few
     /// milliseconds after the next press, and the next press cut the note it had just started.
+    /// And what was owed on it and already handed to the sink, by `Sink::bringForward`.
     void sendFollowUpsAbout(double moment, std::uint64_t beat = 0, double beatMoment = 0.0);
 
     /// One round of the output thread: the triggers that do not wait for a beat, then any

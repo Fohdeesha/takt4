@@ -298,30 +298,40 @@ void OscPublisher::sendAddress(std::string_view address, std::string_view value)
 }
 
 bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
-                                 std::optional<double> moment, Gesture gesture) {
+                                 std::optional<double> moment, Gesture gesture, OwedOnBeat owed) {
     OscMessage message(address);
-    return sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
+    return sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press,
+                      owed);
 }
 
 bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
-                                 std::int32_t value, std::optional<double> moment,
-                                 Gesture gesture) {
-    return sendInt(address, value, outputs, moment.value_or(now_), false,
-                   gesture == Gesture::Press);
+                                 std::int32_t value, std::optional<double> moment, Gesture gesture,
+                                 OwedOnBeat owed) {
+    return sendInt(address, value, outputs, moment.value_or(now_), false, gesture == Gesture::Press,
+                   owed);
 }
 
 bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
-                                 std::optional<double> moment, Gesture gesture) {
+                                 std::optional<double> moment, Gesture gesture, OwedOnBeat owed) {
     return sendFloat(address, value, outputs, moment.value_or(now_), false,
-                     gesture == Gesture::Press);
+                     gesture == Gesture::Press, owed);
 }
 
 bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
                                  std::string_view value, std::optional<double> moment,
-                                 Gesture gesture) {
+                                 Gesture gesture, OwedOnBeat owed) {
     OscMessage message(address);
     message.addString(value);
-    return sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
+    return sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press,
+                      owed);
+}
+
+void OscPublisher::bringForward(std::uint64_t beat, double moment) noexcept {
+    for (Pending& item : pending_) {
+        if (item.owed.beat != 0 && item.owed.beat <= beat && item.moment > moment) {
+            item.moment = std::max(item.owed.pressMoment, moment);
+        }
+    }
 }
 
 namespace {
@@ -344,7 +354,7 @@ bool OscPublisher::anyTargetIn(std::uint64_t outputs) const noexcept {
 }
 
 bool OscPublisher::sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
-                              bool press) {
+                              bool press, OwedOnBeat owed) {
     const auto packet = message.packet();
     // **A message that cannot be encoded goes nowhere**, and says so: it was an empty datagram
     // sent to every target and counted as sent by the rule that made it.
@@ -384,23 +394,23 @@ bool OscPublisher::sendPacket(OscMessage& message, std::uint64_t outputs, double
             continue;
         }
         pending_.push_back(Pending{moment, i, std::vector<std::byte>(packet.begin(), packet.end()),
-                                   own, std::nullopt, press});
+                                   own, std::nullopt, press, owed});
     }
     return true;
 }
 
 bool OscPublisher::sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs,
-                           double moment, bool own, bool press) {
+                           double moment, bool own, bool press, OwedOnBeat owed) {
     OscMessage message(address);
     message.addInt(value);
-    return sendPacket(message, outputs, moment, own, press);
+    return sendPacket(message, outputs, moment, own, press, owed);
 }
 
 bool OscPublisher::sendFloat(std::string_view address, float value, std::uint64_t outputs,
-                             double moment, bool own, bool press) {
+                             double moment, bool own, bool press, OwedOnBeat owed) {
     OscMessage message(address);
     message.addFloat(value);
-    return sendPacket(message, outputs, moment, own, press);
+    return sendPacket(message, outputs, moment, own, press, owed);
 }
 
 void OscPublisher::sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,
@@ -526,7 +536,7 @@ void OscPublisher::sendTiming(double moment, const BeatTiming& timing) {
             ++dropped_;
             continue;
         }
-        pending_.push_back(Pending{moment, i, {}, true, timing, false});
+        pending_.push_back(Pending{moment, i, {}, true, timing, false, {}});
     }
 }
 

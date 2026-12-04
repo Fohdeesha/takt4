@@ -69,6 +69,14 @@ bool isValidOscPrefix(std::string_view prefix);
 /// Whether a rule's message is a press or a release — what `OscPublisher::dropPresses` goes by.
 enum class Gesture : bool { Release, Press };
 
+/// What a held follow-up is owed on: its beat (`trigger::Message::beat`), or zero for anything
+/// that is not one, and the moment of the press it follows. `OscPublisher::bringForward` goes by
+/// it.
+struct OwedOnBeat {
+    std::uint64_t beat = 0;
+    double pressMoment = 0.0;
+};
+
 class OscPublisher {
 public:
     /// The namespace prefix, so a second instance on the same network can be told apart.
@@ -252,18 +260,27 @@ public:
     /// `gesture` says whether it is a rule's press or a release (`trigger::isPress`): a press
     /// still waiting out a target's delay when PANIC, STOP or quit comes is forgotten
     /// (`dropPresses`). Its own type rather than a `bool`, which a moment would convert to.
+    ///
+    /// `owed` is a follow-up's beat and its press's moment (`trigger::Message::beat`), which
+    /// `bringForward` goes by; nothing for anything else.
     bool sendAddressTo(std::uint64_t outputs, std::string_view address,
                        std::optional<double> moment = std::nullopt,
-                       Gesture gesture = Gesture::Release);
+                       Gesture gesture = Gesture::Release, OwedOnBeat owed = {});
     bool sendAddressTo(std::uint64_t outputs, std::string_view address, std::int32_t value,
                        std::optional<double> moment = std::nullopt,
-                       Gesture gesture = Gesture::Release);
+                       Gesture gesture = Gesture::Release, OwedOnBeat owed = {});
     bool sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
                        std::optional<double> moment = std::nullopt,
-                       Gesture gesture = Gesture::Release);
+                       Gesture gesture = Gesture::Release, OwedOnBeat owed = {});
     bool sendAddressTo(std::uint64_t outputs, std::string_view address, std::string_view value,
                        std::optional<double> moment = std::nullopt,
-                       Gesture gesture = Gesture::Release);
+                       Gesture gesture = Gesture::Release, OwedOnBeat owed = {});
+
+    /// **Beat `beat` fires at `moment`**: every message held that is owed on that beat or before
+    /// is brought forward to `moment`, and never before its own press — so a rule's release goes
+    /// ahead of the beat's press however much sooner than the tempo said the beat came. See
+    /// `trigger::Sink::bringForward`.
+    void bringForward(std::uint64_t beat, double moment) noexcept;
 
     /// Whether any target is selected by `outputs`. What tells "the rule sent nothing
     /// because it is routed nowhere" from "the rule never fired", which look identical.
@@ -286,11 +303,11 @@ private:
     /// `own` is a message of the namespace's, which skips a target that does not take it. `press`
     /// is a rule's press, which `dropPresses` forgets rather than sends.
     bool sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
-                    bool press = false);
+                    bool press = false, OwedOnBeat owed = {});
     bool sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs, double moment,
-                 bool own, bool press = false);
+                 bool own, bool press = false, OwedOnBeat owed = {});
     bool sendFloat(std::string_view address, float value, std::uint64_t outputs, double moment,
-                   bool own, bool press = false);
+                   bool own, bool press = false, OwedOnBeat owed = {});
     /// Sends the state addresses whose value has moved, and remembers them.
     void sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,
                           bool force, double moment);
@@ -353,6 +370,8 @@ private:
         std::optional<BeatTiming> timing;
         /// A rule's press: forgotten by `dropPresses`.
         bool press = false;
+        /// A follow-up's beat and its press's moment: see `bringForward`.
+        OwedOnBeat owed;
     };
     /// When `item` goes, as things are now; never for a target that is gone.
     double dueOf(const Pending& item) const noexcept;

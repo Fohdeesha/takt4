@@ -358,6 +358,7 @@ bool TriggerEngine::dispatch(Rule& rule, const Context& context, bool force) {
     // follow-ups from when it goes, which is not a beat.
     for (std::size_t i = first; i < pending_.size() && i - first < delayedBeats_.size(); ++i) {
         pending_[i].beat = delayedBeats_[i - first];
+        pending_[i].message.beat = pending_[i].beat; // and on to the sink with it
     }
     return true;
 }
@@ -372,6 +373,7 @@ void TriggerEngine::queueFollowUps(std::vector<std::pair<double, Message>>& owed
         // would put it ahead of its own press on a target offset later than the earliest one.
         follow.moment = message.moment + delay;
         follow.followUp = true;
+        follow.pressMoment = message.moment;
         Pending waiting;
         waiting.due = due + delay;
         waiting.message = std::move(follow);
@@ -427,6 +429,12 @@ void TriggerEngine::drainDue(double now) {
 }
 
 void TriggerEngine::sendFollowUpsAbout(double moment, std::uint64_t beat, double beatMoment) {
+    // What was owed on this beat and has already been handed over, first: it went to the sink
+    // when its seconds came due, which on a beat fired ahead on a prediction can be before a beat
+    // that then came sooner than the tempo said.
+    if (beat != 0) {
+        sink_.bringForward(beat, beatMoment);
+    }
     if (pending_.empty()) {
         return;
     }

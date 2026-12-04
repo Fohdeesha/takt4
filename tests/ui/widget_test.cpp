@@ -349,6 +349,32 @@ TEST_CASE("a dropdown opens on a click, and Escape closes it without picking or 
     CHECK(b.keysSeen() == kEscape);
 }
 
+TEST_CASE("a click outside an open dropdown closes it and presses nothing under it",
+          "[ui][widgets]") {
+    // The list closes on a click anywhere else, and that click is only the closing: a button or a
+    // tick box it lands on is not pressed by it. An operator reaching past an open list for the
+    // next control presses it with the next click, knowingly.
+    Bench b;
+    b.click(120.0f, kPickY);
+    REQUIRE(b.ui->get_pick_a_open());
+    b.click(buttonX(0), kButtonY);
+    CHECK_FALSE(b.ui->get_pick_a_open());
+    CHECK(b.clicks.empty());
+
+    b.click(120.0f, kPickY);
+    REQUIRE(b.ui->get_pick_a_open());
+    b.click(30.0f, 90.0f);
+    CHECK_FALSE(b.ui->get_pick_a_open());
+    CHECK(b.toggles.empty());
+    CHECK(b.picks.empty());
+
+    // And with the list closed, the same clicks press.
+    b.click(buttonX(0), kButtonY);
+    b.click(30.0f, 90.0f);
+    CHECK(b.clicks == std::vector<int>{0});
+    CHECK(b.toggles == std::vector<std::pair<int, bool>>{{0, true}});
+}
+
 TEST_CASE("a dropdown's list is walked with the arrows and picked with Enter", "[ui][widgets]") {
     Bench b;
     b.click(120.0f, kPickY);
@@ -1018,6 +1044,32 @@ TEST_CASE("a row's open list survives its row changing under it", "[ui][widgets]
     b.key(kDown);
     b.key(kEnter);
     CHECK(b.rowEvents == std::vector<std::string>{"kind 0 2"});
+}
+
+TEST_CASE("a row's list with no room below it opens above its row, and picks there",
+          "[ui][widgets]") {
+    // The outputs table on a short window: its last rows sit near the foot, and a list opened from
+    // one has no room under it. Where it opens cannot be read off the markup, so it is hunted for:
+    // a click inside picks, and a click outside only closes it.
+    Bench b;
+    const auto rows = benchRows(b);
+    // Row 1 runs from 582 to 616, and its list of four is 122 high: 24 px are left under it.
+    b.window().dispatch_resize_event(slint::LogicalSize({900.0f, 640.0f}));
+    settle();
+    const float row1Y = kRow0Y + 42.0f;
+    float found = -1.0f;
+    for (float y = row1Y - 30.0f; y > 300.0f && found < 0.0f; y -= 6.0f) {
+        b.click(582.0f, row1Y);
+        b.click(582.0f, y);
+        if (!b.rowEvents.empty()) {
+            found = y;
+        }
+    }
+    INFO("the first pick, hunting upwards: at y " << found);
+    REQUIRE(found > 0.0f);
+    CHECK(found < row1Y - 17.0f); // above the row's own box
+    REQUIRE(b.rowEvents.size() == 1);
+    CHECK(b.rowEvents[0].rfind("kind 1 ", 0) == 0); // the row it was opened from
 }
 
 TEST_CASE("a row's box being typed in keeps what is typed while its row changes, and commits it "

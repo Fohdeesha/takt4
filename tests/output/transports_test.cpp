@@ -2194,6 +2194,141 @@ TEST_CASE("a note released after one beat is let go before the next beat's note"
     CHECK(cut == 0);
 }
 
+TEST_CASE("a release already handed to its device goes before the press of a beat that came early",
+          "[output][midi][trigger][release]") {
+    // "Release after 1 beat" on a beat fired ahead of its moment, as a prediction is: its seconds
+    // count from the round that fired it, a lead before its moment, so the release reached the
+    // sink before the next beat had fired, and the sink held it to the moment its seconds gave.
+    // A next beat sooner than the tempo said — a lock lost, the tempo moving — then went first,
+    // and the release behind it cut the note it had just started: every lap of the real-time
+    // soak, where one record gave way to the next. What is owed on a beat is brought forward to
+    // that beat wherever it is waiting (`trigger::Sink::bringForward`). A note on a desk, and a
+    // Resolume clip's connect, 1 and then 0, which the same order turned off as it started.
+    const bool overOsc = GENERATE(false, true);
+    const double delay = GENERATE(0.0, 0.120);
+    INFO((overOsc ? "a clip over OSC" : "a MIDI note")
+         << ", the device " << delay * 1000.0 << " ms late");
+    auto wire = std::make_shared<Wire>();
+    LoopbackReceiver media;
+    Transports::Config config;
+    takt4::output::OutputTarget target;
+    target.id = "o-de5c";
+    target.delaySeconds = delay;
+    if (overOsc) {
+        target.name = "media";
+        target.host = "127.0.0.1";
+        target.port = media.port();
+    } else {
+        target.name = "desk";
+        target.kind = takt4::output::OutputTarget::Kind::Midi;
+        target.device = "desk";
+    }
+    config.outputs = {target};
+    config.openMidi = [wire](const std::string& name) {
+        return std::make_unique<takt4::output::MidiOutput>(
+            name, std::make_unique<RecordingPort>(name, wire));
+    };
+    Transports transports(config);
+    takt4::output::RuleSink sink(transports);
+    takt4::trigger::TriggerEngine triggers(sink);
+    takt4::trigger::Rule::Config rule;
+    rule.id = "every";
+    rule.trigger = takt4::trigger::Trigger::Beat;
+    if (overOsc) {
+        rule.sendKind = takt4::trigger::Message::Kind::Osc;
+        rule.address = "/composition/layers/1/clips/1/connect";
+        rule.value.kind = takt4::trigger::GeneratorKind::Fixed;
+        rule.value.fixed = takt4::trigger::Value::ofInt(1);
+    } else {
+        rule.sendKind = takt4::trigger::Message::Kind::MidiNote;
+    }
+    takt4::trigger::FollowUp release;
+    release.unit = takt4::trigger::DelayUnit::Beats;
+    release.delayBeats = 1.0;
+    rule.followUps.push_back(release);
+    triggers.setRules({rule});
+    REQUIRE(triggers.rule(0).valid());
+
+    // Three times over: eight beats at 120 BPM fired 150 ms ahead, then four 16 % sooner, fired as
+    // heard 64 ms after their moments. The tempo shown stays 120, as it does while a lock goes.
+    struct Fire {
+        double moment;
+        double at;
+    };
+    std::vector<Fire> fires;
+    double moment = 10.0;
+    for (int block = 0; block < 3; ++block) {
+        for (int k = 0; k < 8; ++k) {
+            fires.push_back({moment, moment - 0.150});
+            moment += 0.5;
+        }
+        moment -= 0.08;
+        for (int k = 0; k < 4; ++k) {
+            fires.push_back({moment, moment + 0.064});
+            moment += 0.42;
+        }
+        moment += 0.08;
+    }
+    takt4::trigger::Context context;
+    context.bpm = 120.0;
+    context.locked = true;
+    context.meter = 4;
+    std::size_t next = 0;
+    const double end = fires.back().moment + 2.0;
+    for (int step = 0; 9.0 + 0.001 * step < end; ++step) {
+        const double now = 9.0 + 0.001 * step;
+        wire->now = now;
+        sink.setNow(now);
+        while (next < fires.size() && fires[next].at <= now) {
+            context.now = now;
+            context.moment = fires[next].moment;
+            context.beats = next + 1;
+            context.beatInBar = static_cast<std::uint32_t>(next % 4) + 1;
+            context.bars = next / 4 + 1;
+            triggers.sendFollowUpsAbout(fires[next].moment + takt4::output::kReleaseFirstSeconds,
+                                        context.beats, fires[next].moment);
+            triggers.onBeat(context);
+            ++next;
+        }
+        sink.releaseDue(now);
+        transports.osc().flushDue(); // the OSC held, as the output thread's round sends it
+        takt4::trigger::Context later = context;
+        later.now = now;
+        later.moment.reset();
+        triggers.advance(later);
+    }
+
+    // On the wire, in the order it arrived: every press after the first follows the release
+    // before it.
+    std::vector<bool> presses;
+    if (overOsc) {
+        while (media.ready(200)) {
+            const std::string datagram = media.receive();
+            REQUIRE(datagram.size() >= 4);
+            presses.push_back(datagram.back() != '\0'); // the int argument's low byte: 1 or 0
+        }
+    } else {
+        for (const auto& heard : wire->heard) {
+            presses.push_back(heard.first == "desk on");
+        }
+    }
+    std::size_t ons = 0;
+    std::size_t cut = 0;
+    bool sounding = false;
+    for (const bool press : presses) {
+        if (press) {
+            cut += sounding ? 1 : 0;
+            sounding = true;
+            ++ons;
+        } else {
+            sounding = false;
+        }
+    }
+    CHECK(ons == fires.size());
+    CHECK(cut == 0);
+    CHECK_FALSE(sounding);
+}
+
 TEST_CASE("a MIDI delay dragged shorter while a note is held keeps its note off after its note on",
           "[output][midi][trigger]") {
     // A note held for a device set 120 ms late, and the delay dragged to nothing within the note's

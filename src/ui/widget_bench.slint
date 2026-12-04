@@ -209,8 +209,8 @@ export component WidgetBench inherits Window {
             }
         }
 
-        // Dropdowns: y 130, 34 high. Their lists open below them, inside the test platform's
-        // 900 x 520 window.
+        // Dropdowns: y 130, 34 high. Their lists open below them, inside the bench's 900 x 720
+        // window (`tests/ui/widget_test.cpp`).
         pick-a-box := Pick {
             x: 20px;
             y: 130px;
@@ -534,8 +534,9 @@ export component WidgetBench inherits Window {
             font-size: 40px;
         }
 
-        // The repeated rows: y 540, 42 apart. Below the test platform's 900 x 520 window, as the
-        // outputs table is on a short one — so a list opened from one of these opens above it.
+        // The repeated rows: y 540, 42 apart, near the foot of the window as the outputs table is
+        // on a short one. Made 640 high, the second row has 24 px under it, and a list opened from
+        // it opens above it (hunted for by a test: where a popup opens is not the markup's to say).
         for row[i] in root.rows: HorizontalLayout {
             x: 360px;
             y: 540px + i * 42px;

@@ -271,6 +271,15 @@ struct Message {
     /// still waiting out an output's delay: a press there is dropped (nothing fires after STOP),
     /// a release goes at once — and a gesture of its own is a press.
     bool followUp = false;
+
+    /// **A follow-up's beat**: the beat it is owed on (`Rule::followUpBeat`), or zero — and the
+    /// moment of the press it follows. A follow-up in whole beats belongs to its beat: when that
+    /// beat fires, what is owed on it is brought forward to the beat's moment wherever it is still
+    /// waiting, in `TriggerEngine` or held by the sink for an output's delay
+    /// (`Sink::bringForward`), so it goes ahead of the beat's own press and never ahead of its own.
+    /// Stamped by `TriggerEngine`.
+    std::uint64_t beat = 0;
+    double pressMoment = 0.0;
 };
 
 /// Whether `message`, waiting out an output's delay, is something a rule *does* rather than lets
@@ -639,6 +648,16 @@ public:
     virtual bool sendFrom(const Message& message, std::string_view ruleId) {
         (void)ruleId;
         return send(message);
+    }
+    /// **Beat `beat` fires at `moment`**: whatever this sink still holds that is owed on that beat
+    /// or before (`Message::beat`) is brought forward to `moment`, and never before its own press,
+    /// so it goes ahead of the beat's press. A beat sooner than the tempo said — a lock lost, the
+    /// tempo jumping — found a release already handed over, held to the later moment its seconds
+    /// gave it, and the press went first: a note started and was cut by the release before it.
+    /// Nothing to do for a sink that holds nothing.
+    virtual void bringForward(std::uint64_t beat, double moment) {
+        (void)beat;
+        (void)moment;
     }
 };
 

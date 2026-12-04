@@ -142,6 +142,20 @@ void RuleSink::dropQueuedPresses() noexcept {
     std::erase_if(dmxQueue_, [](const HeldDmx& held) { return held.press; });
 }
 
+void RuleSink::bringForward(std::uint64_t beat, double moment) {
+    if (beat == 0) {
+        return;
+    }
+    const auto onIt = [beat, moment](auto& held) {
+        if (held.beat != 0 && held.beat <= beat && held.moment > moment) {
+            held.moment = std::max(held.pressMoment, moment);
+        }
+    };
+    std::for_each(midiQueue_.begin(), midiQueue_.end(), onIt);
+    std::for_each(dmxQueue_.begin(), dmxQueue_.end(), onIt);
+    transports_.osc().bringForward(beat, moment);
+}
+
 void RuleSink::dropQueuedHolds() noexcept {
     std::erase_if(midiQueue_,
                   [](const HeldMidi& held) { return notePutOn(held.bytes, held.length); });
@@ -249,8 +263,9 @@ bool RuleSink::sendDmx(const trigger::Message& message, std::string_view rule) {
     // which each node's own delay then takes back from the frames it is sent (see
     // `OutputTarget::delaySeconds` and `dmx::ArtNetPublisher`). With no node set early that
     // lead is nothing, and the start is where it always was.
-    HeldDmx held{message.moment, message.fixtures, message.payload, std::string(rule),
-                 trigger::isPress(message)};
+    HeldDmx held{message.moment,     message.fixtures,          message.payload,
+                 std::string(rule),  trigger::isPress(message), message.beat,
+                 message.pressMoment};
     if (dueOf(held) <= now_) {
         // Whatever was held to go a hair after this goes first: see `kReleaseFirstSeconds`.
         startHeldDmx(now_ + kReleaseFirstSeconds);
@@ -370,9 +385,10 @@ bool RuleSink::sendOsc(const trigger::Message& message) {
     // offset from this moment.
     const std::optional<double> moment{message.moment};
     const Gesture press = trigger::isPress(message) ? Gesture::Press : Gesture::Release;
+    const OwedOnBeat owed{message.beat, message.pressMoment};
     bool encoded = true;
     if (!message.hasArgument) {
-        encoded = osc.sendAddressTo(message.outputs, message.address, moment, press);
+        encoded = osc.sendAddressTo(message.outputs, message.address, moment, press, owed);
     } else {
         // The argument goes out as the type the generator produced. An operator who chose a
         // float generator meant a float: OSC is typed, and a host expecting one and given
@@ -380,16 +396,16 @@ bool RuleSink::sendOsc(const trigger::Message& message) {
         switch (message.argument.kind()) {
         case trigger::Value::Kind::Float:
             encoded = osc.sendAddressTo(message.outputs, message.address,
-                                        message.argument.asFloat(), moment, press);
+                                        message.argument.asFloat(), moment, press, owed);
             break;
         case trigger::Value::Kind::Text:
-            encoded = osc.sendAddressTo(message.outputs, message.address,
-                                        message.argument.text(), moment, press);
+            encoded = osc.sendAddressTo(message.outputs, message.address, message.argument.text(),
+                                        moment, press, owed);
             break;
         case trigger::Value::Kind::Int:
         case trigger::Value::Kind::Bool:
-            encoded = osc.sendAddressTo(message.outputs, message.address,
-                                        message.argument.asInt(), moment, press);
+            encoded = osc.sendAddressTo(message.outputs, message.address, message.argument.asInt(),
+                                        moment, press, owed);
             break;
         }
     }
@@ -468,7 +484,8 @@ bool RuleSink::sendMidi(const trigger::Message& message) {
             refused = true;
             continue;
         }
-        midiQueue_.push_back(HeldMidi{message.moment, i, bytes, length, trigger::isPress(message)});
+        midiQueue_.push_back(HeldMidi{message.moment, i, bytes, length, trigger::isPress(message),
+                                      message.beat, message.pressMoment});
     }
     if (sent) {
         ++delivered_;
