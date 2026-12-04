@@ -1051,7 +1051,38 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
     }
     // Its effects stop where they are: one left running would go on moving what is handed back.
     std::erase_if(running_, [&going](const Running& running) { return going[running.owner]; });
+    handBack([&going](std::uint16_t owner, std::size_t) { return going[owner]; }, now);
+}
 
+void DmxEngine::releaseOn(const std::function<bool(std::string_view, std::size_t)>& stale,
+                          double now) {
+    const auto goes = [this, &stale](std::uint16_t owner, std::size_t fixture) {
+        return owner != 0 && owner < owners_.size() && stale(owners_[owner], fixture);
+    };
+    // Its effects stop where they are on those fixtures, and go on on the rest: an effect keeps
+    // its tracks and moves on the fixtures still its owner's, and stops once none is left. A TEST
+    // hold's tracks are nobody's (`kNoFixture`, owner 0) and stay.
+    for (std::size_t r = running_.size(); r-- > 0;) {
+        Running& running = running_[r];
+        if (running.owner == 0) {
+            continue;
+        }
+        const std::size_t had = running.tracks.size() + running.moves.size();
+        std::erase_if(running.tracks, [&](const Track& track) {
+            return track.fixture != kNoFixture && goes(running.owner, track.fixture);
+        });
+        std::erase_if(running.moves, [&](const Move& move) {
+            return move.fixture != kNoFixture && goes(running.owner, move.fixture);
+        });
+        if (had != 0 && running.tracks.empty() && running.moves.empty()) {
+            running_.erase(running_.begin() + static_cast<std::ptrdiff_t>(r));
+        }
+    }
+    handBack(goes, now);
+}
+
+void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes,
+                         double now) {
     staging_.tracks.clear();
     staging_.moves.clear();
     staging_.payload = Payload{};
@@ -1088,7 +1119,7 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
                 continue;
             }
             const auto at = static_cast<std::uint16_t>(dmx - 1);
-            if (!going[buffer.owner[at]]) {
+            if (!goes(buffer.owner[at], i)) {
                 continue;
             }
             buffer.owner[at] = 0;
@@ -1125,11 +1156,11 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
             // Which parts go back. The white a dimmer gave it goes with the intensity, whoever has
             // flashed it since (IDENTIFY puts back what it found); any other colour goes with
             // whoever chose it.
-            const bool intensityGoing = going[state.owner[kIntensity]];
-            std::array<bool, kEmitters.size() + 1> goes{};
-            goes[kIntensity] = intensityGoing;
-            for (std::size_t component = 1; component < goes.size(); ++component) {
-                goes[component] = state.white ? intensityGoing : going[state.owner[component]];
+            const bool intensityGoing = goes(state.owner[kIntensity], i);
+            std::array<bool, kEmitters.size() + 1> parts{};
+            parts[kIntensity] = intensityGoing;
+            for (std::size_t component = 1; component < parts.size(); ++component) {
+                parts[component] = state.white ? intensityGoing : goes(state.owner[component], i);
             }
             // **The two as one level, when both go.** Faded apart — the colour down from the
             // white, the intensity up from a flash's dark — the par glowed a quarter white half
@@ -1138,7 +1169,7 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
             // that stays is shown at the intensity it is parked at, coming back up to it.
             bool folds = intensityGoing && state.intensity < 1.0;
             for (std::size_t e = 0; e < kEmitters.size() && folds; ++e) {
-                if (state.color[e] > 0.0 && !goes[e + 1]) {
+                if (state.color[e] > 0.0 && !parts[e + 1]) {
                     folds = false;
                 }
             }
@@ -1153,7 +1184,7 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
                 state.white = false; // given back with it: what is left is parked or chosen
             }
             for (std::size_t component = 0; component < state.owner.size(); ++component) {
-                if (!goes[component]) {
+                if (!parts[component]) {
                     continue;
                 }
                 state.owner[component] = 0;

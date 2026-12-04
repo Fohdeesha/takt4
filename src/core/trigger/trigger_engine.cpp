@@ -147,6 +147,26 @@ void TriggerEngine::dropLighting(const std::function<bool(std::string_view)>& st
     });
 }
 
+void TriggerEngine::narrowLighting(std::string_view ruleId, const dmx::FixtureSet& dropped) {
+    for (Pending& waiting : pending_) {
+        if (waiting.ruleId != ruleId) {
+            continue;
+        }
+        if (isDmx(waiting.message.kind)) {
+            waiting.message.fixtures &= ~dropped;
+        }
+        for (auto& [delay, follow] : waiting.owed) {
+            if (isDmx(follow.kind)) {
+                follow.fixtures &= ~dropped;
+            }
+        }
+    }
+    std::erase_if(pending_, [ruleId](const Pending& waiting) {
+        return waiting.ruleId == ruleId && isDmx(waiting.message.kind) &&
+               waiting.message.fixtures.none();
+    });
+}
+
 void TriggerEngine::remapPending(const std::vector<int>& outputs,
                                  const std::vector<int>& fixtures) noexcept {
     const auto remap = [&](Message& message) {

@@ -185,6 +185,10 @@ public:
     /// follow-ups both — for the runner putting those rules' lights back to parked
     /// (`output::RuleSink::letGoOfLighting`), which a fade owed a beat later would undo.
     void dropLighting(const std::function<bool(std::string_view)>& stale);
+    /// The same for rule `ruleId`'s lighting on the fixtures in `dropped` alone: what it still
+    /// owes is narrowed to the rest, and forgotten where nothing is left — for a rule aimed
+    /// somewhere else (`dmx::DmxEngine::releaseOn`).
+    void narrowLighting(std::string_view ruleId, const dmx::FixtureSet& dropped);
 
     /// Sends `message` as a follow-up of `ruleId` — what the runner releases a held note or a
     /// laser zone with, so the log shows the release beside the press it lets go of.

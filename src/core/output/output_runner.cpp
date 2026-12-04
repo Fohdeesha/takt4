@@ -617,6 +617,12 @@ void OutputRunner::letGoOfLighting(const std::function<bool(std::string_view)>& 
     sink_.letGoOfLighting(stale, now);
 }
 
+void OutputRunner::letGoOfFixtures(std::string_view ruleId, const dmx::FixtureSet& dropped,
+                                   double now) {
+    triggers_.narrowLighting(ruleId, dropped);
+    sink_.letGoOfFixtures(ruleId, dropped, now);
+}
+
 void OutputRunner::releaseRefused() {
     if (heldNotes_.empty()) {
         return;
@@ -886,37 +892,66 @@ void OutputRunner::apply(const OutputCommand& command) {
             break;
         case OutputCommand::Kind::Rules: {
             // The rules that were sending, so that one deleted or switched off by this set lets
-            // go of what it owes now rather than at its time — see `holds`.
-            std::vector<std::string> sending;
+            // go of what it owes now rather than at its time — see `holds`. With what each sent
+            // and where its lighting went: one that sends something else now, or is aimed at
+            // other fixtures, lets go of the lights it no longer drives.
+            struct Sending {
+                std::string id;
+                trigger::Message::Kind kind;
+                dmx::FixtureSet fixtures;
+            };
+            std::vector<Sending> sending;
             for (std::size_t i = 0; i < triggers_.ruleCount(); ++i) {
                 const trigger::Rule& rule = triggers_.rule(i);
                 if (rule.enabled() && !rule.muted()) {
-                    sending.push_back(rule.id());
+                    sending.push_back({rule.id(), rule.config().sendKind, rule.fixtureMask()});
                 }
             }
             triggers_.setRules(command.ruleConfigs, command.freshRules);
             rulesApplied_ = command.generation;
             resolveRouting();
             std::vector<std::string> stopped;
+            // Lighting rules that send something else now: their lights only.
+            std::vector<std::string> unlit;
+            // And lighting rules aimed elsewhere: the fixtures they no longer name.
+            std::vector<std::pair<std::string, dmx::FixtureSet>> reaimed;
             if (!command.freshRules) {
-                for (const std::string& id : sending) {
-                    const trigger::Rule* const after = triggers_.find(id);
+                for (const Sending& was : sending) {
+                    const trigger::Rule* const after = triggers_.find(was.id);
                     if (after == nullptr || !after->enabled() || after->muted()) {
-                        triggers_.releaseRule(id, now);
-                        stopped.push_back(id);
+                        triggers_.releaseRule(was.id, now);
+                        stopped.push_back(was.id);
+                        continue;
+                    }
+                    if (was.kind != trigger::Message::Kind::Dmx) {
+                        continue;
+                    }
+                    if (after->config().sendKind != trigger::Message::Kind::Dmx) {
+                        unlit.push_back(was.id);
+                        continue;
+                    }
+                    const dmx::FixtureSet dropped = was.fixtures & ~after->fixtureMask();
+                    if (dropped.any()) {
+                        reaimed.emplace_back(was.id, dropped);
                     }
                 }
             }
             // And whatever a rule holds that it can no longer let go of itself.
             releaseStale(command.freshRules);
-            // The lights of every rule this set stopped — deleted, switched off or muted — back
-            // where they are parked; and on a show loaded fresh, everything the last one lit.
+            // The lights of every rule this set stopped — deleted, switched off or muted — or
+            // made something other than a lighting rule, back where they are parked; and on a
+            // show loaded fresh, everything the last one lit.
+            const auto named = [](const std::vector<std::string>& ids, std::string_view id) {
+                return std::find(ids.begin(), ids.end(), id) != ids.end();
+            };
             letGoOfLighting(
                 [&](std::string_view id) {
-                    return command.freshRules ||
-                           std::find(stopped.begin(), stopped.end(), id) != stopped.end();
+                    return command.freshRules || named(stopped, id) || named(unlit, id);
                 },
                 now);
+            for (const auto& [id, dropped] : reaimed) {
+                letGoOfFixtures(id, dropped, now);
+            }
             break;
         }
         case OutputCommand::Kind::Panic:

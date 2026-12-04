@@ -1050,6 +1050,48 @@ TEST_CASE("a released rule's channels go back to their parked levels", "[dmx][en
     }
 }
 
+TEST_CASE("a rule aimed off a fixture lets go of that fixture and goes on driving the rest",
+          "[dmx][engine][release]") {
+    // Re-aimed from "front" to "back", a fade to full left the front at full, still owned by a
+    // live rule, until STOP or another rule moved it.
+    DmxEngine engine;
+    engine.setPatch({head16("front", 1), head16("back", 13)});
+    engine.start(0b11, level(Role::Dimmer, 200), 0.0, "dim");
+    engine.start(0b11, position(1.0f, 0.0f, 4.0), 0.0, "spots"); // still on its way
+    engine.tick(0.5);
+    REQUIRE(at(engine, 0, 6) == 200);
+    REQUIRE(at(engine, 0, 18) == 200);
+    const std::uint8_t backPan = at(engine, 0, 13);
+    REQUIRE(backPan > 128);
+    REQUIRE(at(engine, 0, 1) == backPan);
+
+    engine.releaseOn([](std::string_view, std::size_t fixture) { return fixture == 0; }, 0.5);
+    engine.tick(0.5 + DmxEngine::kReleaseSeconds);
+    // The front, back where it is parked: dark, and centred.
+    CHECK(at(engine, 0, 6) == 0);
+    CHECK(at(engine, 0, 1) == 128);
+    CHECK(at(engine, 0, 3) == 128);
+    // The back, still the rules': lit, and its move going on without the front.
+    CHECK(at(engine, 0, 18) == 200);
+    engine.tick(3.0);
+    CHECK(at(engine, 0, 13) > backPan);
+    CHECK(at(engine, 0, 1) == 128);
+    engine.tick(5.0);
+    CHECK(at(engine, 0, 13) == 255);
+    CHECK(at(engine, 0, 1) == 128);
+
+    SECTION("only the owner named lets go") {
+        engine.releaseOn(
+            [](std::string_view owner, std::size_t fixture) {
+                return owner == "spots" && fixture == 1;
+            },
+            5.0);
+        engine.tick(6.0);
+        CHECK(at(engine, 0, 13) == 128); // the move's
+        CHECK(at(engine, 0, 18) == 200); // the dimmer's, still
+    }
+}
+
 TEST_CASE("a channel another rule has driven since stays where that rule put it",
           "[dmx][engine][release]") {
     DmxEngine engine;

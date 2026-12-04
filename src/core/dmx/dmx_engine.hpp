@@ -107,6 +107,12 @@ public:
     /// one level — straight down from what it shows, with no glow on the way. A par a colour
     /// rule has coloured keeps that colour, at the full intensity it is parked at.
     void release(const std::function<bool(std::string_view)>& stale, double now);
+    /// `release`, fixture by fixture: what `stale(owner, fixture)` names — `fixture` an index into
+    /// the patch — goes back to parked, and the owner keeps the rest. Its running effects stop on
+    /// those fixtures and go on on the others. **A rule aimed somewhere else lets go of the
+    /// fixtures it no longer names**: re-aimed from "front" to "back", a fade to full left the
+    /// front pars at full, still owned by a live rule, until STOP or another rule moved them.
+    void releaseOn(const std::function<bool(std::string_view, std::size_t)>& stale, double now);
     /// How long a released rule's lights take to get back to parked.
     static constexpr double kReleaseSeconds = 0.5;
 
@@ -380,6 +386,9 @@ private:
     void claim(const Running& running) noexcept;
     /// `owner`'s index in `owners_`, added if it is new; 0 for empty.
     std::uint16_t ownerIndex(std::string_view owner);
+    /// The half of `release` and `releaseOn` that hands back: every channel and virtual part on
+    /// fixture `i` whose owner `goes(owner, i)`, faded or switched back to parked.
+    void handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes, double now);
     /// Re-aims every running effect at the new patch, by fixture — see `setPatch`.
     /// `mapped[i]` is where the old patch's fixture `i` is in the new one, or `kNoFixture`.
     void retarget(const std::vector<std::uint16_t>& mapped);

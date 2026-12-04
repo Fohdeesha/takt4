@@ -844,6 +844,10 @@ private:
     /// every channel one of them drove last faded back (`RuleSink::letGoOfLighting`). For a rule
     /// muted, switched off or deleted, and for every rule when a show is loaded.
     void letGoOfLighting(const std::function<bool(std::string_view)>& stale, double now);
+    /// Rule `ruleId`'s lighting on the fixtures in `dropped`, which it is aimed at no more, back
+    /// to parked: what it still owes there dropped, its channels there faded back, the rest left
+    /// to it (`RuleSink::letGoOfFixtures`).
+    void letGoOfFixtures(std::string_view ruleId, const dmx::FixtureSet& dropped, double now);
     /// Every zone has just been disarmed by the engine — PANIC, Stop, quit, no signal.
     void forgetZones() noexcept { heldZones_.clear(); }
     /// **The input gone quiet or gone altogether**: the lasers

@@ -62,6 +62,10 @@ public:
     /// off or deleted. Their effects still held for their moment are dropped, and every channel
     /// one of them drove last goes back to its fixture's parked level (`dmx::DmxEngine::release`).
     void letGoOfLighting(const std::function<bool(std::string_view)>& stale, double now);
+    /// The same for rule `rule`'s lighting on the fixtures in `dropped` alone, which it is aimed
+    /// at no more: its effects still held are narrowed to the rest (and dropped where nothing is
+    /// left), and its channels there go back to parked (`dmx::DmxEngine::releaseOn`).
+    void letGoOfFixtures(std::string_view rule, const dmx::FixtureSet& dropped, double now);
 
     /// The output thread's clock, which is what every hold is measured against — and where on
     /// it a lighting effect starts, since an effect **starts** at an instant and runs for a

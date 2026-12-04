@@ -3326,6 +3326,66 @@ TEST_CASE("a rule that stops sending puts the lights it drove back where they ar
     runner.stop();
 }
 
+TEST_CASE("a lighting rule aimed elsewhere lets go of the fixtures it no longer names",
+          "[output][dmx][release]") {
+    // Re-aimed from "front" to "back", a fade to full left the front at full: still owned by a
+    // live rule, so nothing put it back until STOP or another rule drove it. One made to send
+    // something other than light left every light it drove.
+    auto engine = std::make_unique<BeatEngine>(weights(), stateSpace(), particleOptions());
+    Transports::Config config;
+    config.patch = {takt4::dmx::fixtureFromMode("front", 0, 0, 100),
+                    takt4::dmx::fixtureFromMode("back", 0, 0, 101)};
+    config.patch[0].id = "front";
+    config.patch[1].id = "back";
+    OutputRunner runner(*engine, config);
+    runner.start();
+    const auto lamps = [&runner] {
+        return runner.inspect([](const auto&, const Transports& transports, const auto&) {
+            const auto levels = transports.dmx().levels(0);
+            return std::array<std::uint8_t, 2>{levels[99], levels[100]};
+        });
+    };
+    const auto cameTo = [&lamps](std::array<std::uint8_t, 2> wanted) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{2};
+        while (lamps() != wanted && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+        INFO("front, back: " << int{lamps()[0]} << " " << int{lamps()[1]});
+        return lamps() == wanted;
+    };
+    Rule::Config lamp = lampRule();
+    lamp.dmx.fixtures = {"front"};
+    runner.post(OutputCommand::rules({lamp}));
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(cameTo({180, 0}));
+
+    SECTION("aimed at the back alone") {
+        lamp.dmx.fixtures = {"back"};
+        runner.post(OutputCommand::rules({lamp}));
+        REQUIRE(runner.sync());
+        CHECK(cameTo({0, 0}));
+        runner.post(OutputCommand::manual());
+        CHECK(cameTo({0, 180}));
+    }
+    SECTION("aimed at both: the front is still its") {
+        lamp.dmx.fixtures = {"front", "back"};
+        runner.post(OutputCommand::rules({lamp}));
+        REQUIRE(runner.sync());
+        std::this_thread::sleep_for(std::chrono::milliseconds{
+            static_cast<int>(takt4::dmx::DmxEngine::kReleaseSeconds * 1000.0) + 200});
+        CHECK(lamps() == std::array<std::uint8_t, 2>{180, 0});
+    }
+    SECTION("made to send OSC") {
+        lamp.sendKind = takt4::trigger::Message::Kind::Osc;
+        lamp.address = "/lamp";
+        runner.post(OutputCommand::rules({lamp}));
+        REQUIRE(runner.sync());
+        CHECK(cameTo({0, 0}));
+    }
+    runner.stop();
+}
+
 TEST_CASE("a show loaded puts every light the last one drove back where it is parked",
           "[output][dmx][release]") {
     auto engine = std::make_unique<BeatEngine>(weights(), stateSpace(), particleOptions());
