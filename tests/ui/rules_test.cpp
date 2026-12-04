@@ -3213,7 +3213,9 @@ TEST_CASE("a follow-up a file gave an effect of its own says so on its row", "[u
     takt4::trigger::DmxFollow strobe;
     strobe.effect = takt4::dmx::EffectKind::Strobe;
     follow.dmx = strobe;
-    rule.followUps = {follow};
+    // Pushed, not assigned from a braced list: GCC 13 at -O2 under ASan takes that for a copy out
+    // of bounds (-Warray-bounds), and the linux-asan job builds with warnings as errors.
+    rule.followUps.push_back(follow);
     editor.setRules({rule});
     const auto rows = editor.window().get_follow_ups();
     REQUIRE(rows->row_count() == 1);

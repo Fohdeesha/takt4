@@ -169,6 +169,22 @@ bool waitFor(Done done) {
     return true;
 }
 
+/// One input on the machine, whatever the machine — a CI runner has none — for a test whose
+/// point is not the list: with none, the window says so in red from the start, and RESCAN says so
+/// again, and that line rightly stays (an edit to the outputs takes down only their own). Filled
+/// with `assign`, not a braced list, which GCC 13 under ASan misreads (see rules_test.cpp).
+void oneInput(LiveTracker& tracker) {
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) {
+        InputDevice made;
+        made.index = 0;
+        made.name = "Interface A";
+        made.hostApiName = "Windows WASAPI";
+        made.maxInputChannels = 2;
+        made.defaultSampleRate = 48000.0;
+        list.assign(1, made);
+    });
+}
+
 /// RESCAN carried through: begun by `rescanDevices` or the button, finished by the redraws after
 /// it once the drivers have answered.
 void rescanned(WindowController& controller) {
@@ -3370,6 +3386,7 @@ TEST_CASE("SHOW PEERS lists a Link peer in another process, never takt4 itself",
 
 TEST_CASE("outputs are parsed, and a bad one does not lose the good ones", "[ui]") {
     LiveTracker tracker(kWeights, kStateSpace);
+    oneInput(tracker); // or the start's red "No input device" line is still there to be seen
     WindowController controller(tracker);
     // What the output thread has, read between its rounds once it has taken the change.
     const auto live = [&controller] { return seen(controller); };
@@ -4400,6 +4417,9 @@ TEST_CASE("an ASIO driver that fell over while being asked is said and RESCAN cl
         const takt4::test::ScopedVariable fall("TAKT4_TEST_ASIO_SCAN", "fall-over");
         tracker.emplace(kWeights, kStateSpace); // its PortAudio session scans here
     }
+    // An input besides, so what a clean RESCAN says is "Found…" on any machine: on one with none
+    // it is, rightly, that there is none.
+    oneInput(*tracker);
     WindowController controller(*tracker);
     for (const InputDevice& device : controller.devices()) {
         CHECK(device.hostApi != takt4::audio::HostApiKind::Asio);
@@ -13081,6 +13101,7 @@ TEST_CASE("a remote change waits for the operator's hand to be off what it rewri
     // the operator had open or a delay being dragged; a remote enable applied a host half typed.
     // Refused as busy while the hand is on them, and carried out when asked again after.
     LiveTracker tracker(kWeights, kStateSpace);
+    oneInput(tracker); // an input picker with nothing in it opens no list
     WindowController controller(tracker);
     listenForRemote(controller);
     takt4::testing::LoopbackReceiver showController;

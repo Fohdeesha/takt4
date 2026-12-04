@@ -371,7 +371,7 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
         Rule::Config lights;
         lights.sendKind = Message::Kind::Dmx;
         lights.dmx.effect = takt4::dmx::EffectKind::Position;
-        lights.followUps = {release};
+        lights.followUps.push_back(release); // not `= {…}`: see rules_test.cpp
         CHECK(rule_text::describeThen(lights) == "no release: a movement stays where it went");
         lights.dmx.effect = takt4::dmx::EffectKind::Color;
         CHECK(rule_text::describeThen(lights) == "release after 1 beat");
