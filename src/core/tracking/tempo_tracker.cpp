@@ -1031,6 +1031,14 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
         moveBeatOctave(0);
     }
     beatOctaveUnconfirmed_ = false;
+    // **And the beats' own rate measured afresh from here.** It is the median of the last eight
+    // published gaps, and a lock needs only a few beats at its tempo: the rest were the passage
+    // before it, so the first locked beats — the one Link snaps its session to among them — went
+    // out at that passage's spacing, up to twice off ("locked 89.8, snapped at 171.4"). Until
+    // there are eight gaps of the lock's own, the grid goes out at the lock's number, which is
+    // the beats' tempo (`publishGrid`).
+    publishedCount_ = 0;
+    state_.beatsBpm = 0.0;
     state_.locked = true;
     state_.acquired = true;
     everLocked_ = true;
@@ -1119,6 +1127,16 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
     // beats after every silence — but the next lock keeps it only if the beats show it, as a lock
     // move does (`takeLock`).
     beatOctaveUnconfirmed_ = beatOctave_ != 0;
+    // **Nor is the bar.** The decoder throws its own away in the silence, so a DOWNBEAT's
+    // rotation kept from the stopped record turned the next record's every downbeat into beat 4
+    // — its downbeat cues, its bar rules, Link's bar and the MIDI clock's — until DOWNBEAT was
+    // pressed again. The next record's bar is the filter's, from its first downbeat.
+    filterBeatInBar_ = 0;
+    barOffset_ = 0;
+    snapPending_ = false;
+    snapUnsent_ = false;
+    snapAwaitingFilter_ = false;
+    sinceSnap_ = 0;
     publishGrid();
 }
 

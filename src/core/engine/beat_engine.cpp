@@ -336,6 +336,15 @@ void BeatEngine::setNoSignal(bool noSignal) noexcept {
         pulse_.reset();
     }
     tempo_.setNoSignal(noSignal);
+    // **And a pinned lock the silence took takes the decoder's hold with it**, as a window moved
+    // out from under one does (`apply`): the decoder's hold is a setting and outlives the silence
+    // (`ForwardFilter::silence`), so the next record was decoded at the stopped one's tempo — and
+    // never passed the pulse gate, the rig dark, or an octave away locked and fired at it. The pin
+    // stays the operator's; the hold is taken again, at the new tempo, on the lock that comes back.
+    if (noSignal && decoder_->canHoldTempo() && tempo_.lockPinned()) {
+        decoder_->holdTempo(0.0);
+        pinHoldPending_ = true;
+    }
 }
 
 void BeatEngine::track(const model::FrameActivation& activation) noexcept {

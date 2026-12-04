@@ -73,7 +73,8 @@ public:
     explicit PulseGate(Options options) noexcept;
 
     /// One network frame's beat and downbeat activations, and the decoder's beat period in
-    /// network frames — zero or less when it has none, which judges the window shut.
+    /// network frames — zero or less when it has none, which judges the window shut. A period
+    /// faster than 200 BPM is judged at its double.
     void push(float beat, float downbeat, double periodFrames) noexcept;
 
     /// Whether a beat has been heard since the last `reset`.
@@ -97,7 +98,7 @@ public:
     static constexpr std::size_t kMaxFrames = 512;
 
 private:
-    void judge(double periodFrames) noexcept;
+    void judge(double decoderPeriodFrames) noexcept;
     /// The autocorrelation of the `count` values in `centred_` over `energy`, into `acf_`, at
     /// every lag up to `upTo`.
     void autocorrelate(std::size_t count, double energy, std::size_t upTo) noexcept;

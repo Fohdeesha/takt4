@@ -102,7 +102,16 @@ double PulseGate::medianOf(std::size_t from, std::size_t to) noexcept {
     return median;
 }
 
-void PulseGate::judge(double periodFrames) noexcept {
+void PulseGate::judge(double decoderPeriodFrames) noexcept {
+    // **A decoder faster than the shortest lag is judged at its half-time.** The lags run from
+    // 200 BPM's period to 40's, and the forward filter tracks to 215 and a window reaches 220: a
+    // record at 207 was never judged, and waited thirteen seconds to lock — until the decoder
+    // happened to read 200 — after every silence. Every other beat is a period the activation
+    // repeats at too; the octave candidates below then take in the double's double.
+    double periodFrames = decoderPeriodFrames;
+    if (periodFrames > 0.0 && periodFrames < static_cast<double>(lagLow_)) {
+        periodFrames *= 2.0;
+    }
     const std::size_t count = filled_;
     // Oldest first: the ring's start once it has gone round, its first slot until then.
     const std::size_t oldest = filled_ == window_ ? head_ : 0;

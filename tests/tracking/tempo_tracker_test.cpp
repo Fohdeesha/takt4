@@ -2341,3 +2341,77 @@ TEST_CASE("a double-time passage is not followed the moment the lock lets go",
     CHECK(tracker.state().locked);
     CHECK(tracker.state().bpm == Approx(bpmOf(30)).margin(1.5));
 }
+
+TEST_CASE("a new lock's first beats go out at the lock's spacing, not the last passage's",
+          "[tracking][tempo][relock]") {
+    // The beat rate the grid goes out at was the median of the last eight published gaps, and a
+    // lock needs only a few beats at its tempo: up to five of the eight were the passage before
+    // it. The first locked beat — the one Link snaps its session to — carried that median, as
+    // much as twice off ("locked 89.8, snapped at 171.4").
+    TempoTracker::Options options; // the strict lock as it ships
+    options.octaveFold = false;
+    TempoTracker tracker(kFramePeriod, options);
+    Feed feed;
+    // The first beat that goes out locked at 130.4, and what it says the grid's rate is.
+    const auto firstLocked = [&]() -> std::optional<BeatEvent> {
+        for (std::size_t f = 0; f < 23 * 200; ++f) {
+            feed.last.reset();
+            (void)feedBeats(tracker, feed, 23, 23, 1);
+            if (feed.last && feed.last->locked && std::abs(feed.last->bpm - bpmOf(23)) < 3.0) {
+                return feed.last;
+            }
+        }
+        return std::nullopt;
+    };
+
+    SECTION("a first lock, after beats at another spacing while it was unsure") {
+        // Nine beats 30 frames apart that the decoder is not sure of, and then the record at
+        // 130.4 that it is: locked on a handful of beats, with the 30s still most of the eight.
+        (void)feedBeats(tracker, feed, 30, 30, 30 * 9, 0, 0, 0.1);
+        REQUIRE_FALSE(tracker.state().locked);
+        const std::optional<BeatEvent> first = firstLocked();
+        REQUIRE(first.has_value());
+        CHECK(first->gridBpm == Approx(bpmOf(23)).margin(2.0));
+    }
+
+    SECTION("a lock moved to the next record") {
+        (void)feedBeats(tracker, feed, 30, 30, 30 * 40);
+        REQUIRE(tracker.state().locked);
+        REQUIRE(tracker.state().gridBpm == Approx(bpmOf(30)).margin(1.0));
+        const std::optional<BeatEvent> first = firstLocked();
+        REQUIRE(first.has_value());
+        CHECK(first->gridBpm == Approx(bpmOf(23)).margin(2.0));
+    }
+}
+
+TEST_CASE("a DOWNBEAT pressed on one record is not carried into the next after no signal",
+          "[tracking][tempo]") {
+    TempoTracker tracker(kFramePeriod, testOptions());
+    std::uint64_t index = 0;
+    const auto gap = [&](std::uint32_t frames) {
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            (void)tracker.process(frameAt(index++, kInterval, 0.9, 4));
+        }
+    };
+    const auto beat = [&](TrackedFrame::Emitted kind) {
+        gap(kInterval - 1);
+        TrackedFrame frame = frameAt(index++, kInterval, 0.9, 4);
+        frame.emitted = kind;
+        return tracker.process(frame);
+    };
+    (void)beat(TrackedFrame::Emitted::Downbeat);
+    (void)beat(TrackedFrame::Emitted::Beat);
+    REQUIRE(tracker.state().beatInBar == 2);
+    tracker.snapDownbeat(); // the filter's bar one beat late, by the operator's ear
+    REQUIRE(tracker.state().beatInBar == 1);
+    (void)beat(TrackedFrame::Emitted::Beat);
+    REQUIRE(tracker.state().beatInBar == 2);
+
+    // The deck stops; the next record comes in, and the filter finds its bar afresh.
+    tracker.setNoSignal(true);
+    tracker.setNoSignal(false);
+    (void)beat(TrackedFrame::Emitted::Downbeat);
+    CHECK(tracker.state().beatInBar == 1);
+    (void)beat(TrackedFrame::Emitted::Beat);
+    CHECK(tracker.state().beatInBar == 2);
+}

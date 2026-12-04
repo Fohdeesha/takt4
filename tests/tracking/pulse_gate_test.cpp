@@ -171,14 +171,20 @@ TEST_CASE("a beat the decoder is not counting does not open it", "[tracking][pul
         feed(gate, 300, 30, decoder, 120);
         CHECK(gate.open());
     }
-    SECTION("nor does a decoder with no period, or one outside 40 to 200 BPM") {
-        for (const double decoder : {0.0, -5.0, 14.0, 76.0, 300.0}) {
+    SECTION("nor does a decoder with no period, or one slower than 40 BPM") {
+        for (const double decoder : {0.0, -5.0, 76.0, 300.0}) {
             INFO("decoder at " << decoder);
             PulseGate gate;
             feed(gate, 3000, 25, decoder, 100);
             CHECK_FALSE(gate.open());
             CHECK(gate.repeat() == -1.0);
         }
+    }
+    SECTION("one faster than 200 BPM is judged at its double, which a beat of 25 is not") {
+        PulseGate gate;
+        feed(gate, 3000, 25, 14.0, 100);
+        CHECK_FALSE(gate.open());
+        CHECK(gate.repeat() != -1.0);
     }
 }
 
@@ -307,4 +313,14 @@ TEST_CASE("listening for a beat touches no heap", "[tracking][pulse][rt]") {
     CHECK(gate.open());
     CHECK(takt4::rt::allocationGuardEnabled());
     CHECK(after == before);
+}
+
+TEST_CASE("a decoder faster than 200 BPM is judged at half its period", "[tracking][pulse]") {
+    // The gate judged only a period between 200 and 40 BPM, while the forward filter tracks to 215
+    // and a window reaches 220: a record at 207 waited thirteen seconds to lock, until the decoder
+    // happened to read 200. Its half-time is a period the activation repeats at too.
+    PulseGate gate;
+    feed(gate, 600, 14, 14.0, 56); // 214 BPM at 50 frames a second
+    CHECK(gate.repeat() > 0.0);
+    CHECK(gate.open());
 }

@@ -640,10 +640,11 @@ public:
     /// What cannot move is that beat's own outgoing event, which has been sent already —
     /// the correction reaches the transports on the next beat, marked `BeatEvent::snapped`.
     ///
-    /// The rotation this sets up is **kept** until the next snap or a reset, rather than
-    /// being given back on the filter's next downbeat call. Even the best online downbeat
-    /// tracker scores 56 % F1: an operator taps precisely because the filter has the bar
-    /// wrong, and a correction the filter undoes one bar later would not be a correction.
+    /// The rotation this sets up is **kept** until the next snap, no signal or a reset, rather
+    /// than being given back on the filter's next downbeat call — no signal because the decoder's
+    /// bar goes with the silence, and the next record's is another bar. Even the best online
+    /// downbeat tracker scores 56 % F1: an operator taps precisely because the filter has the
+    /// bar wrong, and a correction the filter undoes one bar later would not be a correction.
     /// What is handed back is the beat and tempo tracking, which never stopped; only the bar
     /// anchor is now the operator's.
     ///
@@ -698,7 +699,8 @@ public:
     /// clears `acquired`, so nothing fires until a lock is earned again; the tempo shown is the
     /// last one, held. What comes back is a new acquisition at the ordinary price, whatever the
     /// old lock had earned: a deck that stopped is not a challenger to out-argue. The pin is the
-    /// operator's and stays.
+    /// operator's and stays. A DOWNBEAT's bar goes (`snapDownbeat`): the next record's bar is
+    /// the filter's.
     void setNoSignal(bool noSignal) noexcept;
 
     /// Whether a first lock has to wait, because nothing heard has had a pulse yet (`BeatEngine`

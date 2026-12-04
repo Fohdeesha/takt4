@@ -1650,3 +1650,45 @@ TEST_CASE("when the music stops the beat carries on, then stops, and the lock go
     CHECK_FALSE(state.acquired);
     CHECK(state.bpm == Approx(136.36).epsilon(0.025)); // the music's, held
 }
+
+TEST_CASE("a pinned lock lost to silence lets the decoder's hold go", "[engine][forward]") {
+    // Silence drops the lock and the acquisition — the deck stopped — and left the decoder held to
+    // the old record's tempo: the next record was decoded at the held tempo, and either never
+    // passed the pulse gate (the rig dark) or, an octave away, locked and fired at the held tempo.
+    // The pin stays the operator's; the hold goes, and is taken again when a lock is earned.
+    const std::vector<float> signal = excerpt("synthetic.wav");
+    const std::size_t hops = signal.size() / kHopSize;
+    const std::unique_ptr<BeatEngine> engine = makeEngine();
+    const auto* forward = dynamic_cast<const takt4::tracking::ForwardFilter*>(&engine->decoder());
+    REQUIRE(forward != nullptr);
+    std::size_t h = 0;
+    for (; h < hops && !engine->state().locked; ++h) {
+        engine->processHop(signal.data() + h * kHopSize, h);
+        (void)engine->step();
+    }
+    REQUIRE(engine->state().locked);
+    REQUIRE(engine->post(Command::setLockPinned(true)));
+    (void)engine->step();
+    REQUIRE(onTheDrumMachine(forward->heldBpm()));
+
+    // Six seconds of digital silence: no signal, counted.
+    const std::vector<float> quiet(kHopSize, 0.0f);
+    const auto silentHops = static_cast<std::size_t>(6.0 * takt4::audio::kInternalSampleRate / kHopSize);
+    for (std::size_t s = 0; s < silentHops; ++s, ++h) {
+        engine->processHop(quiet.data(), h);
+        (void)engine->step();
+    }
+    REQUIRE(engine->state().noSignal);
+    CHECK_FALSE(engine->state().locked);
+    CHECK(engine->state().pinned);
+    CHECK(forward->heldBpm() == 0.0);
+
+    // And taken again on the lock that comes back.
+    for (std::size_t m = 0; m < hops && !engine->state().locked; ++m, ++h) {
+        engine->processHop(signal.data() + m * kHopSize, h);
+        (void)engine->step();
+    }
+    if (engine->state().locked) {
+        CHECK(forward->heldBpm() > 0.0);
+    }
+}
