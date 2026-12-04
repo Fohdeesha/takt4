@@ -13983,6 +13983,51 @@ TEST_CASE("the presets window says which preset the show is, however it was load
     CHECK(presets.get_presets()->row_data(0)->changed);
 }
 
+TEST_CASE(
+    "the music's level is the hops above the gaps, over the last 20 s, and a quiet one says so",
+    "[ui]") {
+    // The beat model learned on music at about -17 to -9 dBFS RMS and its features are absolute:
+    // a feed well under that locks slower, and the input's own reading, near its peak, could not
+    // say so.
+    using takt4::ui::MusicLevel;
+    using takt4::ui::quietNote;
+    MusicLevel level;
+    const float minus20 = 0.1F; // -20 dBFS
+    for (int i = 0; i < 499; ++i) {
+        level.hop(minus20);
+    }
+    CHECK_FALSE(level.dbfs().has_value()); // under 10 s of music: nothing said yet
+    // The gaps between tracks are not the music: a thousand hops of near-silence move nothing.
+    for (int i = 0; i < 1000; ++i) {
+        level.hop(0.001F); // -60 dBFS
+    }
+    level.hop(minus20);
+    REQUIRE(level.dbfs().has_value());
+    CHECK(*level.dbfs() == Catch::Approx(-20.0).margin(1e-6));
+    // And it follows the music over about the last 20 s: 40 s at -10 leave a tenth of the old
+    // power, half a dB under; 100 s, nothing worth saying.
+    for (int i = 0; i < 2000; ++i) {
+        level.hop(0.31622777F);
+    }
+    CHECK(*level.dbfs() == Catch::Approx(-10.46).margin(0.05));
+    for (int i = 0; i < 3000; ++i) {
+        level.hop(0.31622777F);
+    }
+    CHECK(*level.dbfs() == Catch::Approx(-10.0).margin(0.05));
+    level.reset();
+    CHECK_FALSE(level.dbfs().has_value());
+
+    CHECK(quietNote(std::nullopt, false).empty());
+    CHECK(quietNote(-13.0, false).empty());
+    CHECK(quietNote(-17.9, false).empty()); // at the edge of the band: nothing
+    CHECK(quietNote(-22.4, false) ==
+          "the music is at -22 dB RMS, under the -17 to -9 the beat model learned on, so it locks "
+          "slower \xE2\x80\x94 raise the input's gain");
+    // Once said, kept until the level is back over -16, so a level at the edge does not flicker.
+    CHECK_FALSE(quietNote(-17.0, true).empty());
+    CHECK(quietNote(-15.9, true).empty());
+}
+
 TEST_CASE("an output set further ahead than a cue can go says how late its cues are", "[ui]") {
     // At 174 BPM a beat is fired at most two beats past the last one heard: 690 ms, less the
     // 60 ms it took to hear it. An output set 900 ms early had every cue some 270 ms late, and its

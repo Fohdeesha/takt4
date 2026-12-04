@@ -1809,6 +1809,7 @@ void WindowController::watchOpenedInput() {
     (void)audio::takeAsioDriverEvents();
     driverResyncs_ = 0;
     inputTroubleShown_ = {};
+    musicLevel_.reset();
     window_->set_input_trouble(shared(""));
 }
 
@@ -2154,11 +2155,15 @@ void WindowController::superviseInput(const audio::InputWatchdog::Reading& readi
         engine.activations().samplesRepaired() +
         (tracker_.stream() != nullptr ? tracker_.stream()->counters().samplesRepaired : 0);
     trouble.stereo = stereoProblem_;
+    trouble.quiet = quietNote(musicLevel_.dbfs(), !inputTroubleShown_.quiet.empty());
     if (trouble != inputTroubleShown_) {
         inputTroubleShown_ = trouble;
         std::vector<std::string> parts;
         if (!trouble.stereo.empty()) {
             parts.push_back(trouble.stereo); // first: the one an operator can fix at the desk
+        }
+        if (!trouble.quiet.empty()) {
+            parts.push_back(trouble.quiet); // and the other: the gain
         }
         if (trouble.overflows != 0) {
             parts.push_back(counted(trouble.overflows, "input overflow", "input overflows",
@@ -4885,6 +4890,7 @@ void WindowController::publishLevels() {
     while (tracker_.popLevel(level)) {
         loudest = std::max(loudest, level.rms);
         peak = std::max(peak, level.peak);
+        musicLevel_.hop(level.rms);
     }
     peak_ = std::max(peak, peak_ * kPeakDecay);
     if (loudest < 0.0f) {
@@ -5586,9 +5592,13 @@ remote::Status WindowController::remoteStatus() const {
     s.hunting = s.running && !s.locked;
     s.state = std::string(window_->get_lock_word());
     s.confidence = hearing ? state.confidence : 0.0;
+    s.contrast = hearing ? state.contrast : 0.0;
     s.bpm = hearing ? state.bpm : 0.0;
     s.levelDb = !followingNow && tracker_.running() ? static_cast<double>(lastLevelDb_)
                                                     : remote::Status::kSilentDb;
+    const std::optional<double> music = musicLevel_.dbfs();
+    s.musicLevelDb =
+        !followingNow && tracker_.running() && music ? *music : remote::Status::kSilentDb;
     s.load = !followingNow && tracker_.running() ? lastLoad_ : 0.0;
     s.dropouts = inputTroubleShown_.overflows + inputTroubleShown_.resyncs +
                  inputTroubleShown_.hopsDropped + inputTroubleShown_.framesDropped +

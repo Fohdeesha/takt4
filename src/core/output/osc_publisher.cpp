@@ -50,6 +50,7 @@ OscPublisher::OscPublisher(std::string prefix) : prefix_(std::move(prefix)) {
     barAddress_ = prefix_ + "/beat/bar";
     downbeatAddress_ = prefix_ + "/downbeat";
     confidenceAddress_ = prefix_ + "/confidence";
+    contrastAddress_ = prefix_ + "/contrast";
     lockedAddress_ = prefix_ + "/locked";
     meterAddress_ = prefix_ + "/meter";
     resyncAddress_ = prefix_ + "/resync";
@@ -273,6 +274,7 @@ void OscPublisher::clearTargets() noexcept {
 void OscPublisher::forgetSentState() noexcept {
     lastBpm_ = -1.0;
     lastConfidence_ = -1.0;
+    lastContrast_ = -1.0;
     lastLocked_ = -1;
     lastMeter_ = 0;
     lastPhraseBars_ = 0;
@@ -415,8 +417,8 @@ bool OscPublisher::sendFloat(std::string_view address, float value, std::uint64_
     return sendPacket(message, outputs, moment, own, press, owed);
 }
 
-void OscPublisher::sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,
-                                    bool force, double moment) {
+void OscPublisher::sendChangedState(double bpm, double confidence, double contrast, bool locked,
+                                    std::uint32_t meter, bool force, double moment) {
     if (force || std::abs(bpm - lastBpm_) > kBpmEpsilon) {
         sendFloat(bpmAddress_, static_cast<float>(bpm), kAllOutputs, moment, true);
         lastBpm_ = bpm;
@@ -424,6 +426,10 @@ void OscPublisher::sendChangedState(double bpm, double confidence, bool locked, 
     if (force || std::abs(confidence - lastConfidence_) > kConfidenceEpsilon) {
         sendFloat(confidenceAddress_, static_cast<float>(confidence), kAllOutputs, moment, true);
         lastConfidence_ = confidence;
+    }
+    if (force || std::abs(contrast - lastContrast_) > kConfidenceEpsilon) {
+        sendFloat(contrastAddress_, static_cast<float>(contrast), kAllOutputs, moment, true);
+        lastContrast_ = contrast;
     }
     const int lockedNow = locked ? 1 : 0;
     // `/resync`, on the one moment it means: the tracker has found the beat again after
@@ -462,7 +468,8 @@ void OscPublisher::publishBeat(const tracking::BeatEvent& event, std::optional<d
     // State first: a consumer that reads the beat and then looks at the tempo should see
     // the tempo of the beat it just got, not the one before it. Both at the beat's own moment,
     // so a target delayed or brought forward keeps them in that order.
-    sendChangedState(event.bpm, event.confidence, event.locked, event.beatsPerBar, true, at);
+    sendChangedState(event.bpm, event.confidence, event.contrast, event.locked, event.beatsPerBar,
+                     true, at);
     // And which bar a downbeat starts before the downbeat: a receiver numbering bars from the
     // beat would otherwise number this one by the bar before.
     if (event.downbeat && bar > 0) {
@@ -576,7 +583,8 @@ void OscPublisher::publishState(const tracking::TempoState& state, bool running)
         }
         return;
     }
-    sendChangedState(state.bpm, state.confidence, state.locked, state.beatsPerBar, false, now_);
+    sendChangedState(state.bpm, state.confidence, state.contrast, state.locked, state.beatsPerBar,
+                     false, now_);
 }
 
 void OscPublisher::publishResync() {

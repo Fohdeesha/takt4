@@ -473,6 +473,36 @@ std::string lateNote(double delaySeconds, double bpm, double heardAfter) {
            " ms early, so this output's are about " + tens(ahead - reach) + " ms late";
 }
 
+void MusicLevel::hop(float rms) noexcept {
+    // -50 dBFS: the music, not the gaps between tracks, whose floor says nothing of the gain.
+    constexpr double kGate = 0.0031622776601683794; // 10^(-50/20)
+    const double level = static_cast<double>(rms);
+    if (!(level >= kGate)) {
+        return;
+    }
+    ++hops_;
+    // Averaged equally at first, so the start is not the first hop's, and then over about the
+    // last thousand hops — 20 s of the network's 20 ms.
+    const double weight = std::max(1.0 / static_cast<double>(hops_), 1.0 / 1000.0);
+    power_ += weight * (level * level - power_);
+}
+
+std::optional<double> MusicLevel::dbfs() const noexcept {
+    if (hops_ < 500 || !(power_ > 0.0)) {
+        return std::nullopt;
+    }
+    return 10.0 * std::log10(power_);
+}
+
+std::string quietNote(std::optional<double> dbfs, bool said) {
+    if (!dbfs || !(*dbfs < (said ? -16.0 : -18.0))) {
+        return {};
+    }
+    return "the music is at " + std::to_string(std::lround(*dbfs)) +
+           " dB RMS, under the -17 to -9 the beat model learned on, so it locks slower "
+           "\xE2\x80\x94 raise the input's gain";
+}
+
 void publishTimingView(MainWindow& window, const TimingView& view) {
     // **Through `io::validUtf8`, every one**: a card's name is whatever the system allows, a
     // problem names the card, and one byte that is not UTF-8 aborts the window.

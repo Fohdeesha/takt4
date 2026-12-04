@@ -157,7 +157,7 @@ public:
         out.at = std::chrono::steady_clock::now();
         return out;
 #else
-        char buffer[1024];
+        char buffer[kLargest];
         alignas(cmsghdr) char control[256];
         iovec part{buffer, sizeof buffer};
         msghdr message{};
@@ -194,9 +194,15 @@ public:
 #endif
     }
 
+    /// The largest datagram read whole: takt4's whole status, in one bundle, is about 1.1 kB with
+    /// its usual strings and up to 1.6 kB with every one at its longest. A larger one is refused
+    /// by Windows' `recv` as too long for the buffer, which reads as "no datagram" — and a test
+    /// draining a receiver stopped at it, with everything behind it read as sent later.
+    static constexpr std::size_t kLargest = 4096;
+
     /// The next datagram, or an empty string if none arrived before the timeout.
     std::string receive() {
-        char buffer[1024];
+        char buffer[kLargest];
 #if defined(_WIN32)
         const int length = static_cast<int>(sizeof buffer);
 #else

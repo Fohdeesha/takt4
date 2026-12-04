@@ -57,6 +57,8 @@ TempoTracker::TempoTracker(double secondsPerFrame, Options options)
     if (!(secondsPerFrame > 0.0)) {
         throw std::invalid_argument("TempoTracker: the frame period must be positive");
     }
+    // A beat at the slowest tempo the decoders hold (56 BPM, about 1.1 s) and half the next.
+    recentActivation_.assign(static_cast<std::size_t>(std::ceil(2.5 / secondsPerFrame)) + 2, 0.0F);
     if (!(options.maxBpm > options.minBpm) || !(options.minBpm > 0.0)) {
         throw std::invalid_argument(
             "TempoTracker: the octave-fold window must be a positive range");
@@ -166,6 +168,54 @@ void TempoTracker::reset() noexcept {
     decoderBeatPeriod_ = 0.0;
     unlockedFrames_ = 0;
     beatFrames_.clear();
+    forgetContrast();
+}
+
+void TempoTracker::forgetContrast() noexcept {
+    std::fill(recentActivation_.begin(), recentActivation_.end(), 0.0F);
+    newestFrame_ = 0;
+    contrastPairs_ = 0;
+    contrastLastBeat_ = -1.0;
+    state_.contrast = 0.0;
+}
+
+void TempoTracker::measureContrast(const TrackedFrame& frame) noexcept {
+    const double beat = static_cast<double>(frame.frameIndex) + frame.beatOffsetFrames;
+    const double last = contrastLastBeat_;
+    contrastLastBeat_ = beat;
+    if (last < 0.0 || !(beat > last) || recentActivation_.empty()) {
+        return;
+    }
+    // The activation on a frame still in the ring, or nothing.
+    const auto activationAt = [this](double where, double& out) noexcept {
+        const auto index = static_cast<std::int64_t>(std::llround(where));
+        const auto newest = static_cast<std::int64_t>(newestFrame_);
+        const auto kept = static_cast<std::int64_t>(recentActivation_.size());
+        if (index < 0 || index > newest || newest - index >= kept) {
+            return false;
+        }
+        out = static_cast<double>(recentActivation_[static_cast<std::size_t>(index % kept)]);
+        return true;
+    };
+    double on = 0.0;
+    double off = 0.0;
+    if (!activationAt(last, on) || !activationAt((last + beat) / 2.0, off)) {
+        return;
+    }
+    contrastOn_[contrastPairs_ % kContrastBeats] = on;
+    contrastOff_[contrastPairs_ % kContrastBeats] = off;
+    ++contrastPairs_;
+    const std::size_t count = std::min(contrastPairs_, kContrastBeats);
+    if (count < 2) {
+        return;
+    }
+    double onSum = 0.0;
+    double offSum = 0.0;
+    for (std::size_t i = 0; i < count; ++i) {
+        onSum += contrastOn_[i];
+        offSum += contrastOff_[i];
+    }
+    state_.contrast = std::clamp((onSum - offSum) / static_cast<double>(count), 0.0, 1.0);
 }
 
 std::uint32_t TempoTracker::foldDivisor() const noexcept {
@@ -1105,6 +1155,8 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
     if (!noSignal) {
         return; // the next lock is earned in the ordinary way
     }
+    // The beats the contrast was measured on are gone with the music.
+    forgetContrast();
     state_.locked = false;
     state_.acquired = false;
     candidate_ = 0.0;
@@ -1141,6 +1193,12 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
 }
 
 std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexcept {
+    // Every frame's activation, for the contrast at the beats: see `measureContrast`.
+    if (!recentActivation_.empty()) {
+        recentActivation_[frame.frameIndex % recentActivation_.size()] =
+            frame.beatActivation + frame.downbeatActivation;
+        newestFrame_ = frame.frameIndex;
+    }
     // One-pole smoothing of the cloud's agreement with its own median. The filter's
     // per-frame value is far too jumpy to gate on directly.
     const double alpha = 1.0 / confidenceSmoothing_;
@@ -1277,6 +1335,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
         anyDownbeat_ = anyDownbeat_ || downbeat;
         publishedFrames_[publishedCount_ % publishedFrames_.size()] = frame.frameIndex;
         ++publishedCount_;
+        measureContrast(frame);
     }
     measureBeatRate();
     unlockedFrames_ = state_.locked ? 0 : unlockedFrames_ + 1;
@@ -1378,6 +1437,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
     event.locked = state_.locked;
     event.acquired = state_.acquired;
     event.confidence = state_.confidence;
+    event.contrast = state_.contrast;
     return event;
 }
 

@@ -75,7 +75,13 @@ struct Status {
     /// "no audio"; following, "following", "coasting", "waiting" or what the source is waiting for.
     std::string state;
     double confidence = 0.0;
+    /// `TempoState::contrast`: how plainly the beats stand out from the music between them.
+    double contrast = 0.0;
     double bpm = 0.0;
+    /// The music's level over about the last 20 s, in dBFS RMS (`ui::MusicLevel`): what to
+    /// judge the feed's gain by, where `levelDb` is near its peak. `kSilentDb` until 10 s of music
+    /// has been heard.
+    double musicLevelDb = -120.0;
     /// The input meter's level, in dBFS; `kSilentDb` for none.
     double levelDb = -120.0;
     /// The worst audio callback of the last second, as a share of its buffer's time: 1 left the

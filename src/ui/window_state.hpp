@@ -325,6 +325,30 @@ std::string fixed(double value, int places);
 /// 900 ms early had every cue about 270 ms late, and its row said nothing.
 std::string lateNote(double delaySeconds, double bpm, double heardAfter);
 
+/// **How loud the music is, as the beat model hears it**: the mean power of the input's hops
+/// above -50 dBFS — the music, not the gaps between tracks — over about the last 20 s, in dBFS
+/// RMS. The model learned on a library whose tracks sit at about -13 (a tenth of them under -17,
+/// a tenth over -9), and the features it reads are absolute: a feed 8 dB or more under that is
+/// slower to lock, and at -24 a tempo was doubled (`quietNote`). The input's own reading is the
+/// loudest hop of each redraw, near the peak, which cannot be judged against that.
+class MusicLevel {
+public:
+    /// One hop's RMS, 0 to 1.
+    void hop(float rms) noexcept;
+    /// Nothing until 10 s of music has been heard.
+    std::optional<double> dbfs() const noexcept;
+    void reset() noexcept { *this = MusicLevel{}; }
+
+private:
+    double power_ = 0.0;
+    std::uint64_t hops_ = 0;
+};
+
+/// What the input's line says of a level under the model's (`MusicLevel`), or nothing. Said
+/// under -18 dBFS and, once said, until the level is back over -16, so a level at the edge does
+/// not flicker it; in whole decibels, so the line does not change with every tenth.
+std::string quietNote(std::optional<double> dbfs, bool said);
+
 /// The version as the status bar's corner shows it, on two lines: the version, and under it
 /// "release" for a release or "dev" for a build between releases.
 /// A dev build's full label, commit and all, is in the title bar

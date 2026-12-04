@@ -2415,3 +2415,56 @@ TEST_CASE("a DOWNBEAT pressed on one record is not carried into the next after n
     (void)beat(TrackedFrame::Emitted::Beat);
     CHECK(tracker.state().beatInBar == 2);
 }
+
+TEST_CASE("the contrast says whether the beats sit on the music's own peaks", "[tracking]") {
+    // The network's activation peaking every 25 frames, 120 BPM at 50 Hz, and near nothing between.
+    // Beats published on the peaks stand out from the music half a beat after them; beats half a
+    // beat off, or at a period of their own, do not — which `confidence`, the decoder's certainty
+    // about its tempo, cannot say (`TempoState::contrast`).
+    const auto contrastOf = [](std::uint64_t every, std::uint64_t from) {
+        TempoTracker tracker(kFramePeriod);
+        std::optional<double> onBeat;
+        for (std::uint64_t index = 0; index < 50 * 20; ++index) {
+            TrackedFrame frame = frameAt(index, 25, 0.9);
+            frame.beatActivation = index % 25 == 0 ? 0.9F : 0.02F;
+            frame.downbeatActivation = 0.0F;
+            if (index >= from && (index - from) % every == 0) {
+                frame.emitted = TrackedFrame::Emitted::Beat;
+            }
+            if (const std::optional<BeatEvent> event = tracker.process(frame)) {
+                CHECK(event->contrast == tracker.state().contrast); // the beat carries it
+                onBeat = event->contrast;
+            }
+        }
+        REQUIRE(onBeat.has_value());
+        return tracker.state().contrast;
+    };
+    CHECK(contrastOf(25, 0) == Approx(0.88).margin(1e-6)); // on the peaks: 0.9 over 0.02
+    CHECK(contrastOf(25, 12) == Approx(0.0).margin(1e-6)); // half a beat off: below, so none
+    CHECK(contrastOf(43, 0) < 0.1);                        // a period of their own
+
+    SECTION(
+        "and none once the input has had no signal, until two beats have been published again") {
+        TempoTracker tracker(kFramePeriod);
+        std::uint64_t index = 0;
+        const auto run = [&](std::uint64_t frames) {
+            for (const std::uint64_t end = index + frames; index < end; ++index) {
+                TrackedFrame frame = frameAt(index, 25, 0.9);
+                frame.beatActivation = index % 25 == 0 ? 0.9F : 0.02F;
+                if (index % 25 == 0) {
+                    frame.emitted = TrackedFrame::Emitted::Beat;
+                }
+                (void)tracker.process(frame);
+            }
+        };
+        run(250);
+        CHECK(tracker.state().contrast == Approx(0.88).margin(1e-6));
+        tracker.setNoSignal(true);
+        CHECK(tracker.state().contrast == 0.0);
+        tracker.setNoSignal(false);
+        run(26); // two beats, one pair: not yet enough to say
+        CHECK(tracker.state().contrast == 0.0);
+        run(50);
+        CHECK(tracker.state().contrast == Approx(0.88).margin(1e-6));
+    }
+}

@@ -372,16 +372,16 @@ TEST_CASE("the generic namespace is published as documented", "[output][osc]") {
 
     // Everything a consumer needs, on the first beat it hears: the state, then the beat.
     std::vector<std::string> addresses;
-    for (int i = 0; i < 9; ++i) {
+    for (int i = 0; i < 10; ++i) {
         const std::string packet = receiver.receive();
         REQUIRE_FALSE(packet.empty());
         addresses.push_back(packet.substr(0, packet.find('\0')));
     }
-    CHECK(addresses == std::vector<std::string>{"/takt4/bpm", "/takt4/confidence", "/takt4/locked",
-                                                "/takt4/meter", "/takt4/phrase_len", "/takt4/beat",
-                                                "/takt4/beat/bar", "/takt4/downbeat",
-                                                "/takt4/beat/timing"});
-    CHECK(publisher.messagesSent() == 9);
+    CHECK(addresses == std::vector<std::string>{
+                           "/takt4/bpm", "/takt4/confidence", "/takt4/contrast", "/takt4/locked",
+                           "/takt4/meter", "/takt4/phrase_len", "/takt4/beat", "/takt4/beat/bar",
+                           "/takt4/downbeat", "/takt4/beat/timing"});
+    CHECK(publisher.messagesSent() == 10);
     CHECK(publisher.messagesFailed() == 0);
 
     SECTION("state that has not changed is not resent between beats") {
@@ -391,22 +391,28 @@ TEST_CASE("the generic namespace is published as documented", "[output][osc]") {
         state.locked = true;
         state.beatsPerBar = 4;
         publisher.publishState(state);
-        CHECK(publisher.messagesSent() == 9);
+        CHECK(publisher.messagesSent() == 10);
 
         state.confidence = 0.20;
         publisher.publishState(state);
-        CHECK(publisher.messagesSent() == 10);
+        CHECK(publisher.messagesSent() == 11);
         CHECK(receiver.receive().substr(0, 17) == "/takt4/confidence");
+
+        // The contrast, beside it, when it moves.
+        state.contrast = 0.6;
+        publisher.publishState(state);
+        CHECK(publisher.messagesSent() == 12);
+        CHECK(receiver.receive().substr(0, 15) == "/takt4/contrast");
 
         // And the phrase length, which moves when the operator moves it.
         publisher.setPhraseBars(16);
         publisher.publishState(state);
-        CHECK(publisher.messagesSent() == 11);
+        CHECK(publisher.messagesSent() == 13);
         CHECK(receiver.receive().substr(0, 17) == "/takt4/phrase_len");
 
         state.locked = false;
         publisher.publishState(state);
-        CHECK(publisher.messagesSent() == 12);
+        CHECK(publisher.messagesSent() == 14);
         CHECK(receiver.receive().substr(0, 13) == "/takt4/locked");
     }
 
@@ -416,16 +422,17 @@ TEST_CASE("the generic namespace is published as documented", "[output][osc]") {
         early.beatInBar = 0;
         publisher.publishBeat(early);
         // Every beat repeats the state, so a consumer that started late is right again
-        // within a beat: five state messages, the beat and its timing, and nothing else.
-        CHECK(publisher.messagesSent() == 16);
+        // within a beat: six state messages, the beat and its timing, and nothing else.
+        CHECK(publisher.messagesSent() == 18);
         std::vector<std::string> after;
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < 8; ++i) {
             const std::string packet = receiver.receive();
             REQUIRE_FALSE(packet.empty());
             after.push_back(packet.substr(0, packet.find('\0')));
         }
-        CHECK(after == std::vector<std::string>{"/takt4/bpm", "/takt4/confidence", "/takt4/locked",
-                                                "/takt4/meter", "/takt4/phrase_len", "/takt4/beat",
+        CHECK(after == std::vector<std::string>{"/takt4/bpm", "/takt4/confidence",
+                                                "/takt4/contrast", "/takt4/locked", "/takt4/meter",
+                                                "/takt4/phrase_len", "/takt4/beat",
                                                 "/takt4/beat/timing"});
     }
 
@@ -475,29 +482,29 @@ TEST_CASE("a downbeat says its bar and its phrase before itself, and other beats
     // Bar 9 of phrases of eight: the second phrase's first bar.
     publisher.publishBeat(event, std::nullopt, 33, 9);
     std::vector<std::pair<std::string, std::int32_t>> got = addressesAndInts(receiver);
-    REQUIRE(got.size() == 11);
-    CHECK(got[5] == std::pair<std::string, std::int32_t>{"/takt4/bar", 9});
-    CHECK(got[6] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 1});
-    CHECK(got[7].first == "/takt4/beat");
-    CHECK(got[4] == std::pair<std::string, std::int32_t>{"/takt4/phrase_len", 8});
+    REQUIRE(got.size() == 12);
+    CHECK(got[6] == std::pair<std::string, std::int32_t>{"/takt4/bar", 9});
+    CHECK(got[7] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 1});
+    CHECK(got[8].first == "/takt4/beat");
+    CHECK(got[5] == std::pair<std::string, std::int32_t>{"/takt4/phrase_len", 8});
 
     SECTION("the last bar of a phrase is its eighth") {
         publisher.publishBeat(event, std::nullopt, 34, 8);
         got = addressesAndInts(receiver);
-        REQUIRE(got.size() == 11);
-        CHECK(got[6] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 8});
+        REQUIRE(got.size() == 12);
+        CHECK(got[7] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 8});
     }
     SECTION("phrases of another length count in it") {
         publisher.setPhraseBars(4);
         publisher.publishBeat(event, std::nullopt, 34, 9);
         got = addressesAndInts(receiver);
-        REQUIRE(got.size() == 11);
-        CHECK(got[4] == std::pair<std::string, std::int32_t>{"/takt4/phrase_len", 4});
-        CHECK(got[6] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 1});
+        REQUIRE(got.size() == 12);
+        CHECK(got[5] == std::pair<std::string, std::int32_t>{"/takt4/phrase_len", 4});
+        CHECK(got[7] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 1});
         publisher.publishBeat(event, std::nullopt, 35, 11);
         got = addressesAndInts(receiver);
-        REQUIRE(got.size() == 11);
-        CHECK(got[6] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 3});
+        REQUIRE(got.size() == 12);
+        CHECK(got[7] == std::pair<std::string, std::int32_t>{"/takt4/phrase", 3});
         // And a length past the end is the longest there is, never none.
         publisher.setPhraseBars(0);
         CHECK(publisher.phraseBars() == 1);
@@ -664,7 +671,7 @@ TEST_CASE("a negative offset lands ahead of the beat it belongs to", "[output][o
         event.downbeat = true;
         publisher.setNow(40.0);
         publisher.publishBeat(event, 40.5);
-        CHECK(publisher.pending() == 9);
+        CHECK(publisher.pending() == 10);
         publisher.setNow(40.1999);
         publisher.flushDue();
         CHECK(early.receive().empty());
@@ -674,9 +681,9 @@ TEST_CASE("a negative offset lands ahead of the beat it belongs to", "[output][o
         for (std::string packet = early.receive(); !packet.empty(); packet = early.receive()) {
             got.push_back(packet.substr(0, packet.find('\0')));
         }
-        CHECK(got == std::vector<std::string>{"/takt4/bpm", "/takt4/confidence", "/takt4/locked",
-                                              "/takt4/meter", "/takt4/phrase_len", "/takt4/beat",
-                                              "/takt4/beat/bar", "/takt4/downbeat",
+        CHECK(got == std::vector<std::string>{"/takt4/bpm", "/takt4/confidence", "/takt4/contrast",
+                                              "/takt4/locked", "/takt4/meter", "/takt4/phrase_len",
+                                              "/takt4/beat", "/takt4/beat/bar", "/takt4/downbeat",
                                               "/takt4/beat/timing"});
     }
 
@@ -906,7 +913,7 @@ TEST_CASE("a target that takes only its rules is sent nothing of the namespace",
     const std::vector<std::string> atDeck = addresses(deck);
     const std::vector<std::string> atWinch = addresses(winch);
     INFO("deck: " << atDeck.size() << " datagrams, winch: " << atWinch.size());
-    CHECK(namespaced(atDeck) == 11); // the beat's nine, the resync, the tempo that moved
+    CHECK(namespaced(atDeck) == 12); // the beat's ten, the resync, the tempo that moved
     CHECK(std::find(atDeck.begin(), atDeck.end(), "/everywhere") != atDeck.end());
     CHECK(std::find(atDeck.begin(), atDeck.end(), "/winch/cue") == atDeck.end());
     CHECK(atWinch == std::vector<std::string>{"/everywhere", "/winch/cue"});
@@ -916,7 +923,7 @@ TEST_CASE("a target that takes only its rules is sent nothing of the namespace",
         publisher.setNow(2.0);
         publisher.publishBeat(event);
         publisher.sendAddressTo(std::uint64_t{1} << kWinchBit, "/winch/cue", std::int32_t{1});
-        REQUIRE(publisher.pending() == 10); // the beat's nine and the cue, all the winch's
+        REQUIRE(publisher.pending() == 11); // the beat's ten and the cue, all the winch's
         REQUIRE(publisher.setTargets(targets(false, 0.3)).empty());
         CHECK(publisher.pending() == 1);
         publisher.setNow(2.4);

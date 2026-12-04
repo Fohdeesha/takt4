@@ -91,10 +91,13 @@ void values(std::vector<Packet>& out, std::string_view prefix, const Status& s,
     flag("/status/hunting", s.hunting, b.hunting);
     text("/status/state", s.state, b.state, 32);
     number("/status/confidence", s.confidence, b.confidence, kConfidenceStep);
+    number("/status/contrast", s.contrast, b.contrast, kConfidenceStep);
     number("/status/bpm", s.bpm, b.bpm, kBpmStep);
     if (all) {
         add(out, prefix, "/status/level",
             [&](output::OscMessage& m) { m.addFloat(static_cast<float>(s.levelDb)); });
+        add(out, prefix, "/status/music_level",
+            [&](output::OscMessage& m) { m.addFloat(static_cast<float>(s.musicLevelDb)); });
         // As the level: the worst of each second, sent with the second.
         add(out, prefix, "/status/load",
             [&](output::OscMessage& m) { m.addFloat(static_cast<float>(s.load)); });

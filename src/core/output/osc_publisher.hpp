@@ -29,6 +29,8 @@ namespace takt4::output {
 ///     /takt4/beat/bar    int     which beat of the bar it was, 1..N
 ///     /takt4/downbeat    int     1, on downbeats only
 ///     /takt4/confidence  float   0 to 1
+///     /takt4/contrast    float   0 to 1: the beats over the music between them
+///                                (`TempoState::contrast`)
 ///     /takt4/locked      int     0 or 1
 ///     /takt4/meter       int     N, the detected beats per bar
 ///     /takt4/phrase_len  int     L, the bars a phrase is counted in (`setPhraseBars`)
@@ -313,8 +315,8 @@ private:
     bool sendFloat(std::string_view address, float value, std::uint64_t outputs, double moment,
                    bool own, bool press = false, OwedOnBeat owed = {});
     /// Sends the state addresses whose value has moved, and remembers them.
-    void sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,
-                          bool force, double moment);
+    void sendChangedState(double bpm, double confidence, double contrast, bool locked,
+                          std::uint32_t meter, bool force, double moment);
     /// What the last value of each sent was, forgotten: a target that has never been told the
     /// state is told it whole.
     void forgetSentState() noexcept;
@@ -327,6 +329,7 @@ private:
     std::string barAddress_;
     std::string downbeatAddress_;
     std::string confidenceAddress_;
+    std::string contrastAddress_;
     std::string lockedAddress_;
     std::string meterAddress_;
     std::string resyncAddress_;
@@ -405,6 +408,7 @@ private:
     // What was last published, so an unchanged value is not resent between beats.
     double lastBpm_ = -1.0;
     double lastConfidence_ = -1.0;
+    double lastContrast_ = -1.0;
     int lastLocked_ = -1;
     std::uint32_t lastMeter_ = 0;
     std::uint32_t lastPhraseBars_ = 0;

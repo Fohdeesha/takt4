@@ -135,7 +135,7 @@ def jobs(only):
     return out
 
 
-def track_one(cli, job):
+def track_one(cli, job, extra=()):
     name, stem, build = job
     COND.mkdir(parents=True, exist_ok=True)
     y, sr, ref_t, ref_l, gap = build()
@@ -147,7 +147,7 @@ def track_one(cli, job):
     sf.write(wav, y.astype(np.float32), sr, subtype="FLOAT")
     try:
         r = subprocess.run([str(cli), "track", str(wav), "--bpm", "off", "--trace", str(trace),
-                            "--out", str(beats)], capture_output=True, text=True,
+                            "--out", str(beats)] + list(extra), capture_output=True, text=True,
                            creationflags=IDLE if sys.platform == "win32" else 0)
     finally:
         wav.unlink(missing_ok=True)
@@ -193,16 +193,19 @@ def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--only", choices=("level", "noise", "break"))
     ap.add_argument("--workers", type=int, default=4)
+    ap.add_argument("--extra", default="", help="more takt4-cli options, for an experiment")
     ap.add_argument("--json")
     a = ap.parse_args(argv)
 
     cli = cli_path()
     made = cli_identity(cli)
     todo = jobs(a.only)
-    print(f"{len(todo)} runs with {made['version'] or made['cli']} (sha256 {made['sha256'][:12]})")
+    print(f"{len(todo)} runs with {made['version'] or made['cli']} (sha256 {made['sha256'][:12]})"
+          f"{' ' + a.extra if a.extra else ''}")
     results = {}
     with ThreadPoolExecutor(max(1, min(4, a.workers))) as pool:
-        for name, stem, m in pool.map(lambda j: track_one(cli, j), todo):
+        extra = a.extra.split() if a.extra else []
+        for name, stem, m in pool.map(lambda j: track_one(cli, j, extra), todo):
             results.setdefault(stem, {})[name] = m
     for stem, conds in results.items():
         print(stem)

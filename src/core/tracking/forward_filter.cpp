@@ -66,6 +66,16 @@ ForwardFilter::ForwardFilter(Options options) : options_(options) {
     if (!(options_.coastContrast >= 0.0) || !(options_.coastContrast <= 1.0)) {
         throw std::invalid_argument("ForwardFilter: the coasting contrast is an activation, 0 to 1");
     }
+    if (!(options_.betweenSeconds >= 0.0) || !(options_.betweenSeconds <= 60.0)) {
+        throw std::invalid_argument("ForwardFilter: the span between beats is 0 to 60 seconds");
+    }
+    if (!(options_.betweenLimit >= 0.0) || !(options_.betweenLimit <= 1.0)) {
+        throw std::invalid_argument(
+            "ForwardFilter: the level between beats is an activation, 0 to 1");
+    }
+    if (!(options_.betweenShare >= 0.0) || !(options_.betweenShare <= 1.0)) {
+        throw std::invalid_argument("ForwardFilter: the share between beats is 0 to 1");
+    }
     buildStateSpace();
     buildTransitions();
 
@@ -77,6 +87,9 @@ ForwardFilter::ForwardFilter(Options options) : options_(options) {
     next_.assign(numStates_, 0.0);
     evidencePosterior_.assign(numStates_, 0.0);
     recentLevel_.assign(std::max<std::size_t>(1, intervals_.back() / 2), 0.0);
+    betweenLow_.assign(static_cast<std::size_t>(std::lround(options_.betweenSeconds *
+                                                            static_cast<double>(options_.fps))),
+                       1);
     lastMass_.assign(n, 0.0);
     incoming_.assign(n, 0.0);
     barIncoming_.assign(patterns_.size() * n, 0.0);
@@ -210,6 +223,10 @@ void ForwardFilter::reset() noexcept {
     evidenceInterval_ = 0;
     std::fill(recentLevel_.begin(), recentLevel_.end(), 0.0);
     recentAt_ = 0;
+    // As if the span before the run had been quiet, so the first beats of a run are heard.
+    std::fill(betweenLow_.begin(), betweenLow_.end(), static_cast<std::uint8_t>(1));
+    betweenAt_ = 0;
+    betweenLowCount_ = betweenLow_.size();
     everHeard_ = false;
     coasting_ = false;
     everEmitted_ = false;
@@ -452,7 +469,19 @@ TrackedFrame ForwardFilter::process(float beatActivation, float downbeatActivati
     if (level >= options_.armThreshold) {
         armed_ = true;
     }
-    const bool heard = level >= options_.armThreshold && level - trough >= options_.coastContrast;
+    // And the activation falling back between beats over the last few seconds, as music's does
+    // and loud beatless sound's does not. See Options::betweenSeconds.
+    bool fallsBack = true;
+    if (!betweenLow_.empty()) {
+        const std::uint8_t low = level <= options_.betweenLimit ? 1 : 0;
+        betweenLowCount_ = betweenLowCount_ - betweenLow_[betweenAt_] + low;
+        betweenLow_[betweenAt_] = low;
+        betweenAt_ = (betweenAt_ + 1) % betweenLow_.size();
+        fallsBack = static_cast<double>(betweenLowCount_) >=
+                    options_.betweenShare * static_cast<double>(betweenLow_.size());
+    }
+    const bool heard =
+        level >= options_.armThreshold && level - trough >= options_.coastContrast && fallsBack;
     // **Nothing is evidence until a beat has been heard** — see the class note. The posterior is
     // left as it is, which before the first beat is the uniform prior, and the frame says no
     // tempo and no agreement: there is no beat yet to have a tempo of.

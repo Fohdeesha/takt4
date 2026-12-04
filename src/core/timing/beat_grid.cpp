@@ -212,6 +212,9 @@ engine::EngineBeat BeatGrid::send(std::int64_t k, std::int64_t moment,
 void BeatGrid::publish(std::int64_t now) noexcept {
     state_.beatsPerBar = options_.beatsPerBar;
     state_.confidence = state_.locked ? 1.0 : 0.0;
+    // A grid followed has no activation to stand out from: its beats are its own, and as sure as
+    // its lock.
+    state_.contrast = state_.confidence;
     // Exact, not estimated from beat spacing: nothing here refines.
     state_.refined = true;
     state_.pinned = false;
@@ -354,6 +357,7 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         beat->event.locked = state_.locked;
         beat->event.acquired = state_.acquired;
         beat->event.confidence = state_.confidence;
+        beat->event.contrast = state_.contrast;
         beat->state = state_;
     }
     return beat;

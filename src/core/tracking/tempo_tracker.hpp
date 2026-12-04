@@ -96,6 +96,15 @@ struct TempoState {
     /// backed, a frozen lock or a stale octave are not instructions, and the clocks follow the
     /// beats through them.
     std::int32_t clockOctaves = 0;
+    /// **How plainly the beats stand out from the music between them**, 0 to 1: the network's
+    /// activation on the last eight published beats, less its activation half a beat after each.
+    /// `confidence` is the decoder's certainty about its own tempo, and it barely tells a tracker
+    /// on a wrong grid from one on the right: over 8 s windows of the 23 electronic tracks, as a
+    /// test of a window's beats being right (beat F 0.8 or more) against wrong (under 0.5), its
+    /// area under the curve was 0.69 where this one's was 0.94 — a median of 0.89 in the right
+    /// windows, 0.13 in the wrong. Published beside it, for a show controller to gate on; nothing
+    /// in takt4 acts on it. Zero until two beats have been published, and after no signal.
+    double contrast = 0.0;
 };
 
 /// One beat, as the output transports want it.
@@ -114,6 +123,7 @@ struct BeatEvent {
     /// `TempoState::acquired` at this beat: whether it may fire the rig.
     bool acquired = false;
     double confidence = 0.0;
+    double contrast = 0.0; ///< `TempoState::contrast` at this beat
     /// True on the first beat published under a snap's new bar phase. Link's
     /// `forceBeatAtTime` is reserved for exactly this beat — a `requestBeatAtTime` would be
     /// moved to where the session's phase already matches, which is the phase being corrected.
@@ -956,6 +966,20 @@ private:
     static constexpr std::size_t kBeatRateGaps = 8;
     std::array<std::uint64_t, kBeatRateGaps + 1> publishedFrames_{};
     std::size_t publishedCount_ = 0;
+    /// For `TempoState::contrast`: each recent frame's activation, beat and downbeat together,
+    /// by frame index — long enough to reach back a beat at the slowest tempo and on to the next
+    /// — and the last eight published beats' activation on them and half a beat after.
+    static constexpr std::size_t kContrastBeats = 8;
+    std::vector<float> recentActivation_;
+    std::uint64_t newestFrame_ = 0;
+    std::array<double, kContrastBeats> contrastOn_{};
+    std::array<double, kContrastBeats> contrastOff_{};
+    std::size_t contrastPairs_ = 0;
+    double contrastLastBeat_ = -1.0; ///< the last published beat, in frames; below zero for none
+    /// A beat published on `frame`: its activation and the one half a beat after the beat before
+    /// it, and `TempoState::contrast` again.
+    void measureContrast(const TrackedFrame& frame) noexcept;
+    void forgetContrast() noexcept;
     /// `TempoState::beatsBpm` from the ring, and zero once the next beat is overdue.
     void measureBeatRate() noexcept;
     /// How steady the published beats must be for `Options::relockOnBeats` to take the lock

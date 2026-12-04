@@ -1049,8 +1049,12 @@ private:
         std::uint64_t samplesRepaired = 0;
         /// A stereo pair's own trouble, from `superviseStereo`, or empty.
         std::string stereo;
+        /// The music under the level the beat model learned on (`quietNote`), or empty.
+        std::string quiet;
         bool operator==(const InputTrouble&) const = default;
     };
+    /// The music's level over the last 20 s or so, from every hop the meter is given.
+    MusicLevel musicLevel_;
     InputTrouble inputTroubleShown_;
     /// The driver's resync messages since the input was opened (`AsioDriverEvents::resync`).
     std::uint64_t driverResyncs_ = 0;
