@@ -598,6 +598,38 @@ TEST_CASE("ticks a MIDI clock lost in a gap are counted, and its beats stay on i
     }
 }
 
+TEST_CASE("two dropouts close together are counted as one, from where the first began",
+          "[timing][midi][follow]") {
+    // A flaky cable: ticks lost, ten come back, lost again. The run between was too short to be
+    // followed, so its gap was still uncounted when the second came — and the second's count
+    // started again over it, losing the first's ticks without a word: the beats sat most of a
+    // beat off the song while the row still read "started".
+    for (const double gap : {0.3, 0.5}) {
+        INFO(gap << " s twice, ten ticks between");
+        Rig rig(128.0);
+        rig.send({kStart});
+        (void)rig.run(3.0);
+        (void)rig.runLosing(gap);
+        (void)rig.run(10.0 * 60.0 / (128.0 * 24.0));
+        (void)rig.runLosing(gap);
+        const std::vector<EngineBeat> after = rig.run(5.0);
+        CHECK(rig.follower().status().placed);
+        std::size_t checked = 0;
+        for (const EngineBeat& beat : after) {
+            if (!beat.state.locked || beat.event.beatInBar == 0) {
+                continue;
+            }
+            const double since = static_cast<double>(beat.hostMicros) - rig.songBeatAt(0);
+            const auto n = static_cast<std::size_t>(std::llround(since / (60e6 / 128.0)));
+            INFO("beat " << n << " of the song");
+            CHECK(static_cast<double>(beat.hostMicros) == Approx(rig.songBeatAt(n)).margin(1500.0));
+            CHECK(beat.event.beatInBar == static_cast<std::uint32_t>(n % 4 + 1));
+            ++checked;
+        }
+        CHECK(checked >= 8);
+    }
+}
+
 TEST_CASE("a MIDI clock back after a gap too long to count across leaves its beats for DOWNBEAT",
           "[timing][midi][follow]") {
     // Over sixteen beats a tempo a quarter of a percent out is a tick out, and nothing says the
@@ -608,11 +640,22 @@ TEST_CASE("a MIDI clock back after a gap too long to count across leaves its bea
     (void)rig.run(3.0);
     REQUIRE(rig.follower().status().placed);
     (void)rig.runLosing(10.0);
-    (void)rig.run(3.0);
+    const std::vector<EngineBeat> after = rig.run(3.0);
     CHECK_FALSE(rig.follower().status().placed);
     CHECK(rig.follower().status().gapsUncounted == 1);
     CHECK(rig.last().present);
     CHECK_FALSE(rig.last().anchored);
+    // And the beats say they have no bar, rather than counting on from the old Start: bar rules
+    // fired on a stale beat 1 while the window said to press DOWNBEAT.
+    std::size_t live = 0;
+    for (const EngineBeat& beat : after) {
+        if (beat.state.locked) {
+            INFO("beat at " << beat.hostMicros);
+            CHECK(beat.event.beatInBar == 0);
+            ++live;
+        }
+    }
+    CHECK(live >= 4);
 }
 
 TEST_CASE("a run that starts on a burst is followed once two beats of ticks have come at their own "
@@ -664,6 +707,62 @@ TEST_CASE("a MIDI clock's tempo is remembered only from a line through a beat of
     (void)rig.run(0.03); // a tick or two: the tempo is the one remembered until six have come
     REQUIRE(rig.last().present);
     CHECK(rig.last().bpm == Approx(128.0).margin(0.01));
+}
+
+TEST_CASE("a DAW song started far slower than the last is followed at its own tempo at once",
+          "[timing][midi][follow]") {
+    // A DAW's clock ticks only while its song plays. A song at 174, Stop, and the next started at
+    // 60: its first four beats read below 174/2.5 and were refused, and the grid ran on at 174 —
+    // eleven beats at the wrong tempo. A stall's bunched ticks only ever read faster, so slower is
+    // believed; and a song read far faster than the last stops rather than coasting on a tempo it
+    // was only assumed to be at.
+    Rig rig(174.0);
+    rig.send({kStart});
+    (void)rig.run(4.0);
+    rig.send({kStop});
+    (void)rig.run(1.0, false);
+
+    SECTION("slower: believed from the ticks that measure it") {
+        rig.setTempo(60.0);
+        rig.send({kStart});
+        const std::int64_t started = rig.now();
+        const std::vector<EngineBeat> beats = rig.run(8.0);
+        // Its beats from the start — 0, 1 and 2 s — not held back for the four beats of ticks a
+        // tempo far from the last used to need.
+        const auto early = std::count_if(beats.begin(), beats.end(), [&](const EngineBeat& beat) {
+            return beat.hostMicros > started && beat.hostMicros - started < 2'500'000;
+        });
+        CHECK(early >= 3);
+        REQUIRE(beats.size() >= 4);
+        // After the song's first beat — taken at the tempo it was assumed to be at until its
+        // ticks say otherwise — no two beats closer than four tenths of one at 60.
+        for (std::size_t i = 2; i < beats.size(); ++i) {
+            INFO("beat " << i);
+            CHECK(static_cast<double>(beats[i].hostMicros - beats[i - 1].hostMicros) > 0.4e6);
+        }
+        CHECK(rig.last().bpm == Approx(60.0).margin(0.1));
+    }
+
+    SECTION("far faster: nothing at the old tempo while it is not yet believed") {
+        Rig slow(60.0);
+        slow.send({kStart});
+        (void)slow.run(6.0);
+        slow.send({kStop});
+        (void)slow.run(1.0, false);
+        slow.setTempo(174.0);
+        slow.send({kStart});
+        const std::int64_t started = slow.now();
+        const std::vector<EngineBeat> beats = slow.run(4.0);
+        // Its first four beats — 96 ticks, 1.38 s — are not believed yet. Nothing goes out in
+        // them at the last song's spacing, a second after the first.
+        for (const EngineBeat& beat : beats) {
+            const double after = static_cast<double>(beat.hostMicros - started) / 1e6;
+            INFO("a beat " << after << " s after the Start");
+            CHECK_FALSE((after > 0.5 && after < 1.3));
+        }
+        REQUIRE(slow.last().present);
+        CHECK(slow.last().bpm == Approx(174.0).margin(0.1));
+    }
 }
 
 TEST_CASE("a MIDI clock is followed down to 20 BPM and up to 400, and no further",

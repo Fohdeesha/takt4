@@ -246,19 +246,22 @@ public:
     /// and each target has it at that moment plus the rig's offset plus its own, or now if that
     /// has already gone. Unset is now.
     ///
+    /// False when the message cannot be encoded at all — an address or a string OSC cannot
+    /// carry, or more than a datagram holds — which reaches no target and is counted as failed.
+    ///
     /// `gesture` says whether it is a rule's press or a release (`trigger::isPress`): a press
     /// still waiting out a target's delay when PANIC, STOP or quit comes is forgotten
     /// (`dropPresses`). Its own type rather than a `bool`, which a moment would convert to.
-    void sendAddressTo(std::uint64_t outputs, std::string_view address,
+    bool sendAddressTo(std::uint64_t outputs, std::string_view address,
                        std::optional<double> moment = std::nullopt,
                        Gesture gesture = Gesture::Release);
-    void sendAddressTo(std::uint64_t outputs, std::string_view address, std::int32_t value,
+    bool sendAddressTo(std::uint64_t outputs, std::string_view address, std::int32_t value,
                        std::optional<double> moment = std::nullopt,
                        Gesture gesture = Gesture::Release);
-    void sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
+    bool sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
                        std::optional<double> moment = std::nullopt,
                        Gesture gesture = Gesture::Release);
-    void sendAddressTo(std::uint64_t outputs, std::string_view address, std::string_view value,
+    bool sendAddressTo(std::uint64_t outputs, std::string_view address, std::string_view value,
                        std::optional<double> moment = std::nullopt,
                        Gesture gesture = Gesture::Release);
 
@@ -282,11 +285,11 @@ private:
     ///
     /// `own` is a message of the namespace's, which skips a target that does not take it. `press`
     /// is a rule's press, which `dropPresses` forgets rather than sends.
-    void sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
+    bool sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
                     bool press = false);
-    void sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs, double moment,
+    bool sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs, double moment,
                  bool own, bool press = false);
-    void sendFloat(std::string_view address, float value, std::uint64_t outputs, double moment,
+    bool sendFloat(std::string_view address, float value, std::uint64_t outputs, double moment,
                    bool own, bool press = false);
     /// Sends the state addresses whose value has moved, and remembers them.
     void sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,

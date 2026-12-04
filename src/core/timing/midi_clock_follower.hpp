@@ -38,7 +38,8 @@ namespace takt4::timing {
 ///     `kAbsentMicros`, whichever is longer — once `kSettledTicks` have come without a break: two
 ///     beats to measure the tempo by. A clock that stops is coasted by `BeatGrid`.
 ///   * **Only at a tempo a clock could have**: `kMinBpm` to
-///     `kMaxBpm`, and in a run's first beats within `kWidestStart` of the tempo it last ran at. A
+///     `kMaxBpm`, and in a run's first beats no more than `kWidestStart` above the tempo it last
+///     ran at — a song started on a Start or Continue that is, stops until it is believed. A
 ///     delivery stall hands its ticks over in a bunch, microseconds apart: fitted, they were a
 ///     tempo of hundreds of thousands of BPM, and a beat went out every millisecond. Ticks
 ///     bunched as a run starts begin its count again (`TickFit::Options::leastGap`), and a
@@ -74,7 +75,7 @@ public:
     /// clock's sanity range.
     static constexpr double kMinBpm = 20.0;
     static constexpr double kMaxBpm = 400.0;
-    /// How far from the tempo the clock last ran at its first beats may be, either way.
+    /// How far above the tempo the clock last ran at its first beats may be.
     static constexpr double kWidestStart = 2.5;
     /// Before a run has a line there is no tick gap to measure by, and the slowest clock followed
     /// sets how long a gap starts a new run: half as long again as a tick at `kMinBpm`. At

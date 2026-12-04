@@ -186,6 +186,10 @@ bool TriggerEngine::beatSatisfies(const Rule& rule, const Context& context) noex
     const std::uint32_t beatOfBar = std::clamp<std::uint32_t>(config.onBeat, 1, kMaxBeatOfBar);
     switch (config.trigger) {
     case Trigger::Beat: {
+        // A beat at the place the last one had: fired there already, unless on every beat.
+        if (context.repeatsPlace) {
+            return every == 1;
+        }
         // **On the bar's grid**, from the beat the rule names: every 2 beats from beat 2 is 2 and
         // 4 of every bar, whichever beat the tracker happened to call first — which is what
         // "which two beats" asks for, and what the count from the first beat could never say.
@@ -213,6 +217,10 @@ bool TriggerEngine::beatSatisfies(const Rule& rule, const Context& context) noex
     case Trigger::Downbeat:
         return context.beatInBar == 1;
     case Trigger::Euclid: {
+        // A beat at the place the last one had: its step has been played (see `Beat`).
+        if (context.repeatsPlace) {
+            return false;
+        }
         // **On the bar's grid**, as `Beat` is: the pattern's step 0 is beat 1 of a bar, so a
         // 3-in-8 lands on beats 1, 4 and 7 of every two bars of four, whichever beat the tracker
         // happened to call first. It was counted from the first beat called, so a run that began

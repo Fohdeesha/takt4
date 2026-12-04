@@ -297,29 +297,31 @@ void OscPublisher::sendAddress(std::string_view address, std::string_view value)
     sendAddressTo(kAllOutputs, address, value);
 }
 
-void OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
+bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
                                  std::optional<double> moment, Gesture gesture) {
     OscMessage message(address);
-    sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
+    return sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
 }
 
-void OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
+bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
                                  std::int32_t value, std::optional<double> moment,
                                  Gesture gesture) {
-    sendInt(address, value, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
+    return sendInt(address, value, outputs, moment.value_or(now_), false,
+                   gesture == Gesture::Press);
 }
 
-void OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
+bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
                                  std::optional<double> moment, Gesture gesture) {
-    sendFloat(address, value, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
+    return sendFloat(address, value, outputs, moment.value_or(now_), false,
+                     gesture == Gesture::Press);
 }
 
-void OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
+bool OscPublisher::sendAddressTo(std::uint64_t outputs, std::string_view address,
                                  std::string_view value, std::optional<double> moment,
                                  Gesture gesture) {
     OscMessage message(address);
     message.addString(value);
-    sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
+    return sendPacket(message, outputs, moment.value_or(now_), false, gesture == Gesture::Press);
 }
 
 namespace {
@@ -341,9 +343,15 @@ bool OscPublisher::anyTargetIn(std::uint64_t outputs) const noexcept {
     return false;
 }
 
-void OscPublisher::sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
+bool OscPublisher::sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
                               bool press) {
     const auto packet = message.packet();
+    // **A message that cannot be encoded goes nowhere**, and says so: it was an empty datagram
+    // sent to every target and counted as sent by the rule that made it.
+    if (packet.empty()) {
+        ++failed_;
+        return false;
+    }
     for (std::size_t i = 0; i < targets_.size(); ++i) {
         const Target& target = targets_[i];
         if (!reaches(target.bit, outputs)) {
@@ -378,20 +386,21 @@ void OscPublisher::sendPacket(OscMessage& message, std::uint64_t outputs, double
         pending_.push_back(Pending{moment, i, std::vector<std::byte>(packet.begin(), packet.end()),
                                    own, std::nullopt, press});
     }
+    return true;
 }
 
-void OscPublisher::sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs,
+bool OscPublisher::sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs,
                            double moment, bool own, bool press) {
     OscMessage message(address);
     message.addInt(value);
-    sendPacket(message, outputs, moment, own, press);
+    return sendPacket(message, outputs, moment, own, press);
 }
 
-void OscPublisher::sendFloat(std::string_view address, float value, std::uint64_t outputs,
+bool OscPublisher::sendFloat(std::string_view address, float value, std::uint64_t outputs,
                              double moment, bool own, bool press) {
     OscMessage message(address);
     message.addFloat(value);
-    sendPacket(message, outputs, moment, own, press);
+    return sendPacket(message, outputs, moment, own, press);
 }
 
 void OscPublisher::sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,
@@ -460,9 +469,13 @@ void OscPublisher::publishBeat(const tracking::BeatEvent& event, std::optional<d
     if (event.downbeat) {
         sendInt(downbeatAddress_, 1, kAllOutputs, at, true);
     }
-    if (event.bpm > 0.0 && std::isfinite(event.bpm)) {
+    // The next beat comes at the rate the beats go out at (`BeatEvent::gridBpm`), not the number
+    // on screen: under ×2 that said the next beat came in half the time it did, and a show
+    // controller scheduling from it fired between the beats.
+    const double rate = event.gridBpm > 0.0 ? event.gridBpm : event.bpm;
+    if (rate > 0.0 && std::isfinite(rate)) {
         sendTiming(
-            at, BeatTiming{60.0 / event.bpm,
+            at, BeatTiming{60.0 / rate,
                            static_cast<std::int32_t>(std::min<std::uint64_t>(count, 0x7FFFFFFF))});
     }
 }
@@ -536,7 +549,17 @@ void OscPublisher::publishState(const tracking::TempoState& state, bool running)
     if (!running || !state.locked) {
         // Said once, and only after a lock was: a run that never locked never said it had one.
         if (lastLocked_ == 1) {
-            sendInt(lockedAddress_, 0, kAllOutputs, now_, true);
+            // **About no earlier a moment than anything of the namespace's still waiting**: a beat
+            // fired ahead on a prediction is held for its moment with its forced `/locked 1`, and a
+            // `/locked 0` about now overtook it — the receiver left reading "locked" until the
+            // next beat heard. Each target keeps the two in that order this way.
+            double at = now_;
+            for (const Pending& item : pending_) {
+                if (item.own) {
+                    at = std::max(at, item.moment);
+                }
+            }
+            sendInt(lockedAddress_, 0, kAllOutputs, at, true);
             lastLocked_ = 0;
         }
         return;

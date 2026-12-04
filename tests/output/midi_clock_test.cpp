@@ -283,6 +283,44 @@ TEST_CASE("a DOWNBEAT pressed after Start moves a receiver's bars with the track
     }
 }
 
+TEST_CASE("a receiver back after its device was gone is started again on the next downbeat",
+          "[output][midi]") {
+    // Unplugged and plugged back in, a receiver had missed every tick and message meanwhile: one
+    // that came back stopped heard the tempo and never played, and one that played on was off the
+    // beat and the bar by the ticks it missed — and the clock's own count of its bar could see
+    // neither. It is started again ahead of the tracker's next downbeat.
+    Wire wire;
+    MidiClock clock(wire, 120.0);
+    clock.start(0.0);
+    const auto fourFour = [](int k) { return (k % 4) + 1; };
+    playBeats(clock, wire, 0, 9, fourFour);
+    REQUIRE(count(wire, MidiClock::kStop) == 0);
+
+    clock.receiverLost();
+    playBeats(clock, wire, 9, 16, fourFour);
+    REQUIRE(count(wire, MidiClock::kStop) == 1);
+    CHECK(clock.barsRealigned() == 1);
+    const std::size_t stop = wire.find(MidiClock::kStop);
+    REQUIRE(stop + 3 < wire.messages.size());
+    CHECK(wire.messages[stop + 1].bytes ==
+          std::vector<unsigned char>{MidiClock::kSongPosition, 0x00, 0x00});
+    CHECK(wire.messages[stop + 2].bytes[0] == MidiClock::kStart);
+    // The tick on the tracker's next downbeat after beat 9 (a 2): beat 12, at 6 s.
+    CHECK(wire.messages[stop + 3].bytes[0] == MidiClock::kTick);
+    CHECK_THAT(wire.messages[stop + 3].at, Catch::Matchers::WithinAbs(6.0, 0.0011));
+    // Once: after it the receiver's bars and the tracker's agree.
+    playBeats(clock, wire, 16, 30, fourFour);
+    CHECK(count(wire, MidiClock::kStop) == 1);
+
+    SECTION("a receiver not started yet is started on its downbeat as ever, nothing more") {
+        Wire fresh;
+        MidiClock waiting(fresh, 120.0);
+        (void)waiting.advance(0.0);
+        waiting.receiverLost();
+        CHECK_FALSE(waiting.started());
+    }
+}
+
 TEST_CASE("the tick rate follows the tempo", "[output][midi]") {
     Recorder recorder;
     MidiClock clock(recorder, 60.0); // one quarter note a second: 24 ticks
@@ -685,4 +723,17 @@ TEST_CASE("a MIDI port that is not there fails with something worth reading", "[
         }
         CHECK(threw);
     }
+}
+
+TEST_CASE("a beat at a time that is not a number does not stop the clock", "[output][midi]") {
+    // Every path from the window and the settings refuses one first; a beat stamped not-a-number
+    // reaching the clock steered it to nowhere and stopped its ticks for good.
+    Recorder recorder;
+    MidiClock clock(recorder, 120.0);
+    clock.start(0.0);
+    CHECK(clock.advance(0.99) == 48);
+    clock.syncToBeat(std::numeric_limits<double>::quiet_NaN());
+    clock.syncToBeat(std::numeric_limits<double>::infinity());
+    CHECK(clock.advance(1.99) == 48);
+    CHECK(clock.ticksSent() == 96);
 }

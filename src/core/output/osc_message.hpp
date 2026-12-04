@@ -46,6 +46,8 @@ public:
 
     OscMessage& addInt(std::int32_t value) noexcept;
     OscMessage& addFloat(float value) noexcept;
+    /// A string with a NUL inside it makes the message invalid: OSC ends a string at its first
+    /// NUL, so a receiver would read only what came before it.
     OscMessage& addString(std::string_view value) noexcept;
 
     /// False if the address was rejected or anything since would not fit.

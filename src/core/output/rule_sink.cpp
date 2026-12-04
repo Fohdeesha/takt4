@@ -352,27 +352,34 @@ bool RuleSink::sendOsc(const trigger::Message& message) {
     // offset from this moment.
     const std::optional<double> moment{message.moment};
     const Gesture press = trigger::isPress(message) ? Gesture::Press : Gesture::Release;
+    bool encoded = true;
     if (!message.hasArgument) {
-        osc.sendAddressTo(message.outputs, message.address, moment, press);
+        encoded = osc.sendAddressTo(message.outputs, message.address, moment, press);
     } else {
         // The argument goes out as the type the generator produced. An operator who chose a
         // float generator meant a float: OSC is typed, and a host expecting one and given
         // the other ignores the message rather than guessing.
         switch (message.argument.kind()) {
         case trigger::Value::Kind::Float:
-            osc.sendAddressTo(message.outputs, message.address, message.argument.asFloat(), moment,
-                              press);
+            encoded = osc.sendAddressTo(message.outputs, message.address,
+                                        message.argument.asFloat(), moment, press);
             break;
         case trigger::Value::Kind::Text:
-            osc.sendAddressTo(message.outputs, message.address, message.argument.text(), moment,
-                              press);
+            encoded = osc.sendAddressTo(message.outputs, message.address,
+                                        message.argument.text(), moment, press);
             break;
         case trigger::Value::Kind::Int:
         case trigger::Value::Kind::Bool:
-            osc.sendAddressTo(message.outputs, message.address, message.argument.asInt(), moment,
-                              press);
+            encoded = osc.sendAddressTo(message.outputs, message.address,
+                                        message.argument.asInt(), moment, press);
             break;
         }
+    }
+    // **A message OSC cannot carry reached nobody** — a text argument with a NUL in it, or too
+    // long for a datagram — and was counted as delivered, the fired log showing it sent.
+    if (!encoded) {
+        ++undeliverable_;
+        return false;
     }
     ++delivered_;
     // The publisher counts what its own full queue drops (`OscPublisher::dropped`). No OSC
@@ -418,6 +425,13 @@ bool RuleSink::sendMidi(const trigger::Message& message) {
             continue;
         }
         sent = true;
+        // **A release to a device that has gone lets nothing go**: it was counted as taken, so
+        // the note it was for was forgotten — and a clip or laser note on the far side, back when
+        // the device was, stayed on with nothing that knew to release it. Still sent, in case the
+        // device is back by then; refused, so the hold stays for PANIC or STOP to let go of.
+        if (port->lost() && letsGo(message)) {
+            refused = true;
+        }
         // A MIDI target's own delay, which the window has always offered on its row and which
         // nothing used to apply: the desk on the end of a MIDI cable has a lag of its own
         // exactly as a media server on OSC does.

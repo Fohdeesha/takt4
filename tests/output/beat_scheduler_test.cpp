@@ -446,18 +446,32 @@ TEST_CASE("a bar is never one beat long: a downbeat on the beat after one has no
     BeatScheduler scheduler;
     const double period = 60.0 / 128.0;
     const std::vector<std::uint32_t> called{3, 4, 1, 1, 2, 3, 4, 1, 2};
+    // The tracker's bar count, which moves on at each of its downbeats — the second one too.
+    const std::vector<std::uint64_t> trackerBars{4, 4, 5, 6, 6, 6, 6, 7, 7};
     std::vector<std::uint32_t> sent;
     std::vector<bool> downbeats;
+    std::vector<std::uint64_t> bars;
+    std::vector<bool> repeats;
     for (std::size_t i = 0; i < called.size(); ++i) {
         const double moment = 1.0 + static_cast<double>(i) * period;
-        const auto fired = scheduler.heard(placed(i + 1, called[i]), moment, moment + 0.06, 0.35);
+        EngineBeat heard = placed(i + 1, called[i]);
+        heard.state.bars = trackerBars[i];
+        const auto fired = scheduler.heard(heard, moment, moment + 0.06, 0.35);
         REQUIRE(fired.has_value());
         sent.push_back(fired->event.beatInBar);
         downbeats.push_back(fired->event.downbeat);
+        bars.push_back(fired->bars);
+        repeats.push_back(fired->repeatsPlace);
     }
     CHECK(sent == std::vector<std::uint32_t>{3, 4, 1, 0, 2, 3, 4, 1, 2});
     CHECK(downbeats ==
           std::vector<bool>{false, false, true, false, false, false, false, true, false});
+    // **The bars run on**: the beat taken off is still bar 5's, and the next downbeat starts 6 —
+    // taken as the tracker counted it, /bar went 5, 7 and bar 6 was never said.
+    CHECK(bars == std::vector<std::uint64_t>{4, 4, 5, 5, 5, 5, 5, 6, 6});
+    CHECK(repeats ==
+          std::vector<bool>{false, false, false, true, false, false, false, false, false});
+    CHECK(scheduler.barLag() == 1);
 
     SECTION("but a meter of one, which a followed source may count, is a downbeat on every beat") {
         BeatScheduler one;

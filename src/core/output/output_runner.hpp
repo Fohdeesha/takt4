@@ -882,11 +882,16 @@ private:
     std::int64_t barShift_ = 0;
     /// Since START or no signal, no locked downbeat yet: the next one is bar 1.
     bool barsFromNextDownbeat_ = true;
-    /// The tracker's count at the last beat fired, which `/ctl/bar` renumbers.
+    /// The bar count of the last beat fired, which `/ctl/bar` renumbers — the scheduler's
+    /// (`scheduledBars`).
     std::uint64_t firedTrackerBars_ = 0;
-    /// The tracker's count `trackerBars` as the rig counts it; zero before the first counted
-    /// downbeat.
-    std::uint64_t barsCounted(std::uint64_t trackerBars) const noexcept;
+    /// The bar count `bars` — the scheduler's, with the bars it took off one-beat bars taken out
+    /// (`scheduledBars`) — as the rig counts it; zero before the first counted downbeat.
+    std::uint64_t barsCounted(std::uint64_t bars) const noexcept;
+    /// A count of the tracker's, `trackerBars`, less the bars the scheduler did not fire as bars
+    /// (`BeatScheduler::barLag`): what every count read straight off the tracker is taken through
+    /// before `barsCounted`, so it agrees with the beats fired.
+    std::uint64_t scheduledBars(std::uint64_t trackerBars) const noexcept;
     /// `TempoState::noSignal` last seen: the round it turns on is the one that disarms the lasers.
     bool noSignalSeen_ = false;
     /// See `holds`: a note on and where it went, and a zone given a clip, each with the rule

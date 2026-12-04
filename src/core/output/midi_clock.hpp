@@ -189,6 +189,14 @@ public:
     void followBar(double beatTime, std::uint32_t beatInBar, std::uint32_t beatsPerBar) noexcept;
     /// How many times `followBar` has put a receiver's bar back — Stop and Start again.
     std::uint64_t barsRealigned() const noexcept { return realigned_; }
+    /// **The device was gone and is back** (`Transports::maintainMidi`). Every tick and message
+    /// sent while it was gone went nowhere, so a receiver that came back stopped never plays
+    /// again, and one that played on is off the beat and the bar by the ticks it missed — and
+    /// the count `followBar` keeps cannot see either. So the next locked beat with a place in the
+    /// bar starts it again as `followBar` does, without waiting for two to disagree: Stop, Song
+    /// Position 0 and Start ahead of the tracker's next downbeat. Nothing for a receiver not
+    /// started yet, which is started on its downbeat as ever.
+    void receiverLost() noexcept;
 
     /// Sends Stop, if the receiver was told to play. advance() emits nothing until the clock is
     /// started again.
@@ -268,6 +276,9 @@ private:
     std::uint64_t startTick_ = 0;
     /// Beats in a row whose place in the bar the receiver's count disagrees with.
     std::uint32_t barMismatches_ = 0;
+    /// The receiver was gone and is back: the next `followBar` starts it again. See
+    /// `receiverLost`.
+    bool receiverBack_ = false;
     std::uint64_t realigned_ = 0;
     double origin_ = 0.0;
     std::uint64_t sinceOrigin_ = 0;

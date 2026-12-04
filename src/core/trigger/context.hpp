@@ -56,6 +56,12 @@ struct Context {
     std::uint32_t beatInBar = 0;
     std::uint64_t beats = 0;
     std::uint64_t bars = 0;
+    /// **The beat takes the place in the bar of the one before it**: the bar line moved by a beat,
+    /// and the downbeat it landed on was taken off (`output::ScheduledBeat::repeatsPlace`). A rule
+    /// counting beats has fired at that place already, and fires again only if it fires on every
+    /// beat — counted from the run's first beat instead, "every 4 beats from beat 1" fired on the
+    /// downbeat and again on this.
+    bool repeatsPlace = false;
     features::Intensity intensity = features::Intensity::Normal;
     /// Seconds since the outputs started, on the same clock `output::OutputRunner` drives
     /// the transports from. Cooldowns and follow-up delays are measured against it.

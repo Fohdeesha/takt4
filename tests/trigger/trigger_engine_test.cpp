@@ -1617,6 +1617,40 @@ TEST_CASE("a test is let go of unless its rule strikes the same hold again first
     }
 }
 
+TEST_CASE("a beat that takes the place of the one before fires no beat-counting rule twice",
+          "[trigger][engine]") {
+    // The bar line moved by a beat, and the downbeat it landed on was taken off: that beat has no
+    // place in the bar. Counted from the run's first beat instead, "every 4 beats from beat 1"
+    // fired on the downbeat and again on it — one count phase in four.
+    for (std::uint64_t phase = 0; phase < 4; ++phase) {
+        INFO("run started " << phase << " beats before");
+        Recorder sink;
+        TriggerEngine engine(sink);
+        Rule::Config euclid = simple("euclid", Trigger::Euclid, 4);
+        euclid.pulses = 4; // every step: it fires wherever it has a step to fire on
+        engine.setRules({simple("four", Trigger::Beat, 4), simple("every", Trigger::Beat, 1),
+                         euclid});
+        // Bar 5's downbeat, then the beat taken off it, then 2, 3, 4 and bar 6.
+        const std::vector<std::uint32_t> places{1, 0, 2, 3, 4, 1};
+        std::vector<std::string> fired;
+        for (std::size_t i = 0; i < places.size(); ++i) {
+            Context context = beatAt(phase + 17 + i, places[i], i < 5 ? 5 : 6, 1.0 + 0.5 * i);
+            context.repeatsPlace = i == 1;
+            const std::size_t before = sink.sent.size();
+            engine.onBeat(context);
+            for (std::size_t k = before; k < sink.sent.size(); ++k) {
+                fired.push_back(std::to_string(i) + sink.sent[k].address);
+            }
+        }
+        CHECK(std::count(fired.begin(), fired.end(), "0/fire/four") == 1);
+        CHECK(std::count(fired.begin(), fired.end(), "1/fire/four") == 0);
+        CHECK(std::count(fired.begin(), fired.end(), "5/fire/four") == 1);
+        // A rule on every beat fires on every beat, that one too.
+        CHECK(std::count(fired.begin(), fired.end(), "1/fire/every") == 1);
+        CHECK(std::count(fired.begin(), fired.end(), "1/fire/euclid") == 0);
+    }
+}
+
 TEST_CASE("a clip rule with no clip to draw plays none", "[trigger][engine][liberation]") {
     // An empty pool draws integer 0, which is the deck's first clip: ticking "list" on a laser
     // rule before typing a clip — or a weighted list with no entries — armed the zone on clip 0-0

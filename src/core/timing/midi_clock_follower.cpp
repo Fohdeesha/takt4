@@ -115,6 +115,12 @@ GridReading MidiClockFollower::read() noexcept {
             reading.placedAt = placedAt_;
         } else {
             ++refused_;
+            // **A song started at a tempo it was only assumed to be at stops rather than coasts**
+            // while it is not yet believed: the grid would run on at the last song's tempo — a
+            // tempo nobody measured — over this one.
+            if (resumed_) {
+                reading.stopped = true;
+            }
         }
     }
     publish(now);
@@ -125,12 +131,14 @@ bool MidiClockFollower::believable(double bpm) const noexcept {
     if (!std::isfinite(bpm) || bpm < kMinBpm || bpm > kMaxBpm) {
         return false;
     }
-    // In a run's first beats, near what the clock last ran at: one far from it so soon is a
-    // stall's ticks handed over in a bunch far likelier than a DJ's new tempo, which a few beats
-    // more of ticks will show.
+    // In a run's first beats, no further above what the clock last ran at: one far faster so soon
+    // is a stall's ticks handed over in a bunch far likelier than a DJ's new tempo, which a few
+    // beats more of ticks will show. **Only above**: bunched ticks only ever read faster, and a
+    // DAW's song started far slower than the last was refused for its first four beats while the
+    // grid ran on at the last song's tempo.
     if (unbroken_ < 2 * kSettledTicks && knownMicrosPerTick_ > 0.0) {
         const double known = 60e6 / (knownMicrosPerTick_ * kTicksPerBeat);
-        return bpm >= known / kWidestStart && bpm <= known * kWidestStart;
+        return bpm <= known * kWidestStart;
     }
     return true;
 }
@@ -197,10 +205,20 @@ void MidiClockFollower::tick(std::int64_t at) noexcept {
         rememberTempo();
         // Back with nothing to say where: the ticks the gap lost are counted once this run is
         // followed (`countGap`). A Start, a Continue or a Song Position says where itself.
-        gapPending_ = heardTick_ && !startedSinceTick_;
-        gapFrom_ = lastTickAt_;
-        gapIndex_ = ticks_;
-        gapMicrosPerTick_ = knownMicrosPerTick_;
+        //
+        // **A gap still uncounted when another comes is counted with it**, from where the first
+        // began: the run between was too short to be followed, and starting the count again at
+        // the second lost the first's ticks without a word — a clock on a flaky cable sat most of
+        // a beat off the song while it still read "started".
+        const bool gap = heardTick_ && !startedSinceTick_;
+        if (!gap) {
+            gapPending_ = false;
+        } else if (!gapPending_) {
+            gapPending_ = true;
+            gapFrom_ = lastTickAt_;
+            gapIndex_ = ticks_;
+            gapMicrosPerTick_ = knownMicrosPerTick_;
+        }
         resumed_ = startedSinceTick_ && knownMicrosPerTick_ > 0.0;
         if (resumed_) {
             fit_.startAgainAt(knownMicrosPerTick_);

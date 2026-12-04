@@ -1114,8 +1114,8 @@ void OutputRunner::apply(const OutputCommand& command) {
             // "This bar is bar n": the bar of the last beat fired — or, before a downbeat has
             // been counted, the one the tracker is in — and the next downbeat starts n + 1.
             const std::int64_t n = std::clamp<std::int64_t>(command.count, 1, 0x7FFFFFFF);
-            const std::uint64_t at =
-                barsFromNextDownbeat_ ? source_.state().bars : firedTrackerBars_;
+            const std::uint64_t at = barsFromNextDownbeat_ ? scheduledBars(source_.state().bars)
+                                                           : firedTrackerBars_;
             barShift_ = n - static_cast<std::int64_t>(at);
             barsFromNextDownbeat_ = false;
             break;
@@ -1317,18 +1317,23 @@ trigger::Context OutputRunner::contextAt(double now) const {
     context.meter = state.beatsPerBar;
     context.beatInBar = state.beatInBar;
     context.beats = state.beats;
-    context.bars = barsCounted(state.bars);
+    context.bars = barsCounted(scheduledBars(state.bars));
     context.intensity = intensity.level;
     context.now = now;
     return context;
 }
 
-std::uint64_t OutputRunner::barsCounted(std::uint64_t trackerBars) const noexcept {
+std::uint64_t OutputRunner::barsCounted(std::uint64_t bars) const noexcept {
     if (barsFromNextDownbeat_) {
         return 0;
     }
-    const std::int64_t counted = static_cast<std::int64_t>(trackerBars) + barShift_;
+    const std::int64_t counted = static_cast<std::int64_t>(bars) + barShift_;
     return counted > 0 ? static_cast<std::uint64_t>(counted) : 0;
+}
+
+std::uint64_t OutputRunner::scheduledBars(std::uint64_t trackerBars) const noexcept {
+    const std::uint64_t lag = scheduler_.barLag();
+    return trackerBars > lag ? trackerBars - lag : 0;
 }
 
 void OutputRunner::fireBeat(const ScheduledBeat& beat, double now) {
@@ -1360,6 +1365,7 @@ void OutputRunner::fireBeat(const ScheduledBeat& beat, double now) {
     context.beatInBar = beat.event.beatInBar;
     context.beats = beat.beats;
     context.bars = bars;
+    context.repeatsPlace = beat.repeatsPlace;
     context.moment = beat.moment;
     triggers_.onBeat(context);
 }
@@ -1515,7 +1521,7 @@ void OutputRunner::drainOnce(double now) {
             }
             trigger::Context declared = context;
             declared.beatInBar = 1;
-            declared.bars = barsCounted(state.declaredBar);
+            declared.bars = barsCounted(scheduledBars(state.declaredBar));
             triggers_.onBarDeclared(declared);
         });
     }

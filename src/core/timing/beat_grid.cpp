@@ -258,6 +258,12 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         haveLast_ = false;
         placedUncrossed_ = true;
         indexKnown_ = false;
+    } else if (!grid->anchored && wasAnchored_) {
+        // **And one that has lost its place has no bar any more** — a MIDI clock back from a gap
+        // too long to count across. Its beats went on labelled from the old anchor, so bar rules
+        // fired on a stale beat 1 while the window said to press DOWNBEAT. With no bar, a beat
+        // says 0, as before the first; DOWNBEAT gives it one again.
+        barSet_ = false;
     }
     wasAnchored_ = grid->anchored;
     placements_ = grid->placements;

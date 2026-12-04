@@ -93,7 +93,7 @@ OscMessage& OscMessage::addString(std::string_view value) noexcept {
     if (!valid_) {
         return *this;
     }
-    if (tagCount_ >= kMaxArguments) {
+    if (tagCount_ >= kMaxArguments || value.find('\0') != std::string_view::npos) {
         valid_ = false;
         return *this;
     }

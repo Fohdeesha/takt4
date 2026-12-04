@@ -13,8 +13,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -524,6 +526,90 @@ TEST_CASE("STOP drops every press still waiting out the latency and sends every 
     REQUIRE(receiver.ready(500));
     CHECK_THAT(receiver.receive(), ContainsSubstring("/clips/2/connect"));
     CHECK(!receiver.ready(100)); // and nothing else: the clip's press never left
+}
+
+namespace {
+
+/// A port whose device can go: every send throws once it has, as RtMidi's does.
+class GoingPort final : public takt4::output::MidiPort {
+public:
+    explicit GoingPort(std::shared_ptr<bool> gone) : gone_(std::move(gone)) {}
+    std::string open(std::string_view spec) override { return std::string(spec); }
+    void close() noexcept override {}
+    void send(std::span<const unsigned char>) override {
+        if (*gone_) {
+            throw std::runtime_error("the device has gone");
+        }
+    }
+
+private:
+    std::shared_ptr<bool> gone_;
+};
+
+} // namespace
+
+TEST_CASE("a release to a MIDI device that has gone keeps its hold", "[output][trigger][midi]") {
+    // A Note Off sent while the device was unplugged was counted as taken, so the note it was for
+    // was forgotten: a clip or a laser note on the far side, on again once the device was back,
+    // had nothing left that knew to release it — PANIC included.
+    auto gone = std::make_shared<bool>(false);
+    Transports::Config config;
+    config.outputs = {midiOutput("desk")};
+    config.openMidi = [gone](const std::string& name) {
+        return std::make_unique<takt4::output::MidiOutput>(name, std::make_unique<GoingPort>(gone));
+    };
+    Transports transports(config);
+    RuleSink sink(transports);
+    sink.setNow(1.0);
+    CHECK(sink.send(midi(Message::Kind::MidiNoteOff, 60, 0))); // there: taken
+    *gone = true;
+    for (int i = 0; i < 3; ++i) {
+        (void)sink.send(midi(Message::Kind::MidiCc, 7, 1)); // three failures: lost
+    }
+    REQUIRE(transports.midiTarget(0)->lost());
+    CHECK_FALSE(sink.send(midi(Message::Kind::MidiNoteOff, 60, 0)));
+    CHECK_FALSE(sink.send(midi(Message::Kind::MidiNote, 60, 0))); // a velocity-0 one too
+    CHECK(sink.send(midi(Message::Kind::MidiNote, 61, 100)));     // a press holds nothing yet
+}
+
+TEST_CASE("a delay or a latency that is not a number is refused where it is set", "[output]") {
+    // Every path from the window and the settings refuses one first. Clamped, not-a-number stays
+    // what it is, and a message held to a moment that is not one is held for ever.
+    LoopbackReceiver receiver;
+    Transports transports(withTarget(receiver.port()));
+    const std::string id = transports.outputs().front().id;
+    REQUIRE(transports.setOutputDelay(id, 0.2));
+    transports.setLatencySeconds(0.1);
+    for (const double bad : {std::numeric_limits<double>::quiet_NaN(),
+                             std::numeric_limits<double>::infinity()}) {
+        CHECK_FALSE(transports.setOutputDelay(id, bad));
+        transports.setLatencySeconds(bad);
+    }
+    CHECK(transports.outputs().front().delaySeconds == 0.2);
+    CHECK(transports.latencySeconds() == 0.1);
+}
+
+TEST_CASE("an OSC message that cannot be encoded is undeliverable, not sent", "[output][trigger]") {
+    // A text argument with a NUL in it was written whole, and a receiver read up to the NUL; one
+    // too long for a datagram became an empty packet. Both were counted as delivered, and the
+    // fired log said they had gone.
+    LoopbackReceiver receiver;
+    Transports transports(withTarget(receiver.port()));
+    RuleSink sink(transports);
+    const Message withNul = oscTo("/text", Value::ofText(std::string_view("ab\0cd", 5)));
+    const Message tooLong = oscTo("/" + std::string(400, 'x'), Value::ofInt(1));
+    for (const Message& message : {withNul, tooLong}) {
+        INFO(message.address);
+        const std::uint64_t delivered = sink.delivered();
+        const std::uint64_t undeliverable = sink.undeliverable();
+        CHECK_FALSE(sink.send(message));
+        CHECK(sink.delivered() == delivered);
+        CHECK(sink.undeliverable() == undeliverable + 1);
+    }
+    CHECK_FALSE(receiver.ready(100));
+    // And one that can be is sent as ever.
+    CHECK(sink.send(oscTo("/text", Value::ofText("fine"))));
+    CHECK(receiver.ready(500));
 }
 
 TEST_CASE("a CC follow-up stays a CC, because a controller has no off message", "[trigger][midi]") {

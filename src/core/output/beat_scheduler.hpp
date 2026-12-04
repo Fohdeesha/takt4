@@ -21,6 +21,10 @@ struct ScheduledBeat {
     double moment = 0.0;
     /// Fired ahead of being heard, on a prediction.
     bool predicted = false;
+    /// **Its bar's first beat again** — the beat a downbeat was taken off because the bar before
+    /// it would have been one beat long (see `BeatScheduler`). It has no place of its own in the
+    /// bar: a rule counting beats has fired at its place already, on the beat before.
+    bool repeatsPlace = false;
 };
 
 /// **When a beat's messages are sent** — scheduled by prediction.
@@ -52,10 +56,12 @@ struct ScheduledBeat {
 ///     past that it waits to hear one.
 ///   * The tracker moves its bar line by a beat, so its downbeat comes on the beat after the one
 ///     fired as a downbeat. **A bar is never one beat long**: that beat goes out with no place in
-///     the bar (`beatInBar` 0, as before the first bar is known) and starts no bar, and the bar
-///     runs on to the tracker's next downbeat. Every downbeat rule, bar counter and once-a-bar
-///     cue downstream fired twice running on the beat it was moved to. (Unless the meter is
-///     one, which a followed source may count.)
+///     the bar (`beatInBar` 0, as before the first bar is known, and `repeatsPlace`) and starts no
+///     bar, and the bar runs on to the tracker's next downbeat. Every downbeat rule, bar counter
+///     and once-a-bar cue downstream fired twice running on the beat it was moved to. (Unless the
+///     meter is one, which a followed source may count.) **The bars after it are numbered on from
+///     this one** (`barLag`): the tracker counted a bar there, and taking its count as it came
+///     skipped a bar number — `/bar` went 5, 6, 8, and a phrase starting on 7 was never said.
 ///
 /// Pure: times in, beats out, no clock and no thread of its own, so a test drives it exactly.
 class BeatScheduler {
@@ -117,6 +123,10 @@ public:
 
     /// Beats fired on a prediction, beats fired as heard, heard beats that a prediction had
     /// already fired, and heard beats dropped as stale.
+    /// How many bars the tracker has counted that this has not — one per downbeat taken off a
+    /// one-beat bar — which every count of the tracker's since is taken down by. Zero from a reset.
+    std::uint64_t barLag() const noexcept { return barLag_; }
+
     std::uint64_t predictedFires() const noexcept { return predicted_; }
     std::uint64_t heardFires() const noexcept { return heardFired_; }
     std::uint64_t matched() const noexcept { return matched_; }
@@ -151,6 +161,8 @@ private:
     std::uint64_t firedBars_ = 0;
     /// The tracker's own count at the last beat heard, which is what tells a restart of it.
     std::uint64_t firedCount_ = 0;
+    /// See `barLag`.
+    std::uint64_t barLag_ = 0;
     std::uint64_t predicted_ = 0;
     std::uint64_t heardFired_ = 0;
     std::uint64_t matched_ = 0;

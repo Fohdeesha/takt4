@@ -234,6 +234,7 @@ void MidiClock::startTicking(double now) noexcept {
     started_ = false;
     startPending_ = false;
     restart_ = false;
+    receiverBack_ = false;
     barMismatches_ = 0;
     steering_ = 0;
     anchor(now, tickSeconds());
@@ -303,14 +304,20 @@ void MidiClock::followBar(double beatTime, std::uint32_t beatInBar,
         std::llround((beatTime - nextPulse0At) / beat);
     const long long meter = static_cast<long long>(beatsPerBar);
     const long long receiverBeat = ((quarter % meter) + meter) % meter + 1;
-    if (receiverBeat == static_cast<long long>(beatInBar)) {
-        barMismatches_ = 0;
-        return;
-    }
-    // Two in a row, so one beat called in the wrong place — which the tracker corrects itself —
-    // does not stop and start a receiver.
-    if (++barMismatches_ < 2) {
-        return;
+    // A receiver that was gone is wherever it came back, which this count cannot know: started
+    // again now, whatever the count says (`receiverLost`).
+    if (receiverBack_) {
+        receiverBack_ = false;
+    } else {
+        if (receiverBeat == static_cast<long long>(beatInBar)) {
+            barMismatches_ = 0;
+            return;
+        }
+        // Two in a row, so one beat called in the wrong place — which the tracker corrects
+        // itself — does not stop and start a receiver.
+        if (++barMismatches_ < 2) {
+            return;
+        }
     }
     barMismatches_ = 0;
     // Stop, Song Position 0 and Start ahead of the tick on the tracker's next downbeat: the grid
@@ -321,7 +328,14 @@ void MidiClock::followBar(double beatTime, std::uint32_t beatInBar,
     startBar_ = static_cast<double>(beatsPerBar) * beat;
 }
 
+void MidiClock::receiverLost() noexcept {
+    if (running_ && started_) {
+        receiverBack_ = true;
+    }
+}
+
 void MidiClock::stop() noexcept {
+    receiverBack_ = false;
     if (started_) {
         emit(kStop);
     }
@@ -346,7 +360,9 @@ void MidiClock::setTempo(double bpm) noexcept {
 }
 
 void MidiClock::syncToBeat(double beatTime) noexcept {
-    if (!running_) {
+    // A beat at a time that is not one steers to nowhere, and a spacing worked out from it would
+    // stop the ticks for good.
+    if (!running_ || !std::isfinite(beatTime)) {
         return;
     }
     const double tick = tickSeconds();

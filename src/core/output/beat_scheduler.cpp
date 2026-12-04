@@ -60,6 +60,8 @@ ScheduledBeat BeatScheduler::fire(ScheduledBeat beat) noexcept {
     // Never backwards. A prediction that carried the outputs over a beat the tracker missed
     // has counted one the tracker has not, and the tracker's next count would repeat it —
     // which to a rule on every fourth beat is a fire twice running.
+    // The tracker's bars, less those it counted that were never fired as bars.
+    beat.bars = beat.bars > barLag_ ? beat.bars - barLag_ : 0;
     if (firedAny_) {
         beat.beats = std::max(beat.beats, firedBeats_ + 1);
         beat.bars = std::max(beat.bars, firedBars_);
@@ -69,6 +71,13 @@ ScheduledBeat BeatScheduler::fire(ScheduledBeat beat) noexcept {
         if (firedDownbeat_ && beat.event.downbeat && beat.event.beatsPerBar > 1) {
             beat.event.downbeat = false;
             beat.event.beatInBar = 0;
+            beat.repeatsPlace = true;
+            // And still the bar fired, which the tracker has counted on from: its count is one
+            // ahead of the bars said from here.
+            if (beat.bars > firedBars_) {
+                barLag_ += beat.bars - firedBars_;
+                beat.bars = firedBars_;
+            }
         }
     }
     firedAny_ = true;

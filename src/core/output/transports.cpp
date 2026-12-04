@@ -32,8 +32,10 @@ constexpr double kLinkNudgeBeats = 8.0;
 /// scrubbing video to it — does not visibly speed up.
 constexpr double kLinkMaxNudge = 0.02;
 
+/// Seconds as whole microseconds; nothing for a number that is not one, whose conversion is
+/// undefined.
 std::int64_t toMicros(double seconds) noexcept {
-    return static_cast<std::int64_t>(seconds * 1e6);
+    return std::isfinite(seconds) ? static_cast<std::int64_t>(seconds * 1e6) : 0;
 }
 
 /// How many of the clocks' beats go by in one published beat: one, or two or four under the
@@ -404,6 +406,12 @@ void Transports::setOutputs(const std::vector<OutputTarget>& targets) {
 }
 
 bool Transports::setOutputDelay(std::string_view id, double seconds) {
+    // Not a number is no delay at all: clamped, it stays not a number, and an output held to a
+    // moment that is not one is held for ever. Every caller refuses one first; this is the last
+    // place it could get in.
+    if (!std::isfinite(seconds)) {
+        return false;
+    }
     for (std::size_t i = 0; i < outputs_.size(); ++i) {
         if (id.empty() || outputs_[i].id != id) {
             continue;
@@ -600,11 +608,18 @@ void Transports::maintainMidi(double now) noexcept {
     midiMaintainedAt_ = now;
     // Every device, not only the clock's: a lighting desk on a rule target unplugged and
     // plugged back in is the same failure and wants the same answer. The clock and every rule
-    // hold the `MidiOutput` itself, never the port inside it, so a reconnect is invisible to
-    // them — the next tick simply goes out.
+    // hold the `MidiOutput` itself, never the port inside it, so the next tick simply goes out.
+    //
+    // **But a clock's receiver missed everything while it was gone** — the ticks, and any Start
+    // or Song Position — and came back stopped, or off the beat and the bar by what it missed. It
+    // is started again on the next downbeat (`MidiClock::receiverLost`).
     for (auto& [name, device] : midiDevices_) {
-        if (device->lost()) {
-            (void)device->reconnect();
+        if (device->lost() && device->reconnect()) {
+            for (Clock& clock : clocks_) {
+                if (clock.device == name && clock.clock) {
+                    clock.clock->receiverLost();
+                }
+            }
         }
     }
 }
@@ -768,6 +783,9 @@ void Transports::publish(const tracking::BeatEvent& event, std::int64_t hostMicr
 }
 
 void Transports::setLatencySeconds(double seconds) noexcept {
+    if (!std::isfinite(seconds)) {
+        return; // as `setOutputDelay`: kept as it was
+    }
     latencyMicros_.store(toMicros(seconds), std::memory_order_relaxed);
 }
 

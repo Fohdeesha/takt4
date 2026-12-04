@@ -1074,4 +1074,53 @@ TEST_CASE("a beat's timing says how long ago it landed and how long until the ne
         publisher.publishBeat(event, 30.0, 43);
         CHECK_FALSE(timingIn(prompt).has_value());
     }
+
+    SECTION("the next beat is as far off as the beats going out say, not the number on screen") {
+        // ×2 pressed: the number says 240, the beats go out at 120. It said the next beat came in
+        // 250 ms, between two of them.
+        event.bpm = 240.0;
+        event.gridBpm = 120.0;
+        publisher.setNow(40.0);
+        publisher.publishBeat(event, 40.0, 44);
+        const std::optional<takt4::testing::OscMsg> doubled = timingIn(prompt);
+        REQUIRE(doubled.has_value());
+        CHECK(doubled->args[1].f == Catch::Approx(500.0f).margin(0.01));
+    }
+}
+
+TEST_CASE("the lock lost is said after a predicted beat still waiting with its locked", "[output][osc]") {
+    // A beat fired ahead on a prediction is held for its moment with a forced `/locked 1`. The
+    // lock lost before that moment sent `/locked 0` about now, which went first: the receiver was
+    // left reading "locked" until the next beat heard.
+    LoopbackReceiver receiver;
+    OscPublisher publisher;
+    publisher.addTarget("127.0.0.1", receiver.port(), 0);
+    takt4::tracking::BeatEvent event;
+    event.bpm = 120.0;
+    event.confidence = 0.9;
+    event.locked = true;
+    event.beatsPerBar = 4;
+    event.beatInBar = 2;
+    publisher.setNow(10.0);
+    takt4::tracking::TempoState locked;
+    locked.locked = true;
+    locked.bpm = 120.0;
+    publisher.publishState(locked);
+    // The beat at 10.3, predicted and fired now; then the lock goes at 10.1.
+    publisher.publishBeat(event, 10.3, 7);
+    publisher.setNow(10.1);
+    publisher.publishState(takt4::tracking::TempoState{});
+    publisher.setNow(10.4);
+    publisher.flushDue();
+    std::vector<int> lockedSaid;
+    for (std::string datagram = receiver.receive(); !datagram.empty();
+         datagram = receiver.receive()) {
+        for (const takt4::testing::OscMsg& message : takt4::testing::oscMessagesIn(datagram)) {
+            if (message.address == "/takt4/locked" && !message.args.empty()) {
+                lockedSaid.push_back(message.args[0].i);
+            }
+        }
+    }
+    REQUIRE(!lockedSaid.empty());
+    CHECK(lockedSaid.back() == 0); // the last word is that the lock has gone
 }
