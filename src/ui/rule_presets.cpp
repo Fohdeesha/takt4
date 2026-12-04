@@ -12,6 +12,16 @@ namespace takt4::ui::rule_presets {
 using trigger::Generator;
 using trigger::GeneratorKind;
 
+trigger::Generator::Config presetSlot(std::string_view name, std::uint64_t seed) {
+    trigger::Generator::Config slot;
+    slot.seed = seed;
+    if (name != "{clip}") {
+        slot.kind = trigger::GeneratorKind::Fixed;
+        slot.fixed = trigger::Value::ofInt(1);
+    }
+    return slot;
+}
+
 int presetOf(std::string_view address) {
     for (std::size_t i = 1; i < kHostPresets.size(); ++i) {
         if (address == kHostPresets[i].address) {

@@ -579,6 +579,41 @@ TEST_CASE("a text box follows its value while not typed in, and never over what 
     CHECK(std::string(b.ui->get_entry_shown()) == "stage");
 }
 
+TEST_CASE("a box clicked into and not typed in commits nothing when its owner changes it",
+          "[ui][widgets]") {
+    // Its text was what it was shown when it took the keyboard. The owner changed the value
+    // under it, and the click away committed that old text back over the owner's.
+    Bench b;
+    b.click(120.0f, kEntryY);
+    REQUIRE(b.ui->get_entry_focused());
+    b.ui->set_entry_value("winch");
+    settle();
+    b.clickAway();
+    settle();
+    CHECK(b.committed.empty());
+    CHECK(std::string(b.ui->get_entry_value()) == "winch");
+    CHECK(std::string(b.ui->get_entry_shown()) == "winch");
+    // Nor on Enter.
+    b.click(120.0f, kEntryY);
+    REQUIRE(b.ui->get_entry_focused());
+    b.ui->set_entry_value("stage");
+    settle();
+    b.key(kEnter);
+    settle();
+    CHECK(b.committed.empty());
+    CHECK(std::string(b.ui->get_entry_value()) == "stage");
+    CHECK(std::string(b.ui->get_entry_shown()) == "stage");
+    // Typed in, it commits what was typed, as ever.
+    b.click(120.0f, kEntryY);
+    b.endOfText();
+    b.type("s");
+    b.ui->set_entry_value("winch");
+    settle();
+    b.clickAway();
+    settle();
+    CHECK(b.committed == std::vector<std::pair<int, std::string>>{{0, "stages"}});
+}
+
 TEST_CASE("clicking from one box into another commits the first to itself", "[ui][widgets]") {
     Bench b;
     b.click(120.0f, kEntryY);
@@ -1071,6 +1106,25 @@ TEST_CASE("a count takes a whole number, clamped to its range, and never sets it
     b.key(kEnter);
     CHECK(b.countEdited.size() == 2);
     CHECK(std::string(b.ui->get_count_shown()) == "16");
+    // Nor is "nan" or "inf", which the float reader takes: "nan" came out as the maximum.
+    b.ui->set_count_value(5);
+    b.countEdited.clear();
+    for (const char* word : {"nan", "inf", "-inf"}) {
+        retype(word);
+        b.key(kEnter);
+        INFO(word);
+        CHECK(b.countEdited.empty());
+        CHECK(b.ui->get_count_value() == 5);
+        CHECK(std::string(b.ui->get_count_shown()) == "5");
+    }
+    // And a step from one steps from the count, not from the end of its range.
+    retype("nan");
+    b.key(kDown);
+    REQUIRE(b.countEdited.size() == 1);
+    CHECK(b.countEdited.back() == 4);
+    b.key(kEscape);
+    b.ui->set_count_value(16);
+    b.countEdited = {9, 16};
 
     // The arrows step it and stop at the ends: up from 16 is nothing, down is 15, said and set.
     b.click(70.0f, kCountY);

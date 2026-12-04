@@ -712,7 +712,11 @@ public:
         /// comparison would make this trigger mean "every beat". Measured against the tempo
         /// that last fired rather than the last one seen, so a slow drift is one change and
         /// not a stream of them.
-        double tempoChangeTolerance = 0.02;
+        ///
+        /// **Half a per cent**: at 2 % a DJ's 128 to 126 never reached the host. Before that it was
+        /// 2 %, which nothing showed or set, so a file's 0.02 is that default and is read as this
+        /// one (`settings::rulesFromJson`).
+        double tempoChangeTolerance = 0.005;
         /// The minimum cooldown, in seconds, against `Context::now`: after the rule
         /// fires it waits this long before it can fire again. Measured from the last time this
         /// rule *fired*, not from the last time it was evaluated. **Read only where
@@ -879,6 +883,11 @@ public:
     /// Whether `context` is a change of the kind this rule's trigger names — tempo, lock or
     /// intensity — and remembers it either way.
     ///
+    /// **A tempo is first a change when a lock is earned** (`Context::acquired`), and again at
+    /// every lock earned after the input went quiet. The hunt's tempi were taken as the baseline,
+    /// never sent, and a lock that landed within the tolerance of the last of them sent nothing:
+    /// the Resolume tempo preset never told Resolume the locked tempo.
+    ///
     /// Per rule rather than per engine because `tempoChangeTolerance` is per rule, and
     /// because what it compares against is the value that last *counted as a change* for
     /// this rule: two rules with different tolerances disagree about when a slow drift
@@ -938,7 +947,7 @@ public:
     /// Falls back to the millisecond figure when the unit is musical and there is no tempo to
     /// measure against. A follow-up due immediately would be a release sent in the same round
     /// as its press, which reads as a rule that does nothing at all. Zero for an index the
-    /// rule has not got.
+    /// rule has not got. Never longer than `kMaxFireDelaySeconds`.
     double followUpDelay(const Context& context, std::size_t index) const noexcept;
 
     /// **The beat follow-up `index` belongs to**, for a fire on a beat: that beat's count
@@ -1018,7 +1027,8 @@ private:
     /// because nobody had resolved it yet would swing the whole rig on its first fire.
     dmx::FixtureSet fixtureMask_{};
     /// What `seesChange` last counted as a change. Negative means "nothing seen yet", which
-    /// is not a change: a rule must not fire on the first round merely for existing.
+    /// is not a change: a rule must not fire on the first round merely for existing. Zero means
+    /// the hunt was seen — no lock earned — and the lock that comes is the first change.
     double lastBpmSeen_ = -1.0;
     int lastLockedSeen_ = -1;
     int lastIntensitySeen_ = -1;
@@ -1036,6 +1046,9 @@ private:
 /// because the rule editor needs it to draw the chips, and because a rule's validity is
 /// mostly this number against the number of generators it was given.
 std::size_t countPlaceholders(std::string_view address) noexcept;
+/// Each placeholder of `address` as it is written, braces and all — "{layer}", "{clip}" — in
+/// order: the ones `countPlaceholders` counts.
+std::vector<std::string> placeholderNames(std::string_view address);
 
 /// Fills `address`'s placeholders from `values`, in order, into `out`. False — leaving `out`
 /// untouched — when the counts do not match or the result would not be a legal OSC address.

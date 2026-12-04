@@ -296,21 +296,133 @@ TEST_CASE("the QLC+ preset presses a button full and lets it go, and says how QL
     CHECK_FALSE(window.get_status_is_error());
 
     // What TEST sends — the editor's own button, through the real engine — is the press at 255,
-    // to one of the eight buttons the slot shuffles over.
+    // to the button the slot names: one, until the operator says which. It shuffled over eight,
+    // so the button QLC+ learned from the TEST was pressed one fire in eight after it.
+    CHECK(built.segments.front().kind == GeneratorKind::Fixed);
+    editor.test();
     editor.test();
     const std::vector<OutputRunner::Fired> fired = rig.runner.takeFired();
-    REQUIRE_FALSE(fired.empty());
-    const std::string& press = fired.front().message;
-    INFO(press);
-    CHECK(press.rfind("/qlc/", 0) == 0);
-    CHECK(press.size() >= 4);
-    CHECK(press.substr(press.size() - 4) == " 255");
+    REQUIRE(fired.size() >= 2);
+    for (const OutputRunner::Fired& one : fired) {
+        if (one.followUp) {
+            continue;
+        }
+        INFO(one.message);
+        CHECK(one.message.rfind("/qlc/1 ", 0) == 0);
+        CHECK(one.message.substr(one.message.size() - 4) == " 255");
+    }
 
     SECTION("and another preset says nothing it does not need to") {
         window.invoke_host_preset_picked(1); // Resolume 7 — clip
         CHECK(std::string(window.get_status()).empty());
         CHECK(editor.rules().front().value.fixed.asInt() == 1);
     }
+}
+
+namespace {
+
+/// Where `value` sits in `list`: the index its picker sends.
+int placeIn(const auto& list, auto value) {
+    return static_cast<int>(std::find(list.begin(), list.end(), value) - list.begin());
+}
+
+} // namespace
+
+TEST_CASE("a host preset's placeholders start where that host means them", "[ui][trigger]") {
+    // Every placeholder started on a shuffle over 1 to 8: Resolume's clips went to layers that
+    // did not exist, and TouchDesigner's channel moved on every fire. One thing, for what names
+    // one thing; a clip grid is still the shuffle it is for.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.pickHostPreset(1); // Resolume 7 — clip
+    const Rule::Config& clip = editor.rules().front();
+    REQUIRE(clip.segments.size() == 2);
+    CHECK(clip.segments[0].kind == GeneratorKind::Fixed); // {layer}
+    CHECK(clip.segments[0].fixed.asInt() == 1);
+    CHECK(clip.segments[1].kind == GeneratorKind::Shuffle); // {clip}
+    editor.pickHostPreset(3); // TouchDesigner
+    REQUIRE(editor.rules().front().segments.size() == 1);
+    CHECK(editor.rules().front().segments[0].kind == GeneratorKind::Fixed);
+    // And no MadMapper: its address was not one MadMapper has.
+    for (const auto& preset : takt4::ui::rule_presets::kHostPresets) {
+        CHECK(std::string(preset.label).find("MadMapper") == std::string::npos);
+    }
+}
+
+TEST_CASE("an address edited keeps each slot with its own placeholder", "[ui][trigger]") {
+    // Slots were kept by place: typing Resolume's layer into its address, the box's own
+    // placeholder text, gave {clip} the layer's fixed 3 and dropped the clips.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.pickHostPreset(1); // /composition/layers/{layer}/clips/{clip}/connect
+    editor.pickSlotKind(0, placeIn(takt4::trigger::kGeneratorKinds, GeneratorKind::Fixed));
+    editor.setSlotFixed(0, "3");
+    editor.pickSlotKind(1, placeIn(takt4::trigger::kGeneratorKinds, GeneratorKind::Shuffle));
+    editor.setSlotValues(1, "3, 7, 1, 12");
+    REQUIRE(editor.rules().front().segments[1].values.size() == 4);
+
+    editor.setAddress("/composition/layers/3/clips/{clip}/connect");
+    const Rule::Config& rule = editor.rules().front();
+    REQUIRE(rule.segments.size() == 1);
+    CHECK(rule.segments[0].kind == GeneratorKind::Shuffle);
+    CHECK(rule.segments[0].values.size() == 4);
+
+    SECTION("and one renamed in its place keeps its generator") {
+        editor.setAddress("/composition/layers/3/clips/{c}/connect");
+        CHECK(editor.rules().front().segments[0].values.size() == 4);
+    }
+}
+
+TEST_CASE("a send kind changed takes its releases to the new kind's rest", "[ui][trigger]") {
+    // Pitch bend rests at 8192 and everything else at 0. A clip rule switched to pitch bend kept
+    // its release at 0 — a bend all the way down — under a row saying "release (centre)"; a
+    // bend's 8192 switched to a controller went out clamped to 127.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.pickHostPreset(1); // a release at 0
+    REQUIRE(editor.rules().front().followUps.size() == 1);
+    REQUIRE(editor.rules().front().followUps[0].value.asInt() == 0);
+    editor.pickSend(
+        placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::MidiPitchBend));
+    CHECK(editor.rules().front().followUps[0].value.asInt() == 8192);
+    editor.pickSend(placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::MidiCc));
+    CHECK(editor.rules().front().followUps[0].value.asInt() == 0);
+
+    // A follow-up with a kind of its own sends what it was given for that kind: a pitch bend's
+    // 0 there is a bend all the way down, asked for, whatever the rule sends.
+    Rule::Config rule = editor.rules().front();
+    rule.followUps[0].kind = takt4::trigger::Message::Kind::MidiPitchBend;
+    rule.followUps[0].value = takt4::trigger::Value::ofInt(0);
+    editor.setRules({rule});
+    editor.pickSend(
+        placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::MidiPitchBend));
+    CHECK(editor.rules().front().followUps[0].value.asInt() == 0);
+}
+
+TEST_CASE("a range written with a minus sign keeps it, and a slot range is whole numbers",
+          "[ui][trigger]") {
+    // Every dash split a range, so "-90 - 90" was 90 to 90 — a hue sweep that swept nothing, and
+    // said nothing. And "0.2 - 0.8" as a slot's range was 0 - 0, a constant 0.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.setHueRange("-90 - 90");
+    CHECK(editor.rules().front().dmx.hueFrom == -90.0);
+    CHECK(editor.rules().front().dmx.hueTo == 90.0);
+    editor.setHueRange("-180 - 170");
+    CHECK(editor.rules().front().dmx.hueFrom == -180.0);
+    CHECK(editor.rules().front().dmx.hueTo == 170.0);
+
+    editor.setAddress("/a/{n}");
+    editor.setSlotRange(0, "-1 - 1");
+    CHECK(editor.rules().front().segments[0].low == -1);
+    CHECK(editor.rules().front().segments[0].high == 1);
+    editor.setSlotRange(0, "0.2 - 0.8");
+    CHECK(editor.window().get_status_is_error());
+    CHECK(editor.rules().front().segments[0].low == -1); // kept, not truncated
 }
 
 TEST_CASE("a chip's name is never cut short: its column is as wide as the rule's longest",
@@ -3084,6 +3196,30 @@ TEST_CASE("a lighting rule is not offered a follow-up that is the release again"
     }
 }
 
+TEST_CASE("a follow-up a file gave an effect of its own says so on its row", "[ui][trigger][dmx]") {
+    // A file's `dmxFollow` was shown as a plain release: what it did could not be seen.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    Rule::Config rule;
+    rule.id = "lit";
+    rule.sendKind = takt4::trigger::Message::Kind::Dmx;
+    rule.dmx.effect = takt4::dmx::EffectKind::Color;
+    takt4::trigger::FollowUp follow;
+    takt4::trigger::DmxFollow strobe;
+    strobe.effect = takt4::dmx::EffectKind::Strobe;
+    follow.dmx = strobe;
+    rule.followUps = {follow};
+    editor.setRules({rule});
+    const auto rows = editor.window().get_follow_ups();
+    REQUIRE(rows->row_count() == 1);
+    const std::string summary(rows->row_data(0)->summary);
+    INFO(summary);
+    CHECK(summary.find(std::string(takt4::dmx::labelOf(takt4::dmx::EffectKind::Strobe))) == 0);
+    CHECK(summary.find("as the file set it") != std::string::npos);
+    CHECK(std::string(editor.window().get_then_summary()).find("release as ") !=
+          std::string::npos);
+}
+
 TEST_CASE("a lighting rule's release says what it does to the light", "[ui][trigger][dmx]") {
     // The words came from the OSC branch: "release (same address)" and "the same address" on a
     // rule that has no address. And a move's release is skipped by `Rule::followUpsFor`, so on
@@ -3729,6 +3865,101 @@ TEST_CASE("a color typed as hex puts the picker's sliders on that color", "[ui][
     CHECK(chip().hue == 0.0f);
     CHECK(chip().sat == 100.0f);
     CHECK(chip().val == 100.0f);
+}
+
+TEST_CASE("a box that sends a number or a color refuses what it cannot send", "[ui][trigger]") {
+    // A note list "36, kick, 38" sent note 0 for "kick"; a fixed color typed "red" stayed in
+    // its box and went out as white. Neither said a word.
+    using takt4::trigger::kGeneratorKinds;
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    const auto rule = [&editor]() -> const auto& { return editor.rules().front(); };
+    editor.pickSend(
+        placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::MidiNote));
+    const auto said = [&editor] { return std::string(editor.window().get_status()); };
+
+    // The note number: a list, then weights, each read whole or not at all.
+    editor.pickSlotKind(0, placeIn(kGeneratorKinds, GeneratorKind::Shuffle));
+    editor.setSlotValues(0, "36, 40, 38");
+    REQUIRE(rule().number.values.size() == 3);
+    editor.setSlotValues(0, "36, kick, 38");
+    CHECK(editor.window().get_status_is_error());
+    CHECK(said().find("\"kick\" is not a number") != std::string::npos);
+    CHECK(said().find("note number") != std::string::npos);
+    REQUIRE(rule().number.values.size() == 3);
+    CHECK(rule().number.values[1].asInt() == 40); // the list it had, kept
+    // And the box shows the list it kept, not what was refused.
+    CHECK(std::string(editor.window().get_slots()->row_data(0)->values) == "36, 40, 38");
+
+    editor.pickSlotKind(0, placeIn(kGeneratorKinds, GeneratorKind::Weighted));
+    editor.setSlotWeights(0, "36:3, 38:1");
+    REQUIRE(rule().number.choices.size() == 2);
+    editor.setSlotWeights(0, "36:3, snare:1");
+    CHECK(said().find("\"snare\" is not a number") != std::string::npos);
+    REQUIRE(rule().number.choices.size() == 2);
+    CHECK(rule().number.choices[1].value.asInt() == 38);
+
+    // The velocity, which went out as 0 — a note off — for a word.
+    editor.setSlotFixed(1, "110");
+    REQUIRE(rule().value.fixed.asInt() == 110);
+    editor.setSlotFixed(1, "loud");
+    CHECK(said().find("velocity") != std::string::npos);
+    CHECK(rule().value.fixed.asInt() == 110);
+
+    // An OSC value is text as readily as a number.
+    editor.pickSend(placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::Osc));
+    editor.setAddress("/scene/{name}");
+    editor.setSlotFixed(0, "intro");
+    CHECK_FALSE(editor.window().get_status_is_error());
+    CHECK(rule().segments.front().fixed.text() == "intro");
+
+    SECTION("a color it cannot read is refused, one it can is kept as it will be sent") {
+        editor.pickSend(placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::Dmx));
+        editor.pickEffect(placeIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Color));
+        REQUIRE(editor.window().get_slots()->row_data(0)->is_color);
+        editor.setSlotFixed(0, "ff2040");
+        CHECK_FALSE(editor.window().get_status_is_error());
+        CHECK(rule().dmx.color.fixed.text() == "#ff2040");
+        editor.setSlotFixed(0, "red");
+        CHECK(editor.window().get_status_is_error());
+        CHECK(said().find("\"red\" is not a color") != std::string::npos);
+        CHECK(rule().dmx.color.fixed.text() == "#ff2040");
+        CHECK(std::string(editor.window().get_slots()->row_data(0)->fixed) == "#ff2040");
+        editor.setSlotFixed(0, "255, 32, 64");
+        CHECK(rule().dmx.color.fixed.text() == "#ff2040");
+    }
+    SECTION("a DMX level is a number") {
+        editor.pickSend(placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::Dmx));
+        editor.pickEffect(placeIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Flash));
+        REQUIRE(editor.window().get_slots()->row_count() >= 1);
+        editor.setSlotFixed(0, "half");
+        CHECK(said().find("\"half\" is not a number") != std::string::npos);
+    }
+}
+
+TEST_CASE("a box being typed in when a set loads commits nothing into the loaded set",
+          "[ui][trigger]") {
+    // A set loaded from outside (IMPORT, the presets window, a remote /ctl/preset) dropped what
+    // was half typed, but the box's own commit still came a turn later, onto the loaded set's
+    // rule at the same row.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.setAddress("/mine");
+    auto& window = editor.window();
+    window.invoke_rule_typed(0, "/half-typed"); // the address box
+    Rule::Config loaded = editor.rules().front();
+    loaded.id = "loaded";
+    loaded.address = "/theirs";
+    editor.setRules({loaded});
+    // The box loses the keyboard and commits what it held.
+    window.invoke_address_edited("/half-typed");
+    CHECK(editor.rules().front().address == "/theirs");
+    // Typing after the load is typing for the rule showing now, and lands.
+    window.invoke_rule_typed(0, "/half-typed");
+    window.invoke_address_edited("/half-typed");
+    CHECK(editor.rules().front().address == "/half-typed");
 }
 
 TEST_CASE("what is typed into a follow-up stays with it when a row above it goes",

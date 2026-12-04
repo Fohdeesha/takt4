@@ -620,6 +620,11 @@ Rule::Config ruleFromJson(const json& node) {
         }
     }
     read(node, "tempoChangeTolerance", rule.tempoChangeTolerance);
+    // The old default, which every tempo-change rule was written with and nothing could set: read
+    // as the default now. See `Rule::Config::tempoChangeTolerance`.
+    if (rule.tempoChangeTolerance == 0.02) {
+        rule.tempoChangeTolerance = trigger::Rule::Config{}.tempoChangeTolerance;
+    }
     if (node.contains("outputs") && node.at("outputs").is_array()) {
         for (const json& name : node.at("outputs")) {
             if (name.is_string()) {

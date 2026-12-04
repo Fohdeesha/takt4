@@ -882,17 +882,23 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
 }
 
 /// Renders whatever component `build` returns, and writes it out — the half of `renderShot`
-/// that does not care which of the two windows it is looking at.
+/// that does not care which window it is looking at. `width` by `height` is the logical size;
+/// the image is that at `scale`, as the main window's render is, so a 125 % display can be
+/// looked at for every window and not only the main one.
 template <typename Build>
-int renderWindow(const std::filesystem::path& out, int width, int height, Build build) {
-    HeadlessWindow* const* rendered = installHeadlessPlatform(static_cast<std::uint32_t>(width),
-                                                              static_cast<std::uint32_t>(height));
+int renderWindow(const std::filesystem::path& out, int width, int height, float scale,
+                 Build build) {
+    const int physicalWidth = static_cast<int>(std::lround(width * static_cast<double>(scale)));
+    const int physicalHeight = static_cast<int>(std::lround(height * static_cast<double>(scale)));
+    HeadlessWindow* const* rendered =
+        installHeadlessPlatform(static_cast<std::uint32_t>(physicalWidth),
+                                static_cast<std::uint32_t>(physicalHeight));
 
     auto window = build();
     // show() creates the adapter; the two dispatches give the scene its scale and size,
     // which nothing else would do without a window manager to hear from.
     window->show();
-    window->window().dispatch_scale_factor_change_event(1.0f);
+    window->window().dispatch_scale_factor_change_event(scale);
     window->window().dispatch_resize_event(
         slint::LogicalSize({static_cast<float>(width), static_cast<float>(height)}));
 
@@ -900,13 +906,13 @@ int renderWindow(const std::filesystem::path& out, int width, int height, Build 
         std::cerr << "takt4-shot: the platform was never asked for a window\n";
         return 1;
     }
-    std::vector<slint::Rgb8Pixel> pixels(static_cast<std::size_t>(width) *
-                                         static_cast<std::size_t>(height));
-    (*rendered)->software().render(pixels, static_cast<std::size_t>(width));
-    writeBmp(out, pixels, width, height);
+    std::vector<slint::Rgb8Pixel> pixels(static_cast<std::size_t>(physicalWidth) *
+                                         static_cast<std::size_t>(physicalHeight));
+    (*rendered)->software().render(pixels, static_cast<std::size_t>(physicalWidth));
+    writeBmp(out, pixels, physicalWidth, physicalHeight);
 
-    std::cout << "takt4-shot: " << width << " x " << height << " written to " << out.string()
-              << '\n';
+    std::cout << "takt4-shot: " << physicalWidth << " x " << physicalHeight << " written to "
+              << out.string() << '\n';
     return 0;
 }
 
@@ -1223,7 +1229,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     const int height = options.height;
 
     if (options.rules) {
-        return renderWindow(out, width, height, [&options] {
+        return renderWindow(out, width, height, options.scale, [&options] {
             auto window = RulesWindow::create();
             fillRules(*window, options.dmx, options.panicked, options.state);
             return window;
@@ -1231,7 +1237,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     }
 
     if (options.fixtures) {
-        return renderWindow(out, width, height, [&options] {
+        return renderWindow(out, width, height, options.scale, [&options] {
             auto window = FixturesWindow::create();
             fillFixtures(*window, options.state);
             window->set_panicked(options.panicked);
@@ -1240,7 +1246,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     }
 
     if (options.widgets) {
-        return renderWindow(out, width, height, [] {
+        return renderWindow(out, width, height, options.scale, [] {
             auto window = WidgetBench::create();
             auto rows = std::make_shared<slint::VectorModel<BenchRow>>();
             rows->push_back(BenchRow{slint::SharedString("deck"), true, 0, 0.0f});
@@ -1258,7 +1264,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     }
 
     if (options.presets) {
-        return renderWindow(out, width, height, [&options] {
+        return renderWindow(out, width, height, options.scale, [&options] {
             auto window = PresetsWindow::create();
             const std::string& state = options.state;
             auto rows = std::make_shared<slint::VectorModel<PresetRow>>();
@@ -1291,7 +1297,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     }
 
     if (options.about) {
-        return renderWindow(out, width, height, [] {
+        return renderWindow(out, width, height, options.scale, [] {
             auto window = AboutWindow::create();
             window->set_version(slint::SharedString(versionLabel(buildInfo())));
             window->set_opened(slint::SharedString(

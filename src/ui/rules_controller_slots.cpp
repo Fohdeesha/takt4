@@ -44,6 +44,70 @@ bool RulesController::slotIsClip(int slot) const {
            layout[static_cast<std::size_t>(slot)].role == trigger::SlotRole::Clip;
 }
 
+std::optional<trigger::SlotRole> RulesController::slotRoleOf(int slot) const {
+    const Rule::Config* rule = current();
+    if (rule == nullptr || slot < 0) {
+        return std::nullopt;
+    }
+    const std::vector<trigger::Slot> layout = trigger::slotLayout(*rule);
+    if (static_cast<std::size_t>(slot) >= layout.size()) {
+        return std::nullopt;
+    }
+    return layout[static_cast<std::size_t>(slot)].role;
+}
+
+std::optional<std::string> RulesController::refusalFor(int slot, std::string_view entry) const {
+    const Rule::Config* rule = current();
+    const std::optional<trigger::SlotRole> role = slotRoleOf(slot);
+    // An OSC message carries text as readily as a number, and a clip has its own reading.
+    if (rule == nullptr || !role || rule->sendKind == trigger::Message::Kind::Osc ||
+        *role == trigger::SlotRole::Clip) {
+        return std::nullopt;
+    }
+    const std::string typed(trim(entry));
+    // A color nobody can read went out as white, and the box went on showing what was typed.
+    if (*role == trigger::SlotRole::Color) {
+        if (dmx::parseColor(typed)) {
+            return std::nullopt;
+        }
+        return "\"" + typed +
+               "\" is not a color. A color is #ff2040, ff2040, #f24, or 255, 32, 64.";
+    }
+    // Everything else goes out as a number — a MIDI byte, a bend, a DMX level, a pan — and text
+    // there went out as 0: note 0 for "kick", without a word.
+    if (parseValue(typed).kind() != trigger::Value::Kind::Text) {
+        return std::nullopt;
+    }
+    std::string what;
+    switch (*role) {
+    case trigger::SlotRole::Number:
+        what = std::string(numberLabelOf(rule->sendKind)) + " number";
+        break;
+    case trigger::SlotRole::Value:
+        what = valueLabelOf(rule->sendKind);
+        break;
+    case trigger::SlotRole::Red:
+        what = "red level";
+        break;
+    case trigger::SlotRole::Green:
+        what = "green level";
+        break;
+    case trigger::SlotRole::Blue:
+        what = "blue level";
+        break;
+    case trigger::SlotRole::Pan:
+        what = "pan";
+        break;
+    case trigger::SlotRole::Tilt:
+        what = "tilt";
+        break;
+    default:
+        what = "level";
+        break;
+    }
+    return "\"" + typed + "\" is not a number, and a " + what + " has to be one.";
+}
+
 void RulesController::pickSlotShape(int slot, int shape) {
     Generator::Config* config = slotConfig(slot);
     if (config == nullptr || shape < 0 ||
@@ -187,19 +251,24 @@ void RulesController::setSlotRange(int slot, const std::string& text) {
         commit();
         return;
     }
-    const std::vector<std::string_view> parts = split(text, "-– ");
-    if (parts.size() != 2) {
+    // A minus in front of a number is its sign (`readRange`): "-1 - 1" was 1 to 1.
+    const std::optional<std::pair<double, double>> range = readRange(text);
+    if (!range) {
         setStatus("A range is two numbers, like 1 - 12.", true);
+        publishSelected();
         return;
     }
-    const std::optional<double> low = readNumber(parts[0]);
-    const std::optional<double> high = readNumber(parts[1]);
-    if (!low || !high) {
-        setStatus("A range is two numbers, like 1 - 12.", true);
+    // **Whole numbers**: the ends are, and "0.2 - 0.8" was taken as 0 - 0 without a word — a
+    // ramp meant to sweep sent a constant nothing. A ramp's float sweeps between whole ends.
+    if (range->first != std::floor(range->first) || range->second != std::floor(range->second)) {
+        setStatus("A range is whole numbers, like 1 - 12 — a float ramp sweeps between them, as "
+                  "0 - 1 does.",
+                  true);
+        publishSelected();
         return;
     }
-    config->low = clampedInt(*low);
-    config->high = clampedInt(*high);
+    config->low = clampedInt(range->first);
+    config->high = clampedInt(range->second);
     choseSlot(slot);
     commit();
 }
@@ -243,10 +312,18 @@ void RulesController::setSlotValues(int slot, const std::string& text) {
         commit();
         return;
     }
-    config->values.clear();
+    // Every entry read or none, as clips are: one that cannot be sent refuses the list, rather
+    // than going out as 0 or white among the ones that can.
+    std::vector<trigger::Value> values;
     for (const std::string_view part : split(text, ",;")) {
-        config->values.push_back(parseValue(part));
+        if (const std::optional<std::string> refusal = refusalFor(slot, part)) {
+            setStatus(*refusal, true);
+            publishSelected();
+            return;
+        }
+        values.push_back(parseValue(part));
     }
+    config->values = std::move(values);
     // Typing a list is saying the values come from a list, so the switch follows rather than
     // making the operator tick a box to make what they typed take effect.
     config->pool = trigger::Pool::List;
@@ -260,9 +337,11 @@ void RulesController::setSlotNormalise(int slot, const std::string& text) {
     if (config == nullptr) {
         return;
     }
-    const std::vector<std::string_view> parts = split(text, "-– ");
-    const std::optional<double> low = parts.size() == 2 ? readNumber(parts[0]) : std::nullopt;
-    const std::optional<double> high = parts.size() == 2 ? readNumber(parts[1]) : std::nullopt;
+    const std::optional<std::pair<double, double>> range = readRange(text);
+    const std::optional<double> low =
+        range ? std::optional<double>(range->first) : std::nullopt;
+    const std::optional<double> high =
+        range ? std::optional<double>(range->second) : std::nullopt;
     if (!low || !high || !(*high > *low)) {
         setStatus("A tempo range is two numbers, the lower first, like 20 - 500.", true);
         return;
@@ -287,6 +366,12 @@ void RulesController::setSlotWeights(int slot, const std::string& text) {
         }
         trigger::WeightedChoice choice;
         const std::size_t colon = entry.rfind(':');
+        if (const std::optional<std::string> refusal = refusalFor(
+                slot, colon != std::string_view::npos ? entry.substr(0, colon) : entry)) {
+            setStatus(*refusal, true);
+            publishSelected();
+            return;
+        }
         if (colon != std::string_view::npos) {
             const std::optional<double> weight = readNumber(trim(entry.substr(colon + 1)));
             if (!weight || *weight < 0.0) {
@@ -372,13 +457,17 @@ void RulesController::setSlotFixed(int slot, const std::string& text) {
         value = *clip;
     }
     // A MIDI note or controller is a number. Text here would go out as note 0 — and, typed
-    // into a number nobody has chosen yet, would arm the rule on it.
-    const Rule::Config* rule = current();
-    if (slot == 0 && trigger::sendsNumber(rule->sendKind) &&
-        value.kind() == trigger::Value::Kind::Text) {
-        setStatus(std::string("A ") + numberLabelOf(rule->sendKind) + " number is a number, 0 to 127.",
-                  true);
+    // into a number nobody has chosen yet, would arm the rule on it. So is every other value a
+    // MIDI or DMX rule sends, and a color has to be one `dmx::parseColor` reads: "red" went
+    // out as white.
+    if (const std::optional<std::string> refusal = refusalFor(slot, text)) {
+        setStatus(*refusal, true);
+        publishSelected();
         return;
+    }
+    if (slotRoleOf(slot) == trigger::SlotRole::Color) {
+        // Kept as the palette keeps its colors, so the box shows what will be sent.
+        value = trigger::Value::ofText(dmx::formatColor(*dmx::parseColor(trim(text))));
     }
     config->fixed = value;
     // Typed, so a color's sliders follow what was typed, as the palette's do (`setPaletteHex`):

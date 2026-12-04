@@ -317,6 +317,12 @@ TEST_CASE("a MIDI rule clamps to what MIDI can carry", "[trigger][rule]") {
         playing.bpm = 120.0; // a beat is half a second
         CHECK(several.followUpDelay(playing, 0) == Approx(0.5));
         CHECK(several.followUpDelay(playing, 1) == Approx(1.0));
+
+        // "1000 bars" typed for "10": no longer than a fire may wait, five minutes.
+        config.followUps[0].unit = DelayUnit::Bars;
+        config.followUps[0].delayBeats = 1000.0;
+        const Rule typo(config);
+        CHECK(typo.followUpDelay(playing, 0) == Approx(takt4::trigger::kMaxFireDelaySeconds));
     }
 
     SECTION("a channel outside 1 to 16 is a rule that says why rather than one that sends") {
@@ -546,16 +552,49 @@ TEST_CASE("a change trigger tells a change from a value it has already seen", "[
 
     // The published tempo is refined continuously once locked — the beat spacing resolves
     // it to a fraction of a BPM and it moves most beats — so an exact comparison would make
-    // this trigger mean "every beat". The default tolerance is 2%.
+    // this trigger mean "every beat". The default tolerance is half a per cent: 0.64 at 128.
     context.bpm = 128.4;
     CHECK_FALSE(rule.seesChange(context));
     context.bpm = 140.0;
     CHECK(rule.seesChange(context));
     CHECK_FALSE(rule.seesChange(context));
 
+    SECTION("a DJ's 128 to 126 is a change: at 2 % it never reached the host") {
+        Rule dj(config);
+        Context deck;
+        deck.bpm = 128.0;
+        REQUIRE_FALSE(dj.seesChange(deck));
+        deck.bpm = 126.0;
+        CHECK(dj.seesChange(deck));
+    }
+
+    SECTION("the lock after the hunt is a change, and the hunt's tempi are not watched") {
+        // The Resolume tempo preset never sent the locked tempo: the hunt moved its baseline,
+        // and the lock landed within the tolerance of the last of it.
+        Rule tempo(config);
+        Context hunting;
+        hunting.acquired = false;
+        hunting.bpm = 133.64;
+        CHECK_FALSE(tempo.seesChange(hunting));
+        hunting.bpm = 90.0;
+        CHECK_FALSE(tempo.seesChange(hunting));
+        Context locked;
+        locked.bpm = 133.55;
+        CHECK(tempo.seesChange(locked));
+        CHECK_FALSE(tempo.seesChange(locked));
+        // And again after the input went quiet: the next record's lock.
+        locked.acquired = false;
+        CHECK_FALSE(tempo.seesChange(locked));
+        locked.acquired = true;
+        locked.bpm = 133.6;
+        CHECK(tempo.seesChange(locked));
+    }
+
     SECTION("a slow drift is one change, not a stream of them") {
         // Compared against the tempo that last *counted* as a change rather than the last
-        // one seen, so a hundred steps of a tenth of a percent are one crossing.
+        // one seen, so a hundred steps of a tenth of a percent are one crossing. At 2 %, for the
+        // arithmetic below.
+        config.tempoChangeTolerance = 0.02;
         Rule drifting(config);
         Context slow;
         slow.bpm = 100.0;

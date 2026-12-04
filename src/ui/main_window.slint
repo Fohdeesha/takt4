@@ -1105,8 +1105,11 @@ export component MainWindow inherits Window {
                   text: root.run-busy-text != "" ? root.run-busy-text.to-lowercase()
                     : root.running ? "stop" : "start";
                   primary: !root.running;
-                  // Following, what has to be there is the source: a MIDI port picked.
-                  enabled: (root.following ? root.timing-ready : root.devices.length > 0)
+                  // Following, what has to be there is the source: a MIDI port picked. **Running,
+                  // STOP always**: an outage on a machine whose only input is the interface that
+                  // went empties the list, and greyed out STOP while it kept trying to reopen it.
+                  enabled: (root.running
+                      || (root.following ? root.timing-ready : root.devices.length > 0))
                     && !root.run-busy;
                   font-size: 19px;
                   pad: 16px;

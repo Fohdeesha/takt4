@@ -13,6 +13,7 @@
 
 #include "core/dmx/dmx_engine.hpp"
 #include "core/dmx/fixture.hpp"
+#include "core/dmx/liberation.hpp"
 #include "core/engine/beat_engine.hpp"
 #include "core/fixtures/fixture_library.hpp"
 #include "core/fixtures/fixture_profile.hpp"
@@ -142,6 +143,99 @@ void enterTestLevel(FixturesWindow& window, int level) {
 }
 
 } // namespace
+
+TEST_CASE("a Liberation zone picked from the mode list keeps the names of its channels",
+          "[ui][dmx]") {
+    // Picking a built-in mode cleared every channel's name, the zone's too: 21 of its 32
+    // channels then read "unused", with no column saying what Liberation calls them.
+    namespace liberation = takt4::dmx::liberation;
+    Rig rig;
+    FixturesController patch(rig.runner, {});
+    auto& window = patch.window();
+    window.invoke_added();
+    const int zone = modeIndexOf(liberation::kZoneModeName);
+    REQUIRE(zone > 0);
+    window.set_mode_index(zone);
+    window.invoke_mode_picked(zone);
+    const Fixture& picked = patch.fixtures()[0];
+    REQUIRE(picked.labels.size() == liberation::kZoneLabels.size());
+    for (std::size_t i = 0; i < picked.labels.size(); ++i) {
+        CHECK(picked.labels[i] == liberation::kZoneLabels[i]);
+    }
+    CHECK(liberation::isZone(picked));
+    // And the window shows them, in the column that says what each is called.
+    CHECK(window.get_has_labels());
+    const auto rows = window.get_channels();
+    REQUIRE(rows->row_count() == liberation::kZoneLabels.size());
+    CHECK(std::string(rows->row_data(3)->label) == "Gobo Select");
+
+    // A generic shape has no names of its own: the zone's go with it.
+    const int rgb = modeIndexOf("RGB (3ch)");
+    window.set_mode_index(rgb);
+    window.invoke_mode_picked(rgb);
+    CHECK(patch.fixtures()[0].labels.empty());
+    CHECK_FALSE(window.get_has_labels());
+}
+
+TEST_CASE("+ patches a new fixture after the highest channel taken on its universe",
+          "[ui][dmx]") {
+    // It went after the list's last fixture, so one re-addressed lower left the new one on
+    // another fixture's channels.
+    Rig rig;
+    FixturesController patch(rig.runner, {});
+    patch.add();
+    patch.rename("left");
+    patch.pickMode(modeIndexOf("RGB (3ch)")); // 1-3
+    patch.add();
+    patch.rename("right");
+    patch.pickMode(modeIndexOf("RGB (3ch)")); // 4-6
+    patch.pick(0);
+    patch.setAddress(8); // left on 8-10, above the list's last
+    patch.add();
+    REQUIRE(patch.fixtures().size() == 3);
+    CHECK(patch.fixtures()[2].universe == 0);
+    CHECK(patch.fixtures()[2].address == 11);
+    const std::string summary(patch.window().get_summary());
+    INFO(summary);
+    CHECK(summary.find("share channel") == std::string::npos);
+}
+
+TEST_CASE("duplicating in a full patch never pushes a fixture out of its rules' reach",
+          "[ui][dmx]") {
+    // A copy went in after its original, so in a patch of 512 the 512th fixture slid to the
+    // 513th, out of the reach of every rule aimed at it, and the line said nothing.
+    const std::size_t limit = takt4::dmx::kMaxRoutableFixtures;
+    std::vector<Fixture> many;
+    for (std::size_t i = 0; i < limit; ++i) {
+        many.push_back(takt4::dmx::fixtureFromMode(
+            "par " + std::to_string(i + 1), 1, static_cast<takt4::dmx::PortAddress>(i / 170),
+            static_cast<std::uint16_t>(1 + 3 * (i % 170))));
+    }
+    takt4::dmx::ensureFixtureIds(many);
+    const std::string lastId = many.back().id;
+    Rig rig;
+    FixturesController patch(rig.runner, many);
+    patch.pick(0);
+    patch.duplicate();
+    REQUIRE(patch.fixtures().size() == limit + 1);
+    CHECK(patch.fixtures()[limit - 1].id == lastId); // still within reach
+    CHECK(patch.fixtures()[0].name == "par 1");
+    CHECK(patch.fixtures()[1].name == "par 2");
+    CHECK(patch.fixtures().back().id != patch.fixtures()[0].id); // the copy, at the end
+    CHECK(patch.fixtures().back().address == 4);                 // addressed after its original
+    CHECK(patch.window().get_status_error());
+    CHECK(std::string(patch.window().get_status()).find("first 512") != std::string::npos);
+
+    // Below the limit a copy still goes in after its original.
+    many.resize(3);
+    FixturesController small(rig.runner, many);
+    small.pick(0);
+    small.duplicate();
+    REQUIRE(small.fixtures().size() == 4);
+    CHECK(small.fixtures()[2].name == "par 2");
+    CHECK(small.fixtures()[1].id != small.fixtures()[0].id);
+    CHECK_FALSE(small.window().get_status_error());
+}
 
 TEST_CASE("picking custom as a fixture's mode says how a custom map is made", "[ui][dmx]") {
     // "custom" is what an edited channel map shows as, and picking it did nothing — the dropdown

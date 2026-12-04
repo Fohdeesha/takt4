@@ -389,6 +389,23 @@ std::size_t countPlaceholders(std::string_view address) noexcept {
     return count;
 }
 
+std::vector<std::string> placeholderNames(std::string_view address) {
+    std::vector<std::string> names;
+    for (std::size_t at = 0; at < address.size();) {
+        const std::size_t open = address.find('{', at);
+        if (open == std::string_view::npos) {
+            break;
+        }
+        const std::size_t close = address.find('}', open + 1);
+        if (close == std::string_view::npos) {
+            break; // as `countPlaceholders`
+        }
+        names.emplace_back(address.substr(open, close - open + 1));
+        at = close + 1;
+    }
+    return names;
+}
+
 bool fillAddress(std::string_view address, const Value* values, std::size_t count,
                  std::string& out) {
     if (countPlaceholders(address) != count) {
@@ -686,12 +703,21 @@ std::uint32_t Rule::effectiveEvery() const noexcept {
 bool Rule::seesChange(const Context& context) noexcept {
     switch (config_.trigger) {
     case Trigger::TempoChange: {
+        // Before a lock nothing tracked is the music's tempo: the hunt's are not watched, and the
+        // lock earned after it is the first change (see the header) — zero says one was hunted.
+        if (!context.acquired) {
+            lastBpmSeen_ = 0.0;
+            return false;
+        }
         if (!(context.bpm > 0.0)) {
             return false; // nothing tracked is not a tempo, and moving off it is not a change
         }
         if (!(lastBpmSeen_ > 0.0)) {
+            // The lock, after the hunt: a change. Nothing seen at all — a rule added or loaded
+            // with the lock already held — is where things are, and fires nothing for existing.
+            const bool locked = lastBpmSeen_ == 0.0;
             lastBpmSeen_ = context.bpm;
-            return false;
+            return locked;
         }
         const double moved = std::abs(context.bpm - lastBpmSeen_);
         if (moved <= std::abs(config_.tempoChangeTolerance) * lastBpmSeen_) {
@@ -994,7 +1020,11 @@ double Rule::followUpDelay(const Context& context, std::size_t index) const noex
         return 0.0;
     }
     const FollowUp& owed = config_.followUps[index];
-    return musicalSeconds(context, owed.unit, owed.delaySeconds, owed.delayBeats);
+    // **No longer than a fire may wait** (`kMaxFireDelaySeconds`), as the fire's own delay is held
+    // to: "1000 bars" typed for "10" kept thousands owed, each scanned every round, and the note or
+    // clip on for half an hour.
+    const double wait = musicalSeconds(context, owed.unit, owed.delaySeconds, owed.delayBeats);
+    return std::isfinite(wait) ? std::clamp(wait, 0.0, kMaxFireDelaySeconds) : 0.0;
 }
 
 std::uint64_t Rule::followUpBeat(const Context& context, std::size_t index) const noexcept {

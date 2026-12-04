@@ -480,18 +480,19 @@ TEST_CASE("nothing fires before a lock but a hand on a button", "[trigger][engin
     CHECK(engine.test("tempo", hunting));
     CHECK(sink.addresses() == std::vector<std::string>{"/fire/hand", "/fire/tempo"});
 
-    // The lock: it fires, and from here everything does.
+    // The lock: it fires — the tempo it is at too, a change from the hunt that a host has not
+    // been told — and from here everything does.
     sink.sent.clear();
     Context locked = hunting;
     locked.locked = true;
     locked.acquired = true;
     engine.advance(locked);
-    CHECK(sink.addresses() == std::vector<std::string>{"/fire/lock"});
+    CHECK(sink.addresses() == std::vector<std::string>{"/fire/tempo", "/fire/lock"});
     locked.bpm = 174.0;
     engine.advance(locked);
     engine.onOnset(locked);
-    CHECK(sink.addresses() ==
-          std::vector<std::string>{"/fire/lock", "/fire/tempo", "/fire/hit"});
+    CHECK(sink.addresses() == std::vector<std::string>{"/fire/tempo", "/fire/lock", "/fire/tempo",
+                                                       "/fire/hit"});
 }
 
 TEST_CASE("a stop lets go of the releases a rule owes and drops its second gestures",

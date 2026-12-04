@@ -18,8 +18,8 @@ namespace takt4::ui::rule_presets {
 
 using trigger::Rule;
 
-/// The host presets — Resolume 7, TouchDesigner, MadMapper, QLC+ and a blank custom option — each
-/// a starting point the user can edit, never a hardcoded code path.
+/// The host presets — Resolume 7, TouchDesigner, QLC+ and a blank custom option — each a starting
+/// point the user can edit, never a hardcoded code path.
 ///
 /// So each one is nothing but an address template and the generators that fill it — the same
 /// data an operator could have typed, arrived at by clicking. Applying one leaves every part
@@ -27,8 +27,8 @@ using trigger::Rule;
 struct HostPreset {
     const char* label;
     /// The address, with a `{}` wherever the host expects a number that varies. Each one
-    /// becomes a chip on the rule editor, starting on the default generator — Shuffle over
-    /// 1-8 — which the operator then says what they actually meant.
+    /// becomes a chip on the rule editor, starting where that host means it to
+    /// (`presetSlot`), which the operator then says what they actually meant.
     const char* address;
     /// What the press sends, where the host's gesture is a press and a release (an address with
     /// a slot in it, or Resolume's `connect`): 1 for a host that reads it as a click, a level
@@ -61,16 +61,26 @@ struct HostPreset {
 /// two chips and its release sitting under a box that said "custom".
 /// The picker now follows the address (`presetOf`), so "custom" is a state as well as a
 /// choice, and choosing it is choosing an empty one.
-inline const std::array<HostPreset, 6> kHostPresets{{
+///
+/// **No MadMapper**: its preset's `/medias/{cue}/play` is not an address MadMapper 6 has (its cues
+/// are `/timelines/Bank-N/by_cell/...`, taking a bool), so it sent nothing anybody heard. A rule
+/// built from it is an ordinary OSC rule, and goes on as one.
+inline const std::array<HostPreset, 5> kHostPresets{{
     {"custom", ""},
     {"Resolume 7 — clip", "/composition/layers/{layer}/clips/{clip}/connect"},
     {"Resolume 7 — resync", "/composition/tempocontroller/resync"},
     {"TouchDesigner", "/takt4/{name}"},
-    {"MadMapper — cue", "/medias/{cue}/play"},
     {"QLC+ — button", "/qlc/{button}", 255,
      "QLC+ listens on port 7700 for universe 1. In QLC+, press auto detect on the button's "
      "external input, then TEST here."},
 }};
+
+/// What a preset's placeholder `name` ("{layer}") starts on. **One thing, for what names one
+/// thing**: a layer, a button, a TouchDesigner channel — 1, until the operator says which. Every
+/// placeholder started on the generator's own default, a shuffle over 1 to 8, so a QLC+ button
+/// learned on its first press was pressed one fire in eight after it, and clips went to layers
+/// that did not exist. A clip — Resolume's grid of them — is still the shuffle it is for.
+trigger::Generator::Config presetSlot(std::string_view name, std::uint64_t seed);
 
 /// Which preset an address *is*, or 0 for none of them — which is what "custom" means.
 ///

@@ -861,7 +861,8 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
         const std::string error = runner_.lastError();
         outputErrorShown_ = error;
         if (!error.empty()) {
-            setStatus("outputs: " + error, true);
+            outputsComplaint_ = "outputs: " + error;
+            setStatus(outputsComplaint_, true);
         }
     }
     if (usablePrefix(settings) != settings.preset.oscPrefix) {
@@ -1060,6 +1061,10 @@ void WindowController::run() {
     show();
     superviseThroughModalLoops();
     slint::run_event_loop();
+    // **And no more supervising**: the event loop has ended, and a message box on the way out — a
+    // save that failed, `ui::run`'s — runs a loop of its own that served this timer, so a silent
+    // input could begin an outage and reopen the device while takt4 quit.
+    stopPumping(std::exchange(modalPump_, 0));
     window_->hide();
     // Quiet before `ui::run` stops the tracker on the way out, as STOP is: that stop can wait on
     // the driver, and the outputs would go on firing the beats they predict meanwhile.
@@ -1241,6 +1246,13 @@ std::string WindowController::applyMachine(const settings::MachineSettings& mach
         remembered_.mono = machine.mono;
         deviceChosen_ = false;
         refreshDevices(machine);
+        // And what a RESCAN going on lands on, by the file's names — found or not.
+        if (rescanKeep_) {
+            rescanKeep_->deviceName = machine.deviceName;
+            rescanKeep_->hostApiName = machine.hostApiName;
+            rescanKeep_->channel = machine.channel;
+            rescanKeep_->mono = machine.mono;
+        }
         // **And said**: an import that took the show off its input and put it on another — or on
         // none, the input not being on this machine — said only how many rules it brought.
         // Started again only on an input there is: with none at all — the list empty, the file
@@ -1486,9 +1498,12 @@ void WindowController::pickDevice(int index) {
     device_ = index;
     channel_ = 0;
     publishChannels();
-    if (statusIsError_) {
-        // Whatever went wrong was about the device that is no longer selected.
-        setStatus("Pick an input and press Start.", false);
+    keepPickForRescan();
+    // Whatever went wrong was about the device that is no longer selected — while stopped. A
+    // device picked while running is an outage's relisting finding its interface again, and the
+    // outage's own line ("No audio from…, reopening it") is what is true then.
+    if (statusIsError_ && !wantRunning_ && !followed_.running()) {
+        sayHowToStart();
     }
 }
 
@@ -1538,6 +1553,17 @@ void WindowController::pickChannel(int index) {
                        static_cast<std::size_t>(device_) < devices_.size() &&
                        devices_[static_cast<std::size_t>(device_)].maxInputChannels >= 2;
     channel_ = std::max(pairs ? index * 2 : index, 0);
+    keepPickForRescan();
+}
+
+void WindowController::keepPickForRescan() {
+    if (!rescanKeep_ || device_ < 0 || static_cast<std::size_t>(device_) >= devices_.size()) {
+        return;
+    }
+    rescanKeep_->deviceName = devices_[static_cast<std::size_t>(device_)].name;
+    rescanKeep_->hostApiName = devices_[static_cast<std::size_t>(device_)].hostApiName;
+    rescanKeep_->channel = channel_;
+    rescanKeep_->mono = mono_;
 }
 
 void WindowController::setMono(bool mono) {
@@ -1548,6 +1574,7 @@ void WindowController::setMono(bool mono) {
     // The input stays: a pair's first alone, or the pair a single input is in.
     mono_ = mono;
     publishChannels();
+    keepPickForRescan();
 }
 
 audio::ChannelSelection WindowController::selection() const {
@@ -2734,18 +2761,31 @@ void WindowController::applyTargets() {
     if (answer) {
         outputErrorShown_ = error;
     }
+    std::string complaint;
     if (!bad.empty()) {
-        setStatus("outputs: \"" + bad + "\" is not a target, so it was left out.", true);
+        complaint = "outputs: \"" + bad + "\" is not a target, so it was left out.";
     } else if (!duplicate.empty()) {
-        setStatus("outputs: two are called \"" + duplicate +
-                      "\". Rename one so the rule editor can tell them apart.",
-                  true);
+        complaint = "outputs: two are called \"" + duplicate +
+                    "\". Rename one so the rule editor can tell them apart.";
     } else if (!error.empty()) {
         // A MIDI device that is not on this machine. The rest of the rig is still sending;
         // what failed is one output, and the whole point is that they are separate.
-        setStatus("outputs: " + error, true);
-    } else if (statusIsError_) {
-        setStatus("Pick an input and press Start.", false);
+        complaint = "outputs: " + error;
+    }
+    if (!complaint.empty()) {
+        setStatus(complaint, true);
+        outputsComplaint_ = complaint;
+    } else if (!outputsComplaint_.empty()) {
+        // **Only the outputs' own complaint is taken down, and only while it is still showing**:
+        // anything said since is about something else, and stays.
+        if (statusIsError_ && std::string(window_->get_status()) == outputsComplaint_) {
+            if (wantRunning_ || followed_.running()) {
+                setStatus("Every output is open.", false);
+            } else {
+                sayHowToStart();
+            }
+        }
+        outputsComplaint_.clear();
     }
     publishTargetRows();
     publishOutputs();
@@ -3873,6 +3913,17 @@ bool WindowController::importFile(const std::filesystem::path& path, const std::
         (metersAtStart ? " Beats per bar change at the next START." : "") + [&loaded] {
             const std::string rules = settings::newerRulesNotice(loaded.preset);
             return rules.empty() ? rules : " " + rules;
+        }() + [this] {
+            // **And how many of its rules will not fire**, which `setRules` says and this line
+            // used to say over: a show with a rule an address had broken loaded as if whole,
+            // remotely too, where nothing else on screen could say it.
+            const auto broken = std::count_if(
+                rules_.begin(), rules_.end(),
+                [](const trigger::Rule::Config& rule) { return !trigger::Rule(rule).valid(); });
+            return broken == 0 ? std::string{}
+                               : " " + std::to_string(broken) +
+                                     (broken == 1 ? " rule will not fire until it is fixed."
+                                                  : " rules will not fire until fixed.");
         }();
     const std::string summary = (input.empty() ? std::string{} : input + " ") +
                                 (asPreset ? "Loaded " : "Imported ") + what + ": " + contents;
@@ -4079,8 +4130,10 @@ void WindowController::publishOutputs() {
     const output::OutputRunner::Snapshot& live = snapshot_;
     // Link's own, and safe to ask from any thread — as is the beat count, which is atomic.
     window_->set_link_peers(static_cast<int>(runner_.transports().link().numPeers()));
-    // The list of them closes with Link: switched off, there is no session to list.
-    if (linkPeersShown_ && !live.link) {
+    // The list of them closes with Link: switched off, there is no session to list. **Unless Link
+    // is followed**, which is a session of its own whatever the output row's tick says: SHOW PEERS
+    // there opened the list for one redraw and shut it again.
+    if (linkPeersShown_ && !live.link && timing_ != Timing::Link) {
         toggleLinkPeers();
     }
     publishLinkPeers();
@@ -4552,7 +4605,8 @@ void WindowController::redraw() {
     if (const std::string error = runner_.lastError(); error != outputErrorShown_) {
         outputErrorShown_ = error;
         if (!error.empty()) {
-            setStatus("outputs: " + error, true);
+            outputsComplaint_ = "outputs: " + error;
+            setStatus(outputsComplaint_, true);
         }
     }
     // Above the early return with it, and for a related reason: what these two watch is
@@ -5725,6 +5779,16 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
             return Verdict::Refused;
         }
         const auto at = static_cast<std::size_t>(row);
+        // **Not the Link row while Link is followed**: the window locks its tick and hides its
+        // delay then, and a change made from elsewhere went in unseen — Link led with it once the
+        // source was switched back, a setting nobody at the desk chose.
+        if (timing_ == Timing::Link &&
+            targetDrafts_[at].kind_index == static_cast<int>(output::OutputTarget::Kind::Link) &&
+            (command.kind == Kind::OutputEnable || command.kind == Kind::OutputDelay)) {
+            note = "the Link output is the window's own while takt4 follows Link: switch the "
+                   "source first";
+            return Verdict::Refused;
+        }
         if (command.kind == Kind::OutputEnable) {
             setTargetEnabled(row, command.flag.value_or(true));
             note = targetDrafts_[at].enabled ? "on" : "off";

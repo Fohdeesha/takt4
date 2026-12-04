@@ -804,11 +804,13 @@ export component Pick inherits Rectangle {
 /// `value` is shown whenever the box is not being typed in, and put back the moment an edit is
 /// finished, so what the controller made of it — a port clamped, a name trimmed — is what the box
 /// then says. `typed` is every keystroke, for an owner keeping drafts; `committed` is the edit
-/// finished — Enter, a click away, or Escape — **once, and only if it changed what the box was
-/// shown**. A box clicked into and let go of is not an edit: its commit used to send what it showed
-/// back, and what it showed is not always what it was told — an empty "choose one" MIDI number box
-/// committed "" and armed the rule on 0, a cooldown box shown empty for a rule on bars wiped that
-/// rule's cooldown, and 1.0 shown as "1" came back an integer (found reviewing, 2026-10-01).
+/// finished — Enter, a click away, or Escape — **once, and only if something was typed and it
+/// differs from what the box is now told**. A box clicked into and let go of is not an edit: its
+/// commit used to send what it showed back — the old value, over one its owner had changed while
+/// it held the keyboard — and what it showed is not always what it was told: an empty "choose
+/// one" MIDI number box committed "" and armed the rule on 0, a cooldown box shown empty for a
+/// rule on bars wiped that rule's cooldown, and 1.0 shown as "1" came back an integer (found
+/// reviewing, 2026-10-01).
 /// `finished` is every edit's end, changed or not, for an owner that has to know the box was let go
 /// of (`Reading` closes its box).
 ///
@@ -849,6 +851,11 @@ export component Entry inherits Rectangle {
     private property <bool> entered;
     // Escape in a box that puts back what it held: the focus leaving commits nothing.
     private property <bool> reverting;
+    // Something was typed since the box took the keyboard. Only then is there anything to
+    // commit: a value the owner changed while the box held the keyboard is left out of the text
+    // (`changed value`), and committing the text the box was shown would put the old value
+    // back over the owner's, as though it had been typed.
+    private property <bool> typed-in;
 
     height: 34px;
     min-width: 2 * root.pad + 20px;
@@ -946,6 +953,7 @@ export component Entry inherits Rectangle {
                 }
             }
             edited => {
+                root.typed-in = true;
                 root.typed(self.text);
             }
             accepted => {
@@ -953,9 +961,10 @@ export component Entry inherits Rectangle {
                 // Focus first, callback second: the callback may publish, and the keyboard has to
                 // be somewhere that passes the window's shortcuts up before it does.
                 sink.take();
-                if (self.text != root.value) {
+                if (root.typed-in && self.text != root.value) {
                     root.committed(self.text);
                 }
+                root.typed-in = false;
                 root.finished();
                 self.text = root.value;
             }
@@ -984,11 +993,12 @@ export component Entry inherits Rectangle {
                         root.reverting = false;
                         root.finished();
                     } else {
-                        if (self.text != root.value) {
+                        if (root.typed-in && self.text != root.value) {
                             root.committed(self.text);
                         }
                         root.finished();
                     }
+                    root.typed-in = false;
                     self.text = root.value;
                     self.computed-x = 0px;
                 }
@@ -1035,12 +1045,20 @@ export component Count inherits Rectangle {
     horizontal-stretch: 0;
     vertical-stretch: 0;
 
+    // **A number, and a finite one.** `is-float` is Rust's float parser, which also reads "nan",
+    // "inf" and "infinity", and "nan" came through `min` as the maximum: a parked level of 255,
+    // an address of 512, from three letters. A finite number times nothing is nothing; NaN and
+    // an infinity are not, so they are put back like any other word.
+    pure function number(text: string) -> bool {
+        return text.is-float() && text.to-float() * 0 == 0;
+    }
+
     pure function read(text: string) -> int {
-        return text.is-float() ? max(root.minimum, min(root.maximum, round(text.to-float()))) : root.value;
+        return root.number(text) ? max(root.minimum, min(root.maximum, round(text.to-float()))) : root.value;
     }
 
     function step(by: int) {
-        let from = box.shown.is-float() ? round(box.shown.to-float()) : root.value;
+        let from = root.number(box.shown) ? round(box.shown.to-float()) : root.value;
         let stepped = max(root.minimum, min(root.maximum, from + by));
         if (stepped != root.value) {
             // Said as typed first, then entered: a step is a keystroke that commits itself.

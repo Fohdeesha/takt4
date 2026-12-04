@@ -3986,6 +3986,36 @@ TEST_CASE("RESCAN reads the devices again and keeps the one chosen", "[ui]") {
     CHECK(std::string(controller.window().get_status()).find("Found ") != std::string::npos);
 }
 
+TEST_CASE("an input picked while RESCAN looks is the one it lands on", "[ui]") {
+    // An ASIO scan takes up to half a minute, and the pickers, IMPORT and /ctl/audio/device work
+    // meanwhile. The input picked then was undone when the drivers answered — and that undone
+    // pick is what was saved and what START opened.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const auto device = [](const char* name, int index) {
+        InputDevice made;
+        made.index = index;
+        made.name = name;
+        made.hostApiName = "Windows WASAPI";
+        made.maxInputChannels = 2;
+        made.defaultSampleRate = 48000.0;
+        return made;
+    };
+    tracker.setDeviceListHook([&](std::vector<InputDevice>& list) {
+        list = {device("Interface A", 0), device("Interface B", 1), device("Interface C", 2)};
+    });
+    WindowController controller(tracker);
+    REQUIRE(controller.devices().size() == 3);
+    controller.window().invoke_device_picked(0);
+    controller.window().invoke_rescan_clicked();
+    REQUIRE(controller.rescanning());
+    controller.window().invoke_device_picked(2); // while it looks
+    rescanned(controller);
+    REQUIRE(controller.deviceIndex() >= 0);
+    CHECK(controller.devices()[static_cast<std::size_t>(controller.deviceIndex())].name ==
+          "Interface C");
+    CHECK(controller.currentSettings().machine.deviceName == "Interface C");
+}
+
 namespace {
 
 /// A machine with one interface on it, as the window lists it: nothing in it is ever opened —
@@ -4017,6 +4047,33 @@ TEST_CASE("an outage tells the outputs, which let go of the rig", "[ui]") {
                              controller.secondsNow());
     REQUIRE(controller.settleOutputs());
     CHECK(controller.outputs().inputsLost() == 1);
+}
+
+TEST_CASE("an edit to the outputs leaves an outage's line where it is", "[ui]") {
+    // The end of every outputs edit cleared any error on the status line and said "Pick an input
+    // and press Start." — next to STOP, mid-outage, so an operator pressed STOP and START to "fix"
+    // it and blacked out the rig. Now an outputs edit takes down only its own complaint.
+    LiveTracker tracker(kWeights, kStateSpace);
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
+    WindowController controller(tracker);
+    REQUIRE(controller.settleOutputs());
+    controller.beginOutageOn({motuAt(0), takt4::audio::ChannelSelection::single(5)},
+                             controller.secondsNow());
+    const std::string outage(controller.window().get_status());
+    REQUIRE(controller.window().get_status_is_error());
+    REQUIRE(outage.find("Pick an input") == std::string::npos);
+
+    controller.setTargetEnabled(0, false);
+    controller.setTargetEnabled(0, true);
+    controller.addTarget();
+    CHECK(std::string(controller.window().get_status()) == outage);
+    CHECK(controller.window().get_status_is_error());
+
+    SECTION("and a device picked while it runs — the outage finding its interface — "
+            "leaves it too") {
+        controller.pickDevice(0);
+        CHECK(std::string(controller.window().get_status()) == outage);
+    }
 }
 
 #if defined(_WIN32)
@@ -7261,6 +7318,27 @@ TEST_CASE("a single problem met starting is still on the status line when the wi
     CHECK(controller.statusIsError());
 }
 
+TEST_CASE("an IMPORT says how many of its rules will not fire", "[ui][settings]") {
+    // `setRules` said it, and the import's own summary then said over it: a show with a broken
+    // rule loaded as if whole, and a remote load's reply said nothing of it either.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir dir;
+    takt4::settings::Settings other = controller.currentSettings();
+    takt4::trigger::Rule::Config broken;
+    broken.id = "broken";
+    broken.address = "/a/{x}/b"; // a placeholder with no generator: it cannot fire
+    broken.segments.clear();
+    REQUIRE_FALSE(takt4::trigger::Rule(broken).valid());
+    other.preset.rules = {broken};
+    const std::filesystem::path file = dir.path() / "other.json";
+    REQUIRE(takt4::settings::save(other, file));
+    REQUIRE(controller.importFrom(file));
+    const std::string status(controller.window().get_status());
+    INFO(status);
+    CHECK(status.find("1 rule will not fire") != std::string::npos);
+}
+
 TEST_CASE("the settings notice and what the first redraws find are said together", "[ui]") {
     // The other half. A damaged settings file's notice is put up once the window exists — and
     // the first redraw that found an output it could not reach wrote over it, before anybody
@@ -8048,6 +8126,12 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     expect({}, "the locked pickers, the locked mono box and the note in RESCAN's place");
     click(middleOf(lockedTop.back()), topRow);
     expect({"toggle-run"}, "STOP");
+    // **And STOP still, with no input listed** — an outage on a machine whose only input is the
+    // interface that went: it was greyed out while the outage went on trying to reopen it.
+    window->set_devices(strings({}));
+    click(middleOf(lockedTop.back()), topRow);
+    expect({"toggle-run"}, "STOP, during an outage that left no input listed");
+    window->set_devices(strings({"ASIO / interface A", "WASAPI / interface B"}));
 
     const std::vector<std::string> perf = {"halve", "redouble", "tap", "pin 1", "downbeat"};
     for (int i = 0; i < 5; ++i) {
@@ -9728,6 +9812,29 @@ TEST_CASE("picking Link hands the session to the follower at once, and picking a
     controller.pickTiming(0);
     CHECK(linkState() == std::make_pair(false, true));
     CHECK_FALSE(controller.window().get_following());
+}
+
+TEST_CASE("SHOW PEERS stays open while takt4 follows Link with the Link output off",
+          "[ui][follow][network]") {
+    // The list closed whenever the Link row was off, and following Link is a session of its own
+    // whatever that row says: on a fresh rig, SHOW PEERS opened it for one redraw. `[network]`:
+    // the list listens on Link's own port, which the sandbox will not bind.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    REQUIRE_FALSE(seen(controller).link);
+    controller.pickTiming(1);
+    REQUIRE(std::string(controller.window().get_timing_name()) == "Ableton Link");
+    controller.window().invoke_link_peers_toggled();
+    REQUIRE(controller.linkPeersShown());
+    for (int i = 0; i < 3; ++i) {
+        controller.tick();
+    }
+    CHECK(controller.linkPeersShown());
+    CHECK(controller.window().get_link_peers_shown());
+    // Followed no more, with the row still off, there is no session to list.
+    controller.pickTiming(0);
+    controller.tick();
+    CHECK_FALSE(controller.linkPeersShown());
 }
 
 TEST_CASE("following, START runs on the source: its beats reach the plot and the outputs, tap and "
@@ -12801,6 +12908,50 @@ TEST_CASE("an output added from the network is a row like one added in the windo
     const Reply notOsc = replyIn(ask(controller, showController, linkGlobal));
     CHECK(notOsc.verdict == "refused");
     CHECK(notOsc.note == "only an OSC output can be sent takt4's own messages");
+}
+
+TEST_CASE("a remote change to the Link row is refused while takt4 follows Link",
+          "[ui][remote][follow]") {
+    // The window locks the Link row's tick and hides its delay while Link is followed. A remote
+    // enable or delay went in unseen, and Link led with it once the source was switched back.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    listenForRemote(controller);
+    takt4::testing::LoopbackReceiver showController;
+    controller.pickTiming(1);
+    REQUIRE(std::string(controller.window().get_timing_name()) == "Ableton Link");
+    const auto link = [&controller] {
+        return *controller.window().get_outputs_list()->row_data(0);
+    };
+    const std::string linkId(link().id);
+    const bool wasOn = link().enabled;
+    const float delayWas = link().delay_ms;
+
+    const std::string enableAddress = "/takt4/ctl/output/" + linkId + "/enable";
+    takt4::output::OscMessage enable(enableAddress);
+    enable.addInt(wasOn ? 0 : 1);
+    enable.addInt(31);
+    const Reply refusedEnable = replyIn(ask(controller, showController, enable));
+    CHECK(refusedEnable.verdict == "refused");
+    CHECK(refusedEnable.note.find("follows Link") != std::string::npos);
+    CHECK(link().enabled == wasOn);
+
+    const std::string delayAddress = "/takt4/ctl/output/" + linkId + "/delay";
+    takt4::output::OscMessage delay(delayAddress);
+    delay.addFloat(delayWas + 25.0f);
+    delay.addInt(32);
+    const Reply refusedDelay = replyIn(ask(controller, showController, delay));
+    CHECK(refusedDelay.verdict == "refused");
+    CHECK(link().delay_ms == Catch::Approx(delayWas));
+
+    // Followed no more, the row is the desk's again, and a show controller's.
+    controller.pickTiming(0);
+    takt4::output::OscMessage again(enableAddress);
+    again.addInt(wasOn ? 0 : 1);
+    again.addInt(33);
+    const Reply carried = replyIn(ask(controller, showController, again));
+    CHECK(carried.verdict == "ok");
+    CHECK(link().enabled != wasOn);
 }
 
 TEST_CASE("a change that waited behind a busy window is refused, not carried out late",

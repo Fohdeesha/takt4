@@ -74,6 +74,20 @@ Rule::Config first(const std::string& text) {
 
 } // namespace
 
+TEST_CASE("a tempo-change rule's old two per cent reads as the half a per cent it is now",
+          "[settings][trigger]") {
+    // Every tempo-change rule was written with 0.02, which nothing showed or set: the default
+    // then. A DJ's 128 to 126 never reached the host under it.
+    Rule::Config tempo;
+    tempo.id = "tempo";
+    tempo.address = "/composition/tempocontroller/tempo";
+    tempo.trigger = Trigger::TempoChange;
+    tempo.tempoChangeTolerance = 0.02;
+    CHECK(first(rulesToJson({tempo})).tempoChangeTolerance == Approx(0.005));
+    tempo.tempoChangeTolerance = 0.05; // one a file chose, kept
+    CHECK(first(rulesToJson({tempo})).tempoChangeTolerance == Approx(0.05));
+}
+
 TEST_CASE("a rule survives being written down and read back", "[settings][trigger]") {
     const Rule::Config in = resolumeClip();
     const Rule::Config out = first(rulesToJson({in}));

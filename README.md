@@ -62,7 +62,7 @@ Enter the rule editor (the **triggers** window). **+** adds a rule. Each rule ha
 - **D then send**: follow-ups (a clip release, a note off, etc) after so many ms, beats or bars
 - **E remote control**: a MIDI pad or switch learned for this rule, and the rule's OSC addresses
 
-Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have played), random, cycle, weighted, fixed, a live value (BPM, bar, confidence...) or a ramp. The **preset** box fills in Resolume, TouchDesigner, MadMapper and QLC+ addresses
+Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have played), random, cycle, weighted, fixed, a live value (BPM, bar, confidence...) or a ramp. The **preset** box fills in Resolume, TouchDesigner and QLC+ addresses
 
 - Click a rule's dot to mute it
 - **test** fires it once

@@ -462,7 +462,11 @@ private:
     /// Keeps `segments` as long as the address has placeholders — a rule's validity is mostly
     /// that count, so an edit that adds a `{}` should give the operator a chip rather than a
     /// rule that refuses to fire until they work out why.
-    void matchSegmentsToAddress(trigger::Rule::Config& rule);
+    /// Gives `rule` one generator per placeholder of its address, which was `previous` until
+    /// now: **each kept with its placeholder by name**, then by place for a placeholder renamed,
+    /// and a new one for the rest. They were kept by place alone, so taking `{layer}` out of
+    /// Resolume's clip address gave `{clip}` the layer's generator and dropped the clips.
+    void matchSegmentsToAddress(trigger::Rule::Config& rule, std::string_view previous);
 
     void publishAll();
     /// The WHEN list: every trigger, each marked while a source is followed if it needs the audio.
@@ -488,6 +492,13 @@ private:
     /// Whether chip `slot` of the rule showing is its Liberation clip, which reads and shows
     /// clips as Liberation names them rather than as numbers.
     bool slotIsClip(int slot) const;
+    /// What chip `slot` of the rule showing draws — `trigger::slotLayout` — or nothing for a
+    /// chip the rule hasn't got.
+    std::optional<trigger::SlotRole> slotRoleOf(int slot) const;
+    /// Why `entry`, one value typed into chip `slot`, cannot be sent — text where the rule
+    /// sends a number, a color `dmx::parseColor` cannot read — or nothing when it can. A clip
+    /// is read by its own rule (`parseClipValue`); an OSC message sends text as it is.
+    std::optional<std::string> refusalFor(int slot, std::string_view entry) const;
     /// A's beat-of-the-bar box, its words, and whether it shows — see `setOnBeat`.
     void publishBeatOfBar(const trigger::Rule::Config& rule);
     /// The heads row and the spread row, for a movement aimed at fixtures with several heads.

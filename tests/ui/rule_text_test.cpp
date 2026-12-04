@@ -44,6 +44,25 @@ OutputTarget target(std::string id, OutputTarget::Kind kind, bool enabled = true
 
 } // namespace
 
+TEST_CASE("a range is two numbers, a minus in front of one its sign", "[ui][trigger]") {
+    using takt4::ui::rule_text::readRange;
+    using Range = std::pair<double, double>;
+    CHECK(readRange("70-140") == Range{70.0, 140.0});
+    CHECK(readRange("70 - 140") == Range{70.0, 140.0});
+    CHECK(readRange("70 to 140") == Range{70.0, 140.0});
+    CHECK(readRange("70 140") == Range{70.0, 140.0});
+    CHECK(readRange("-90 - 90") == Range{-90.0, 90.0});
+    CHECK(readRange("-180 - 170") == Range{-180.0, 170.0});
+    CHECK(readRange("1--5") == Range{1.0, -5.0});
+    CHECK(readRange("-1 - -1") == Range{-1.0, -1.0});
+    CHECK(readRange("0.25 \xE2\x80\x93 0.5") == Range{0.25, 0.5});
+    CHECK_FALSE(readRange("70"));
+    CHECK_FALSE(readRange("70-"));
+    CHECK_FALSE(readRange("1-2-3"));
+    CHECK_FALSE(readRange("a - b"));
+    CHECK_FALSE(readRange("nan - 3"));
+}
+
 TEST_CASE("rule text: a list typed into a box is split and trimmed", "[ui][trigger]") {
     CHECK(rule_text::split("3, 7,, 1 ,12", ",") ==
           std::vector<std::string_view>{"3", "7", "1", "12"});
@@ -226,9 +245,22 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
         CHECK(rule_text::describeWhen(rule, 1.0) == "every 2 beats from beat 1 of the bar");
         rule.onBeat = 2;
         CHECK(rule_text::describeWhen(rule, 1.0) == "every 2 beats from beat 2 of the bar");
+        // How far a tempo has to move, which appeared nowhere, and that a lock is the first.
+        Rule::Config tempo;
+        tempo.trigger = Trigger::TempoChange;
+        tempo.cooldownSeconds = 0.0;
+        CHECK(rule_text::describeWhen(tempo, 1.0) ==
+              "on the lock, and when the tempo moves more than 0.5 % \xC2\xB7 no limit");
         // Slowed from a control surface: said where the trigger counts.
         CHECK(rule_text::describeWhen(rule, 16.0) ==
               "every 2 beats from beat 2 of the bar · 16× slower");
+        // Every beat slowed to every other: the beat of the bar decides which, so it is said.
+        rule.every = 1;
+        CHECK(rule_text::describeWhen(rule, 1.0) == "every beat");
+        CHECK(rule_text::describeWhen(rule, 2.0) ==
+              "every beat · 2× slower, from beat 2 of the bar");
+        CHECK(rule_text::describeWhen(rule, 0.5) == "every beat · 2× faster");
+        rule.every = 2;
         // A bar on a beat of its own, and the wait in the unit it was set in.
         rule.trigger = Trigger::Bar;
         rule.every = 1;
@@ -334,6 +366,21 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
         rule.followUps = {release, cc, quick};
         CHECK(rule_text::describeThen(rule) ==
               "release after 1 beat · MIDI CC 21 after 2 bars · release after 50 ms");
+
+        // A movement's release is never sent, and a file's own effect for one is said.
+        Rule::Config lights;
+        lights.sendKind = Message::Kind::Dmx;
+        lights.dmx.effect = takt4::dmx::EffectKind::Position;
+        lights.followUps = {release};
+        CHECK(rule_text::describeThen(lights) == "no release: a movement stays where it went");
+        lights.dmx.effect = takt4::dmx::EffectKind::Color;
+        CHECK(rule_text::describeThen(lights) == "release after 1 beat");
+        takt4::trigger::DmxFollow strobe;
+        strobe.effect = takt4::dmx::EffectKind::Strobe;
+        lights.followUps.front().dmx = strobe;
+        CHECK(rule_text::describeThen(lights) ==
+              "release as " + std::string(takt4::dmx::labelOf(takt4::dmx::EffectKind::Strobe)) +
+                  " after 1 beat");
     }
 }
 

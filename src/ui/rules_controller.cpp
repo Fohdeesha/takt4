@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <random>
 #include <string>
 #include <string_view>
@@ -734,25 +735,49 @@ void RulesController::commit() {
     publishSummaries();
 }
 
-void RulesController::matchSegmentsToAddress(Rule::Config& rule) {
+void RulesController::matchSegmentsToAddress(Rule::Config& rule, std::string_view previous) {
     // A rule's validity is mostly this count, so an edit that adds a `{}` should hand the
     // operator a chip rather than a rule that refuses to fire until they work out why.
-    // Extra generators are kept until the address stops needing them, and a shortened
-    // address drops from the end — which is where a deleted placeholder came from.
-    const std::size_t wanted = trigger::countPlaceholders(rule.address);
-    while (rule.segments.size() < wanted) {
-        Generator::Config segment;
-        // Shuffle over 1-8 is the generator's own default and the useful thing for a clip grid.
-        segment.seed = rule.seed + rule.segments.size() + 1;
-        rule.segments.push_back(segment);
+    const std::vector<std::string> before = trigger::placeholderNames(previous);
+    const std::vector<std::string> after = trigger::placeholderNames(rule.address);
+    const std::vector<Generator::Config> had = rule.segments;
+    std::vector<bool> taken(had.size(), false);
+    std::vector<std::optional<Generator::Config>> next(after.size());
+    // Its own placeholder's, by name, first.
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        for (std::size_t j = 0; j < had.size() && j < before.size(); ++j) {
+            if (!taken[j] && before[j] == after[i]) {
+                next[i] = had[j];
+                taken[j] = true;
+                break;
+            }
+        }
     }
-    if (rule.segments.size() > wanted) {
-        rule.segments.resize(wanted);
+    // Then the one in its place, for a placeholder renamed rather than moved.
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        if (!next[i] && i < had.size() && !taken[i]) {
+            next[i] = had[i];
+            taken[i] = true;
+        }
+    }
+    rule.segments.clear();
+    for (std::size_t i = 0; i < after.size(); ++i) {
+        // Shuffle over 1-8 is the generator's own default and the useful thing for a clip grid.
+        Generator::Config segment;
+        segment.seed = rule.seed + i + 1;
+        rule.segments.push_back(next[i].value_or(segment));
     }
 }
 
 void RulesController::setRules(std::vector<trigger::Rule::Config> rules) {
-    // Nothing half-typed is carried into a set it was not typed for.
+    // Nothing half-typed is carried into a set it was not typed for — and the box it was typed
+    // into commits on its own, a turn of the event loop after it loses the keyboard, onto
+    // whatever rule then shows at its row: the loaded set's. What it held is its echo, so that
+    // commit is dropped as the late ones after `commitTyping` are (`echoes`); a keystroke after
+    // the load clears it, and what is typed then is for the rule showing.
+    if (typing_) {
+        echo_ = std::move(typing_);
+    }
     typing_.reset();
     // A whole new set, so the counts and last values start again. A preset may well reuse
     // the ids of the set it replaces — the same file loaded twice, or two from before ids were
@@ -1424,21 +1449,15 @@ void RulesController::setBpmRange(const std::string& text) {
         publishSelected();
         return;
     }
-    // A dash after a digit, so "-30 - 40" is not read as three numbers. Anything separating
-    // two numbers is accepted, which is what "70-140", "70 to 140" and "70 140" all are.
-    const std::vector<std::string_view> parts = split(view, "-–to ");
-    if (parts.size() != 2) {
+    // "70-140", "70 to 140" and "70 140" all are, and a minus in front of a number is its sign
+    // (`readRange`).
+    const std::optional<std::pair<double, double>> range = readRange(view);
+    if (!range) {
         setStatus("A BPM range is two numbers, like 120 - 140.", true);
         return;
     }
-    const std::optional<double> low = readNumber(parts[0]);
-    const std::optional<double> high = readNumber(parts[1]);
-    if (!low || !high) {
-        setStatus("A BPM range is two numbers, like 120 - 140.", true);
-        return;
-    }
-    rule->conditions.minBpm = std::min(*low, *high);
-    rule->conditions.maxBpm = std::max(*low, *high);
+    rule->conditions.minBpm = std::min(range->first, range->second);
+    rule->conditions.maxBpm = std::max(range->first, range->second);
     commit();
     publishSelected();
 }
@@ -1521,6 +1540,23 @@ void RulesController::pickSend(int index) {
             ++stranded;
         }
     }
+    // **And a release still at another kind's rest is at this kind's.** Pitch bend rests at 8192
+    // and everything else at 0, so a clip rule's release, switched to pitch bend, bent the synth
+    // all the way down while its row said "release (centre)" — and a bend's 8192, switched to a
+    // controller, was sent clamped to 127: the release drove it to its top.
+    const bool bend = rule->sendKind == trigger::Message::Kind::MidiPitchBend;
+    for (trigger::FollowUp& owed : rule->followUps) {
+        if (owed.kind) {
+            // A kind of its own sends what it was given for that kind: a bend's 0 there is a
+            // bend all the way down, asked for, whatever the rule now sends.
+            continue;
+        }
+        if (bend && owed.value == trigger::Value::ofInt(0)) {
+            owed.value = trigger::Value::ofInt(kBendRest);
+        } else if (!bend && owed.value == trigger::Value::ofInt(kBendRest)) {
+            owed.value = trigger::Value::ofInt(0);
+        }
+    }
     commit();
     publishSelected();
     if (stranded > 0) {
@@ -1539,8 +1575,9 @@ void RulesController::setAddress(const std::string& address) {
     if (rule == nullptr) {
         return;
     }
+    const std::string previous = rule->address;
     rule->address = address;
-    matchSegmentsToAddress(*rule);
+    matchSegmentsToAddress(*rule, previous);
     commit();
     publishSelected();
 }
@@ -1686,19 +1723,16 @@ void RulesController::setHueRange(const std::string& text) {
     if (rule == nullptr) {
         return;
     }
-    const std::vector<std::string_view> parts = split(trim(text), "-–to ");
-    if (parts.size() != 2) {
-        setStatus("A hue sweep is two angles in degrees, like 0 - 360.", true);
+    // "-90 - 90" is -90 to 90: a minus in front of a number is its sign (`readRange`). Every
+    // dash split, so it was 90 to 90 — no sweep — and nothing said so.
+    const std::optional<std::pair<double, double>> range = readRange(text);
+    if (!range) {
+        setStatus("A hue sweep is two angles in degrees, like 0 - 360 or -90 - 90.", true);
         publishSelected();
         return;
     }
-    const std::optional<double> low = readNumber(parts[0]);
-    const std::optional<double> high = readNumber(parts[1]);
-    if (!low || !high) {
-        setStatus("A hue sweep is two angles in degrees, like 0 - 360.", true);
-        publishSelected();
-        return;
-    }
+    const std::optional<double> low = range->first;
+    const std::optional<double> high = range->second;
     // **Not sorted**, unlike a BPM range. A sweep from 360 to 0 goes round the wheel the other
     // way, and a sweep from 0 to 720 goes round twice — both are instructions somebody means,
     // and putting them in order would silently turn them into something else.
@@ -1780,8 +1814,9 @@ void RulesController::pickHostPreset(int index) {
         // and so does the press-then-release, which is a thing about Resolume's `connect`
         // and not about OSC. What is left is a rule that sends a value to an address the
         // operator is about to type, which is what the entry has always claimed to be.
+        const std::string previous = rule->address;
         rule->address.clear();
-        matchSegmentsToAddress(*rule);
+        matchSegmentsToAddress(*rule, previous);
         rule->followUps.clear();
         commit();
         publishSelected();
@@ -1791,7 +1826,13 @@ void RulesController::pickHostPreset(int index) {
     const HostPreset& preset = kHostPresets[static_cast<std::size_t>(index)];
     rule->sendKind = trigger::Message::Kind::Osc;
     rule->address = preset.address;
-    matchSegmentsToAddress(*rule);
+    // The host's whole shape, placeholders and all: each starts where that host means it to
+    // (`presetSlot`), not on what the last address's happened to hold.
+    rule->segments.clear();
+    const std::vector<std::string> names = trigger::placeholderNames(rule->address);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        rule->segments.push_back(rule_presets::presetSlot(names[i], rule->seed + i + 1));
+    }
     // Resolume's connect, whole: int 1 (press) then 0 (release). A rule sending only the 1
     // leaves the clip held, so a preset that filled the address and left the release off
     // would have shipped the trap rather than the answer. QLC+'s press is a level, 255.
@@ -1877,6 +1918,9 @@ void RulesController::pickFollowKind(int index, int choice) {
     // that fired. Everything past it indexes the kinds this rule is allowed to reach.
     entry->kind = choice == 0 ? std::optional<trigger::Message::Kind>{}
                               : followKinds_[static_cast<std::size_t>(choice) - 1];
+    // A lighting effect of its own, which only a file gives (`FollowUp::dmx`), goes with a
+    // kind picked: what is picked is what the row sends.
+    entry->dmx.reset();
     commit();
     publishSelected();
 }

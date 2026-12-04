@@ -57,6 +57,51 @@ std::optional<double> readNumber(std::string_view text) noexcept {
     return value;
 }
 
+std::optional<std::pair<double, double>> readRange(std::string_view text) noexcept {
+    text = trim(text);
+    const char* at = text.data();
+    const char* const end = at + text.size();
+    // A number where it begins, its sign its own: `from_chars` takes a leading minus.
+    const auto number = [&at, end]() -> std::optional<double> {
+        double value = 0.0;
+        const std::from_chars_result read = io::fromChars(at, end, value);
+        if (read.ec != std::errc{} || !std::isfinite(value)) {
+            return std::nullopt;
+        }
+        at = read.ptr;
+        return value;
+    };
+    const auto spaces = [&at, end] {
+        while (at < end && std::isspace(static_cast<unsigned char>(*at)) != 0) {
+            ++at;
+        }
+    };
+    const std::optional<double> low = number();
+    if (!low) {
+        return std::nullopt;
+    }
+    // Between them: space, a dash, an en dash or "to" — one of them, with spaces about it.
+    const char* const after = at;
+    spaces();
+    const std::string_view rest(at, static_cast<std::size_t>(end - at));
+    if (rest.starts_with("\xE2\x80\x93")) { // –
+        at += 3;
+    } else if (rest.starts_with("-")) {
+        at += 1;
+    } else if (rest.size() >= 2 && (rest[0] == 't' || rest[0] == 'T') &&
+               (rest[1] == 'o' || rest[1] == 'O')) {
+        at += 2;
+    } else if (at == after) {
+        return std::nullopt; // two numbers run together
+    }
+    spaces();
+    const std::optional<double> high = number();
+    if (!high || at != end) {
+        return std::nullopt;
+    }
+    return std::pair{*low, *high};
+}
+
 std::int32_t clampedInt(double value) noexcept {
     return static_cast<std::int32_t>(std::clamp(value, -2147483648.0, 2147483647.0));
 }
@@ -345,6 +390,12 @@ std::string describeFollowUp(const trigger::FollowUp& entry, const Rule::Config&
     case trigger::Message::Kind::MidiPitchBend:
         return "pitch bend, ch " + std::to_string(rule.channel);
     case trigger::Message::Kind::Dmx:
+        if (entry.dmx) {
+            // An effect of its own, which only a file gives (`FollowUp::dmx`) and this row has
+            // no control for: said, so it can be seen, and how to be rid of it.
+            return std::string(dmx::labelOf(entry.dmx->effect)) +
+                   ", same fixtures, as the file set it; remove the row for a plain release";
+        }
         return describeDmxRelease(rule.dmx);
     case trigger::Message::Kind::Osc:
         break;
@@ -417,6 +468,16 @@ std::string describeWhen(const Rule::Config& rule, double rate) {
         text = std::to_string(rule.pulses) + " in " + counted(every, "beat", "beats") + " · " +
                spellEuclid(rule);
         break;
+    case trigger::Trigger::TempoChange:
+        // How far it has to move — it appeared nowhere — and that a lock is the first.
+        text = "on the lock, and when the tempo moves more than " +
+               spellNumber(std::round(std::abs(rule.tempoChangeTolerance) * 1000.0) / 10.0) +
+               " %" + " · " +
+               (rule.cooldownSeconds > 0.0
+                    ? "at most once every " +
+                          spellNumber(std::round(rule.cooldownSeconds * 1000.0)) + " ms"
+                    : std::string("no limit"));
+        break;
     default:
         // The ones that come in bursts, whose cooldown is what spaces them out — said either way,
         // since "no limit" is as much worth knowing about an onset rule as a limit is.
@@ -428,6 +489,12 @@ std::string describeWhen(const Rule::Config& rule, double rate) {
     }
     if (trigger::takesEvery(rule.trigger) && rate != 1.0) {
         text += " · " + describeRate(rate);
+        // Every beat, made every 2 by a live rate: which two is the beat of the bar the words
+        // above leave out when every is 1 (`Rule::effectiveEvery`, `TriggerEngine::beatSatisfies`).
+        const double scaled = std::clamp(std::round(every * rate), 1.0, 65536.0);
+        if (rule.trigger == trigger::Trigger::Beat && every == 1 && scaled > 1.0) {
+            text += ", from beat " + beat + " of the bar";
+        }
     }
     // And the wait, in the unit it was set in: "sent 0.5 beats later", "sent 120 ms later".
     if (rule.delayOn) {
@@ -526,6 +593,21 @@ std::string describeThen(const Rule::Config& rule) {
             if (trigger::sendsNumber(*entry.kind)) {
                 what += " " + std::to_string(entry.number);
             }
+        }
+        // A lighting follow-up is what `Rule::followUpsFor` makes of it, which is not always a
+        // release of the fired effect.
+        const bool lights = entry.kind ? *entry.kind == trigger::Message::Kind::Dmx
+                                       : rule.sendKind == trigger::Message::Kind::Dmx;
+        if (lights && entry.dmx) {
+            // An effect of its own, which only a file can give it: the row shows a release, so
+            // it is said here, where it can be seen.
+            what = "release as " + std::string(dmx::labelOf(entry.dmx->effect));
+        } else if (lights && !dmx::takesClip(rule.dmx.effect) &&
+                   dmx::takesMovement(rule.dmx.effect)) {
+            // There is no letting go of a pan, so none is sent.
+            text += text.empty() ? "" : " · ";
+            text += "no release: a movement stays where it went";
+            continue;
         }
         std::string when;
         switch (entry.unit) {

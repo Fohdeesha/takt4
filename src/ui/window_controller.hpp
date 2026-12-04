@@ -866,8 +866,14 @@ private:
     std::vector<audio::InputDevice> devices_;
     /// The PortAudio table `devices_` was read from (`LiveTracker::deviceTable`).
     std::uint64_t listedTable_ = 0;
-    /// What a RESCAN going on is to land on, kept from when it was pressed.
+    /// What a RESCAN going on is to land on, kept from when it was pressed — and moved by any
+    /// input picked while it goes on (`keepPickForRescan`).
     std::optional<settings::MachineSettings> rescanKeep_;
+    /// **An input picked while a RESCAN looks is what it lands on.** An ASIO scan takes up to half
+    /// a minute, and the pickers, IMPORT and `/ctl/audio/device` all work meanwhile: what was
+    /// picked was undone when the drivers answered, and that is what was saved and what START
+    /// opened. The input as it now stands, into `rescanKeep_`.
+    void keepPickForRescan();
     int device_ = -1;
     /// An input, from 0; in stereo, either of the pair it is in (see `selection`).
     int channel_ = 0;
@@ -1086,6 +1092,11 @@ private:
     /// Watched in `tick` because `post` is asynchronous while the tracker runs — see the note
     /// there, which is a bug report about MIDI ports that failed to open in silence.
     std::string outputErrorShown_;
+    /// The outputs' own complaint, as `applyTargets` last put it on the status line: the one
+    /// message an edit to the outputs that went through may take down again. It used to take down
+    /// any error at all — an outage's "No audio from…", the autosave's "changes are not being
+    /// kept", said once — and put "Pick an input and press Start." in its place, running or not.
+    std::string outputsComplaint_;
     std::shared_ptr<slint::VectorModel<OutputRow>> targetModel_;
 
     /// How much height each section's fold took off the window, in logical pixels — the most

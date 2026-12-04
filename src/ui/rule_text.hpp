@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace takt4::ui::rule_text {
@@ -29,6 +30,11 @@ std::vector<std::string_view> split(std::string_view text, std::string_view sepa
 /// "inf" as numbers, and a duration of inf made an effect that never ended, a hue of nan was
 /// undefined behaviour in `fromHsv`, and a BPM range of nan never fired.
 std::optional<double> readNumber(std::string_view text) noexcept;
+/// Two numbers as an operator writes a range — "70-140", "70 - 140", "70 to 140", "70 140" — **a
+/// minus in front of a number being its sign**: "-90 - 90" is -90 to 90, and "-1 - -1" is -1 to
+/// -1. Every dash used to split, so "-90 - 90" was 90 to 90 and said nothing. Nothing for anything
+/// else, and nothing that is not a number. In the order written.
+std::optional<std::pair<double, double>> readRange(std::string_view text) noexcept;
 
 /// A finite number as an `int32_t`, clamped to its range: converting one past it is
 /// undefined behaviour, and "1e12" is a finite number.

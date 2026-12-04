@@ -140,8 +140,9 @@ DWORD WINAPI writeAndTell(void* parameter) {
     }
 }
 
-[[noreturn]] void report(EXCEPTION_POINTERS* info, UINT exitCode) {
-    if (g_crashing.exchange(true)) {
+/// `claimed`: the caller has already taken `g_crashing` for this report (`reportHere`).
+[[noreturn]] void report(EXCEPTION_POINTERS* info, UINT exitCode, bool claimed = false) {
+    if (!claimed && g_crashing.exchange(true)) {
         if (g_reporter.load() == GetCurrentThreadId()) {
             endProcess(exitCode); // the report itself fell over
         }
@@ -180,7 +181,9 @@ DWORD WINAPI writeAndTell(void* parameter) {
 [[noreturn]] void reportHere(DWORD code) {
     // A second failure while the first is being reported goes straight to waiting for it to
     // end the process: the statics below are what the first one's dump is being written from.
-    if (g_crashing.load()) {
+    // **Claimed here, before they are written**, not looked at: two threads failing together both
+    // passed a look, and the second overwrote the context the first one's dump was taken from.
+    if (g_crashing.exchange(true)) {
         report(nullptr, 3);
     }
     static CONTEXT context;
@@ -194,7 +197,7 @@ DWORD WINAPI writeAndTell(void* parameter) {
     static EXCEPTION_POINTERS pointers;
     pointers.ExceptionRecord = &record;
     pointers.ContextRecord = &context;
-    report(&pointers, 3);
+    report(&pointers, 3, true);
 }
 
 LONG WINAPI onUnhandled(EXCEPTION_POINTERS* info) {

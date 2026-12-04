@@ -784,15 +784,21 @@ void FixturesController::add() {
                       " fixtures only; no rule will reach this one.",
                   true);
     }
-    // Patched after the last one on its universe rather than at 1, because that is what an
-    // operator adding a second par means and it is the arithmetic they would otherwise do by
-    // hand. A universe with nothing on it starts at 1.
+    // Patched on the list's last fixture's universe, after the highest channel anything takes
+    // there rather than at 1, because that is what an operator adding a second par means and it
+    // is the arithmetic they would otherwise do by hand. After the highest, not after the list's
+    // last: one re-addressed lower would put the new one on another fixture's channels. A
+    // universe with nothing on it starts at 1.
     dmx::Fixture fixture = dmx::fixtureFromMode(freshName(fixtures_, "fixture"), 1, 0, 1);
     fixture.id = dmx::newFixtureId(fixtures_);
     if (!fixtures_.empty()) {
-        const dmx::Fixture& last = fixtures_.back();
-        fixture.universe = last.universe;
-        const std::uint16_t after = dmx::lastChannelOf(last);
+        fixture.universe = fixtures_.back().universe;
+        int after = 0;
+        for (const dmx::Fixture& other : fixtures_) {
+            if (other.universe == fixture.universe) {
+                after = std::max<int>(after, dmx::lastChannelOf(other));
+            }
+        }
         fixture.address = static_cast<std::uint16_t>(
             std::min<int>(after + 1, static_cast<int>(dmx::kChannelsPerUniverse)));
     }
@@ -821,6 +827,19 @@ void FixturesController::duplicate() {
     const std::uint16_t after = dmx::lastChannelOf(*fixture);
     copy.address = static_cast<std::uint16_t>(
         std::min<int>(after + 1, static_cast<int>(dmx::kChannelsPerUniverse)));
+    if (fixtures_.size() >= dmx::kMaxRoutableFixtures) {
+        // A rule reaches a fixture by its place in the list, the first `kMaxRoutableFixtures`
+        // only. Put in after the original, the copy would push the last fixture a rule reaches
+        // past that, silently, under the rules aimed at it. So it goes at the end, where it is
+        // the one out of reach, and the line says so as `add`'s does.
+        fixtures_.push_back(std::move(copy));
+        resettle(static_cast<int>(fixtures_.size()) - 1);
+        commit();
+        setStatus("Rules reach the first " + std::to_string(dmx::kMaxRoutableFixtures) +
+                      " fixtures only; no rule will reach this one.",
+                  true);
+        return;
+    }
     setStatus({}, false);
     // Into the list's model at its own place, so the rows below keep their own elements.
     listModel_->insert(static_cast<std::size_t>(selected_) + 1, rowOf(copy));
@@ -991,8 +1010,10 @@ void FixturesController::pickMode(int mode) {
     fixture->channels.assign(modes[index].channels.begin(), modes[index].channels.end());
     fixture->parked.assign(modes[index].parked.begin(), modes[index].parked.end());
     // A built-in shape is not the imported definition's: what its channels were called and
-    // which mode they came from no longer describe them.
-    fixture->labels.clear();
+    // which mode they came from no longer describe them. What they are called is the mode's own
+    // names — none for the generic shapes, Liberation's for a zone, most of whose channels no
+    // role would describe.
+    fixture->labels.assign(modes[index].labels.begin(), modes[index].labels.end());
     fixture->profile = dmx::Fixture::ProfileLink{};
     commit();
 }
