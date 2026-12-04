@@ -1146,6 +1146,7 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
                    ", the copy kept when takt4 last started";
         }
     }
+    out.recovered = true;
     out.notice = name + " is damaged (" + loaded.problem + "), so takt4 started from " + from +
                  ". " +
                  (aside.empty()

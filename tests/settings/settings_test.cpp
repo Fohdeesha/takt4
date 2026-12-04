@@ -7,12 +7,15 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <nlohmann/json.hpp>
+
 #include <array>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -613,10 +616,10 @@ TEST_CASE("a settings file from a newer takt4 is read, and not saved over", "[se
     const TempDir dir;
     const std::filesystem::path file = dir.path() / "settings.json";
     const std::string newer =
-        R"({"version": 4, "machine": {"deviceName": "MOTU Pro Audio", "somethingNew": 7}})";
+        R"({"version": 5, "machine": {"deviceName": "MOTU Pro Audio", "somethingNew": 7}})";
     write(file, newer);
 
-    CHECK(takt4::settings::loadChecked(file).version == 4);
+    CHECK(takt4::settings::loadChecked(file).version == 5);
     const takt4::settings::Startup startup = takt4::settings::openAtStartup(file, file);
     // Read, as far as it is understood.
     CHECK(startup.settings.machine.deviceName == "MOTU Pro Audio");
@@ -624,7 +627,7 @@ TEST_CASE("a settings file from a newer takt4 is read, and not saved over", "[se
     CHECK_FALSE(startup.writable);
     INFO(startup.notice);
     CHECK(startup.notice.find("written by a newer takt4") != std::string::npos);
-    CHECK(startup.notice.find("settings format 4") != std::string::npos);
+    CHECK(startup.notice.find("settings format 5") != std::string::npos);
     CHECK(startup.notice.find("EXPORT") != std::string::npos);
     CHECK(readBytes(file) == newer);
     // The copy kept at a good start is the file as it is, unknown fields and all.
@@ -724,6 +727,7 @@ TEST_CASE("a settings file of this format or an older one opens to be saved as b
         CHECK(startup.notice.empty());
         CHECK(startup.settings.machine.deviceName == "MOTU Pro Audio");
     };
+    opens(R"({"version": 4, "machine": {"deviceName": "MOTU Pro Audio"}})", 4);
     opens(R"({"version": 3, "machine": {"deviceName": "MOTU Pro Audio"}})", 3);
     opens(R"({"version": 2, "machine": {"deviceName": "MOTU Pro Audio"}})", 2);
     opens(R"({"version": 1, "machine": {"deviceName": "MOTU Pro Audio"}})", 1);
@@ -737,8 +741,155 @@ TEST_CASE("a settings file of this format or an older one opens to be saved as b
     REQUIRE(takt4::settings::save(Settings{}, file));
     CHECK(takt4::settings::loadChecked(file).version == takt4::settings::kFormatVersion);
     // 3 since the CDJs' card kept its hardware address and name, which a takt4 of format 2 would
-    // leave out of what it saved.
-    CHECK(takt4::settings::kFormatVersion == 3);
+    // leave out of what it saved; 4 since `phraseBars` and `ruleRemoteFolded`.
+    CHECK(takt4::settings::kFormatVersion == 4);
+}
+
+namespace {
+
+/// Every key `node` holds, as a path: "machine.deviceName", "preset.rules[].id".
+void keysOf(const nlohmann::json& node, const std::string& at, std::set<std::string>& keys) {
+    if (node.is_object()) {
+        for (const auto& [key, value] : node.items()) {
+            const std::string path = at.empty() ? key : at + "." + key;
+            keys.insert(path);
+            keysOf(value, path, keys);
+        }
+    } else if (node.is_array()) {
+        for (const nlohmann::json& element : node) {
+            keysOf(element, at + "[]", keys);
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("every key the settings file holds is one its format number says", "[settings]") {
+    // 1.8.0 added `phraseBars` and `ruleRemoteFolded` and the format stayed 3, so a 1.7 takt4 took
+    // such a file for its own, and its save left them out. **A key added is a new format**: when
+    // this fails, bump `kFormatVersion` and write the new key here with it.
+    Settings settings;
+    takt4::trigger::Rule::Config rule;
+    rule.id = "r";
+    rule.followUps.emplace_back();
+    settings.preset.rules = {rule};
+    takt4::dmx::Fixture par = takt4::dmx::fixtureFromMode("par", 1, 0, 1);
+    par.id = "f";
+    settings.preset.fixtures = {par};
+    std::set<std::string> keys;
+    keysOf(nlohmann::json::parse(takt4::settings::toJson(settings)), "", keys);
+    REQUIRE(takt4::settings::kFormatVersion == 4);
+    const std::set<std::string> format4 = {
+        "machine",
+        "machine.channel",
+        "machine.deviceName",
+        "machine.hostApiName",
+        "machine.inputsFolded",
+        "machine.midiBindings",
+        "machine.midiClockInPort",
+        "machine.midiClockObeyStartStop",
+        "machine.midiClockPort",
+        "machine.midiControlPort",
+        "machine.mono",
+        "machine.oscControlEnabled",
+        "machine.oscControlLocalOnly",
+        "machine.oscControlPort",
+        "machine.oscRemoteFrom",
+        "machine.oscRemoteSetup",
+        "machine.outputsFolded",
+        "machine.patchSectionsFolded",
+        "machine.proLinkFollow",
+        "machine.proLinkInterface",
+        "machine.proLinkInterfaceMac",
+        "machine.proLinkInterfaceName",
+        "machine.ruleLogHeight",
+        "machine.ruleLogOpen",
+        "machine.ruleRemoteFolded",
+        "machine.ruleSectionsFolded",
+        "machine.timingSource",
+        "preset",
+        "preset.decoder",
+        "preset.fixtures",
+        "preset.fixtures[].address",
+        "preset.fixtures[].channels",
+        "preset.fixtures[].enabled",
+        "preset.fixtures[].id",
+        "preset.fixtures[].name",
+        "preset.fixtures[].parked",
+        "preset.fixtures[].universe",
+        "preset.link",
+        "preset.meters",
+        "preset.oscPrefix",
+        "preset.outputs",
+        "preset.phraseBars",
+        "preset.rules",
+        "preset.rules[].address",
+        "preset.rules[].conditions",
+        "preset.rules[].conditions.cooldownSeconds",
+        "preset.rules[].conditions.intensities",
+        "preset.rules[].conditions.maxBpm",
+        "preset.rules[].conditions.minBpm",
+        "preset.rules[].conditions.minConfidence",
+        "preset.rules[].conditions.probability",
+        "preset.rules[].conditionsOn",
+        "preset.rules[].cooldownSeconds",
+        "preset.rules[].enabled",
+        "preset.rules[].every",
+        "preset.rules[].followUps",
+        "preset.rules[].followUps[].delayBeats",
+        "preset.rules[].followUps[].delaySeconds",
+        "preset.rules[].followUps[].unit",
+        "preset.rules[].followUps[].value",
+        "preset.rules[].id",
+        "preset.rules[].name",
+        "preset.rules[].onBeat",
+        "preset.rules[].seed",
+        "preset.rules[].segments",
+        "preset.rules[].send",
+        "preset.rules[].sendValue",
+        "preset.rules[].trigger",
+        "preset.rules[].value",
+        "preset.rules[].value.high",
+        "preset.rules[].value.kind",
+        "preset.rules[].value.low",
+        "preset.rules[].value.noRepeatWithin",
+        "preset.rules[].value.pool",
+        "preset.rules[].value.seed",
+        "preset.tempo",
+        "preset.tempo.confidenceThreshold",
+        "preset.tempo.keepOctaveShift",
+        "preset.tempo.latencyOffsetSeconds",
+        "preset.tempo.maxBpm",
+        "preset.tempo.minBpm",
+        "preset.tempo.octaveFold",
+        "preset.timing",
+        "preset.timing.beatsPerBar",
+        "preset.timing.latencySeconds",
+        "preset.timing.latencySeconds.link",
+        "preset.timing.latencySeconds.midiClock",
+        "preset.timing.latencySeconds.proLink",
+        "version",
+    };
+    std::string written;
+    for (const std::string& key : keys) {
+        written += "        \"" + key + "\",\n";
+    }
+    INFO("the keys written:\n" << written);
+    CHECK(keys == format4);
+}
+
+TEST_CASE("a launch rewrites the settings file only to keep a recovery", "[settings]") {
+    // Any notice was taken for a recovery, and one about rules a newer takt4 wrote is said over a
+    // file that read: the launch rewrote it with those rules switched off.
+    const TempDir dir;
+    const std::filesystem::path file = dir.path() / "settings.json";
+    write(file, R"({"version": 4, "preset": {"rules": [{"id": "a", "trigger": "on-eclipse"}]}})");
+    const takt4::settings::Startup read = takt4::settings::openAtStartup(file, file);
+    REQUIRE_FALSE(read.notice.empty());
+    CHECK_FALSE(read.recovered);
+    write(file, R"({"version": 4, "machine": )");
+    const takt4::settings::Startup damaged = takt4::settings::openAtStartup(file, file);
+    CHECK(damaged.recovered);
 }
 
 TEST_CASE("the CDJs' network card is saved with its address, hardware address and name, and read "
@@ -758,7 +909,8 @@ TEST_CASE("the CDJs' network card is saved with its address, hardware address an
     CHECK(back.machine.proLinkInterface == rig.machine.proLinkInterface);
     CHECK(back.machine.proLinkInterfaceMac == rig.machine.proLinkInterfaceMac);
     CHECK(back.machine.proLinkInterfaceName == rig.machine.proLinkInterfaceName);
-    CHECK(takt4::settings::loadChecked(file).version == 3);
+    // In a format that has them: 3 or later.
+    CHECK(takt4::settings::loadChecked(file).version >= 3);
 
     // Kept although it is no card here: the settings beside a takt4 on a shared drive are every
     // computer's that runs it, and the card is still on the one it was picked on.

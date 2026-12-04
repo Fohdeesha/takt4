@@ -1,6 +1,7 @@
 #include "core/fixtures/definition.hpp"
 #include "core/fixtures/gdtf_attributes.hpp"
 #include "core/fixtures/gdtf_reader.hpp"
+#include "core/fixtures/profile_mapper.hpp"
 
 #include "fixtures/fixture_files.hpp"
 
@@ -389,6 +390,65 @@ TEST_CASE("one GDTF address claimed twice is one channel or the first of two", "
         CHECK(labelsOf(mode) == std::vector<std::string>{"dimmer"});
         REQUIRE(mode.notes.size() == 1);
         CHECK(mode.notes[0] == "the file gives channel 1 two meanings — the first was kept");
+    }
+}
+
+TEST_CASE("a GDTF channel whose default is inside the fixture's own program is parked out of it",
+          "[fixtures][gdtf]") {
+    // Elation's ACL 360i parks its "function" channel at 110, inside "Internal Program 1": with
+    // the rig running, the head played its built-in program instead of following takt4, and the
+    // import sheet said nothing about that channel.
+    const auto read = [](const std::string& functions) {
+        const std::string channel =
+            R"(<DMXChannel Geometry="Head" Offset="1" InitialFunction="Head_Function.Function.Internal Programs">)"
+            R"(<LogicalChannel Attribute="Function">)" +
+            functions + "</LogicalChannel></DMXChannel>";
+        return readGdtf(gdtfDocument(R"(<Geometry Name="Head"/>)", gdtfMode("m", "Head", channel)));
+    };
+    const Definition acl = read(
+        R"(<ChannelFunction Attribute="Function" Name="Idle" DMXFrom="0/1">
+             <ChannelSet Name="Reserved" DMXFrom="0/1"/><ChannelSet Name="No Function" DMXFrom="10/1"/>
+           </ChannelFunction>
+           <ChannelFunction Attribute="Function" Name="Internal Programs" DMXFrom="100/1" Default="110/1">
+             <ChannelSet Name="Internal Program 1" DMXFrom="100/1"/>
+             <ChannelSet Name="Internal Program 2" DMXFrom="120/1"/>
+           </ChannelFunction>)");
+    const DefChannel function = onlyMode(acl).parts[0][0];
+    CHECK(function.defaultValue == 110);
+    CHECK(function.program == "\"Internal Program 1\"");
+    CHECK(function.outsideProgram == 10);
+    // Mapped: parked at the "no function" set, and the channel says where the file pointed.
+    const takt4::fixtures::FixtureProfile profile = takt4::fixtures::mapDefinition(acl);
+    REQUIRE(profile.modes.size() == 1);
+    const takt4::fixtures::ProfileChannel& mapped = profile.modes[0].parts.at(0).at(0);
+    CHECK(mapped.parked == 10);
+    CHECK_THAT(mapped.note, ContainsSubstring("parks it at 110"));
+    CHECK_THAT(mapped.note, ContainsSubstring("own programs"));
+
+    SECTION("named only by its set, and nothing saying it does nothing: 0") {
+        const DefChannel set = onlyMode(read(
+            R"(<ChannelFunction Attribute="Function" Name="Effects" DMXFrom="0/1" Default="50/1">
+                 <ChannelSet Name="Dim" DMXFrom="0/1"/><ChannelSet Name="Sound Active" DMXFrom="40/1"/>
+               </ChannelFunction>)")).parts[0][0];
+        CHECK(set.program == "\"Sound Active\"");
+        CHECK(set.outsideProgram == 0);
+    }
+    SECTION("a range that says it runs none is no program") {
+        const DefChannel none = onlyMode(read(
+            R"(<ChannelFunction Attribute="Function" Name="Color Macro" DMXFrom="0/1" Default="0/1">
+                 <ChannelSet Name="No macro" DMXFrom="0/1"/><ChannelSet Name="Macro 1" DMXFrom="10/1"/>
+               </ChannelFunction>)")).parts[0][0];
+        CHECK(none.program.empty());
+    }
+    SECTION("a default outside any program is the file's, as ever") {
+        const DefChannel kept = onlyMode(read(
+            R"(<ChannelFunction Attribute="Function" Name="Idle" DMXFrom="0/1" Default="5/1">
+                 <ChannelSet Name="Autofocus off" DMXFrom="0/1"/>
+               </ChannelFunction>
+               <ChannelFunction Attribute="Function" Name="Programs" DMXFrom="100/1"/>)"))
+                                    .parts[0][0];
+        CHECK(kept.program.empty());
+        CHECK(kept.defaultValue == 5);
     }
 }
 

@@ -13728,6 +13728,52 @@ TEST_CASE("a preset is saved, replaced, loaded and deleted from the window, and 
     CHECK_FALSE(controller.deletePreset("Friday"));
 }
 
+TEST_CASE("a preset a newer takt4 wrote says that what only it knows was left out",
+          "[ui][settings]") {
+    // The start says so of a settings file (`openAtStartup`); LOAD and IMPORT read such a file as
+    // a whole show, and SAVE under the same name then wrote it back without what was left out.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir temp;
+    const std::filesystem::path folder = temp.path() / "presets";
+    std::filesystem::create_directories(folder);
+    {
+        std::ofstream out(folder / "Newer.json", std::ios::binary);
+        out << R"({"version": 99, "preset": {"phraseBars": 6, "somethingNew": 1}})";
+    }
+    controller.usePresetsFolder(folder);
+    REQUIRE(controller.loadPreset("Newer"));
+    CHECK(controller.currentSettings().preset.phraseBars == 6);
+    const std::string said(controller.window().get_status());
+    INFO(said);
+    CHECK(said.find("written by a newer takt4 (settings format 99)") != std::string::npos);
+    CHECK(said.find("SAVE will not keep it") != std::string::npos);
+    // One of this format's says nothing of the kind.
+    REQUIRE(controller.savePreset("Ours"));
+    REQUIRE(controller.loadPreset("Ours"));
+    CHECK(std::string(controller.window().get_status()).find("newer takt4") == std::string::npos);
+}
+
+TEST_CASE("a preset named again in another case of any letter is the one replaced", "[ui]") {
+    // Case was folded for A to Z only: "été" saved beside "Été" was a new preset to the window,
+    // and on Windows the same file, replaced.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir temp;
+    controller.usePresetsFolder(temp.path() / "presets");
+    REQUIRE(controller.savePreset("\xC3\x89t\xC3\xA9")); // Été
+    controller.setPhraseBars(7);
+    REQUIRE(controller.savePreset("\xC3\xA9t\xC3\xA9")); // été
+#if defined(_WIN32)
+    CHECK(std::string(controller.window().get_status()) ==
+          "Saved the show as preset \"\xC3\x89t\xC3\xA9\".");
+    CHECK(controller.presetNames() == std::vector<std::string>{"\xC3\x89t\xC3\xA9"});
+    controller.setPhraseBars(3);
+    REQUIRE(controller.loadPreset("\xC3\xA9T\xC3\x89")); // éTÉ
+    CHECK(controller.currentSettings().preset.phraseBars == 7);
+#endif
+}
+
 TEST_CASE("PRESETS opens its window, whose own box and buttons save, load and delete a preset, "
           "and a double click on its x never deletes one",
           "[ui]") {

@@ -152,7 +152,10 @@ FixtureProfile mapDefinition(const Definition& definition) {
         out.name = mode.name;
         out.notes = mode.notes;
         out.refused = mode.refusal;
-        if (!mode.refusal.empty()) {
+        if (out.refused.empty() && mode.parts.size() == 2) {
+            out.refused = pairRefusal(mode.parts[0].size(), mode.parts[1].size());
+        }
+        if (!out.refused.empty()) {
             profile.modes.push_back(std::move(out));
             continue;
         }
@@ -199,6 +202,20 @@ FixtureProfile mapDefinition(const Definition& definition) {
                     value = channel.defaultValue.value_or(std::uint64_t{0x80} << (8 * (bytes - 1)));
                 } else {
                     value = channel.defaultValue.value_or(channel.fallbackValue);
+                    // Not inside the fixture's own program (`DefChannel::program`): parked
+                    // there, the head played it instead of following takt4. A control channel
+                    // only — a focus parked in "auto focus" is a focus mode, not a show.
+                    if (!channel.program.empty() && channel.kind == Kind::Other &&
+                        channel.outsideProgram != value) {
+                        if (channel.byte == 0) {
+                            notes.push_back("the file parks it at " + std::to_string(value) +
+                                            ", in " + channel.program +
+                                            ", one of the fixture's own programs — parked at " +
+                                            std::to_string(channel.outsideProgram) +
+                                            " instead");
+                        }
+                        value = channel.outsideProgram;
+                    }
                 }
                 to.parked = byteOf(value, bytes, channel.byte);
 

@@ -3960,6 +3960,15 @@ bool WindowController::importFile(const std::filesystem::path& path, const std::
         (metersAtStart ? " Beats per bar change at the next START." : "") + [&loaded] {
             const std::string rules = settings::newerRulesNotice(loaded.preset);
             return rules.empty() ? rules : " " + rules;
+        }() + [&checked] {
+            // **A file a newer takt4 wrote**: what only it knows was left out as it was read, and
+            // a SAVE of this show will not have it. The start says so (`openAtStartup`); LOAD
+            // and IMPORT read as a whole show, and SAVE then wrote it back without them.
+            return checked.version > settings::kFormatVersion
+                       ? " It was written by a newer takt4 (settings format " +
+                             std::to_string(checked.version) +
+                             "): what only that one knows was left out, and SAVE will not keep it."
+                       : std::string{};
         }() + [this] {
             // **And how many of its rules will not fire**, which `setRules` says and this line
             // used to say over: a show with a rule an address had broken loaded as if whole,

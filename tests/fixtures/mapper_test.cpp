@@ -1,5 +1,6 @@
 #include "core/dmx/fixture.hpp"
 #include "core/fixtures/definition.hpp"
+#include "core/fixtures/profile_json.hpp"
 #include "core/fixtures/profile_mapper.hpp"
 
 #include "fixtures/fixture_files.hpp"
@@ -153,6 +154,43 @@ TEST_CASE("a mapped channel is parked by takt4's rule, whatever the file default
     CHECK(out[11].role == Role::Unused);
     CHECK(out[12].parked == 0);
     CHECK(out[13].parked == 128);
+}
+
+TEST_CASE("a mode whose two start addresses take more than a universe is refused, saying why",
+          "[fixtures][mapper]") {
+    // Martin's VC-Grid 15 16x16 has two such modes, 510 + 261 and 510 + 258. A pair is patched on
+    // one universe, so each was offered with a dot and refused at every count, one included.
+    Definition definition;
+    definition.model = "Grid";
+    DefMode wide;
+    wide.name = "Hybrid";
+    wide.parts = {std::vector<DefChannel>(510, channel(Kind::Dimmer)),
+                  std::vector<DefChannel>(261, channel(Kind::Dimmer))};
+    DefMode narrow;
+    narrow.name = "Small";
+    narrow.parts = {std::vector<DefChannel>(256, channel(Kind::Dimmer)),
+                    std::vector<DefChannel>(256, channel(Kind::Dimmer))};
+    definition.modes = {wide, narrow};
+    const FixtureProfile profile = mapDefinition(definition);
+    REQUIRE(profile.modes.size() == 2);
+    CHECK_FALSE(profile.modes[0].importable());
+    CHECK_THAT(profile.modes[0].refused, ContainsSubstring("771 channels together"));
+    CHECK(profile.modes[1].importable()); // 512 fits
+
+    // And a library saved before such modes were refused says so too, as it is read.
+    FixtureProfile saved = profile;
+    saved.id = "p";
+    saved.format = "gdtf"; // what a library entry is recognised by on a re-import
+    saved.key = "grid";
+    saved.modes[0].refused.clear();
+    saved.modes[0].parts = {std::vector<ProfileChannel>(510), std::vector<ProfileChannel>(261)};
+    const std::vector<FixtureProfile> back =
+        takt4::fixtures::libraryFromJson(takt4::fixtures::libraryToJson({saved}));
+    REQUIRE(back.size() == 1);
+    REQUIRE(back[0].modes.size() == 2);
+    CHECK_FALSE(back[0].modes[0].importable());
+    CHECK_THAT(back[0].modes[0].refused, ContainsSubstring("771 channels together"));
+    CHECK(back[0].modes[1].importable());
 }
 
 TEST_CASE("a mapped channel says what the mapping lost", "[fixtures][mapper]") {

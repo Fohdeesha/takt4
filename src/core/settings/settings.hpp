@@ -368,9 +368,12 @@ struct Loaded {
 
 /// The settings format this takt4 writes, and the newest it reads whole. A file that says a
 /// later one was written by a newer takt4, with fields this one does not know and would leave
-/// out of anything it saved — so it is not saved over automatically (`openAtStartup`). One more
-/// whenever a field is added that an older takt4 would lose.
-inline constexpr int kFormatVersion = 3;
+/// out of anything it saved — so it is not saved over automatically (`openAtStartup`). **One
+/// more whenever a key or a name is added** that an older takt4 would lose or not read: a field,
+/// or a trigger, effect, role or kind spelled in the file. 4 since 1.8.0's `phraseBars` and
+/// `ruleRemoteFolded`, which went out as 3 — so a 1.7 takt4 took such a file for its own, and
+/// its save left them out. The keys of each format are pinned in a test (settings_test.cpp).
+inline constexpr int kFormatVersion = 4;
 
 /// `load`, saying what happened. Never throws.
 Loaded loadChecked(const std::filesystem::path& path);
@@ -394,6 +397,11 @@ struct Startup {
     /// the one case in which an automatic save would destroy something. Nothing is written
     /// over it automatically then.
     bool writable = true;
+    /// A damaged file was moved aside and takt4 started from the backup or the defaults: what
+    /// it runs on is to be written at once, so a crash a minute later leaves that behind. Only
+    /// then — a notice alone is not a reason to write: one about rules a newer takt4 wrote, said
+    /// over a file that read, rewrote the file at launch with those rules switched off.
+    bool recovered = false;
 };
 
 /// Reads the settings for a launch, and **never lets a damaged file be lost**.

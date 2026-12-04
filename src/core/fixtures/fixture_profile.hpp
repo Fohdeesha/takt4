@@ -2,11 +2,26 @@
 
 #include "core/dmx/fixture.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
 
 namespace takt4::fixtures {
+
+/// Why a mode with two start addresses whose parts take `first` and `second` channels cannot be
+/// imported, or nothing when it can. **A pair is patched on one universe** (`makeFixtures` lays
+/// part 2 straight after part 1), so one over 512 channels together was offered with a dot and
+/// refused at every count, one included — "import fewer", with no fewer than one. Said where the
+/// mode is read instead, so it has no dot and the reason beside it.
+inline std::string pairRefusal(std::size_t first, std::size_t second) {
+    const std::size_t total = first + second;
+    if (total <= dmx::kChannelsPerUniverse) {
+        return {};
+    }
+    return "its two start addresses take " + std::to_string(total) +
+           " channels together, more than one universe holds, and takt4 patches both on one";
+}
 
 /// One DMX address of a mode as takt4 patches it: the role it is driven as, what the file calls
 /// it, the level it sits at when nothing drives it, and anything worth saying about it.

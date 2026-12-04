@@ -295,7 +295,49 @@ struct ChannelInfo {
     std::optional<std::uint64_t> openValue;
     bool shared = false;
     std::string sharedWith;
+    std::string program;
+    std::uint64_t outsideProgram = 0;
 };
+
+bool isAsciiLetter(char c) noexcept {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+/// Whether `name` has a word starting with `stem`, any case — the whole word, unless `prefix`
+/// lets it go on ("program" is "Programs" too; "auto" is not "Autofocus").
+bool hasWord(std::string_view name, std::string_view stem, bool prefix) noexcept {
+    for (std::size_t at = 0; at + stem.size() <= name.size(); ++at) {
+        if ((at > 0 && isAsciiLetter(name[at - 1])) ||
+            !text::equalsIgnoreCase(name.substr(at, stem.size()), stem)) {
+            continue;
+        }
+        const std::size_t after = at + stem.size();
+        if (prefix || after == name.size() || !isAsciiLetter(name[after])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether `name` is one of the fixture's own programs — `DefChannel::program`: a program, a
+/// macro, sound-to-light or a reset, and not the range that says it is none ("No macro", "NO
+/// PROGRAM", "Disabled pan/tilt macro", "Macro off"). Not "auto": in the corpus that names
+/// operating modes — fans, focus, a tracker's range — which are not a show.
+bool namesAProgram(std::string_view name) noexcept {
+    for (const std::string_view no : {"no", "none", "off", "disabled", "stop"}) {
+        if (hasWord(name, no, false)) {
+            return false;
+        }
+    }
+    return hasWord(name, "program", true) || hasWord(name, "macro", true) ||
+           hasWord(name, "sound", true) || hasWord(name, "reset", false);
+}
+
+/// Whether `name` says the range does nothing: "normal", "no function".
+bool namesNoFunction(std::string_view name) noexcept {
+    return hasWord(name, "normal", false) || hasWord(name, "no function", false) ||
+           hasWord(name, "nofunction", false);
+}
 
 /// The kinds whose channel is driven, and so whose range had better be all theirs.
 bool isDrivable(Kind kind) {
@@ -657,6 +699,8 @@ private:
                 channel.shared = info.shared;
                 channel.sharedWith = info.sharedWith;
                 channel.ordinal = info.ordinal;
+                channel.program = info.program;
+                channel.outsideProgram = info.outsideProgram;
                 out.parts[part].push_back(std::move(channel));
             }
         }
@@ -757,6 +801,7 @@ private:
             info.defaultValue = value(valueOf(channel, "Default"), bytes, channel);
         }
         info.fallback = initial ? initial->from : 0;
+        programOf(info, functions, bytes, channel);
 
         if (isDrivable(info.kind)) {
             for (const Function& function : functions) {
@@ -778,6 +823,64 @@ private:
             info.openValue = openValueOf(functions, info.defaultValue, bytes, channel);
         }
         return infos_.emplace(key, std::move(info)).first->second;
+    }
+
+    /// Whether what `info` would be parked at — its default, else its initial function's start —
+    /// lands in a function or set named as one of the fixture's own programs, and the value to
+    /// park at instead: `DefChannel::program`. Among the first logical channel's functions, as
+    /// the shared check reads them.
+    void programOf(ChannelInfo& info, const std::vector<Function>& functions, unsigned bytes,
+                   xml_node channel) {
+        const std::uint64_t parked = info.defaultValue.value_or(info.fallback);
+        const Function* landsIn = nullptr;
+        for (const Function& function : functions) {
+            if (function.from <= parked) {
+                landsIn = &function;
+            }
+        }
+        if (landsIn == nullptr) {
+            return;
+        }
+        const auto setFrom = [&](xml_node set, std::uint64_t otherwise) {
+            return hasAttribute(set, "DMXFrom")
+                       ? value(valueOf(set, "DMXFrom"), bytes, channel).value_or(otherwise)
+                       : otherwise;
+        };
+        // **The innermost range it lands in**: the channel set, where the function has them, and
+        // the function otherwise. A function called "Programs" or "Color Macro" starts with a set
+        // that runs none — "Off", "No Function" — and a default there is not in a program; only
+        // the set says which (measured on the corpus: judged by the function, 219 channels were
+        // "in a program", nearly all at such an off set).
+        xml_node within;
+        bool hasSets = false;
+        for (xml_node set : landsIn->node.children("ChannelSet")) {
+            hasSets = true;
+            if (setFrom(set, landsIn->from) <= parked) {
+                within = set;
+            }
+        }
+        const std::string name =
+            hasSets ? (within ? std::string(valueOf(within, "Name")) : std::string())
+                    : landsIn->name;
+        if (name.empty() || !namesAProgram(name) || namesNoFunction(name)) {
+            return;
+        }
+        info.program = quote(name);
+        // The first range in DMX order that does nothing, by its name or its attribute, a
+        // function or a set of one.
+        for (const Function& function : functions) {
+            if (namesNoFunction(function.name) || gdtf::isNoFeature(function.attribute)) {
+                info.outsideProgram = function.from;
+                return;
+            }
+            for (xml_node set : function.node.children("ChannelSet")) {
+                if (namesNoFunction(valueOf(set, "Name"))) {
+                    info.outsideProgram = setFrom(set, function.from);
+                    return;
+                }
+            }
+        }
+        info.outsideProgram = 0;
     }
 
     Function functionOf(xml_node function, std::size_t index, unsigned bytes, xml_node channel) {

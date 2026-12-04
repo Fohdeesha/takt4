@@ -126,8 +126,10 @@ int run() {
     // settings takt4 is now running on — the backup's, or the defaults — should be what a crash
     // in the next minute leaves behind. (`readFrom` was the old per-user file on a folder's
     // first run until 2026-10-08, and this finished that move at once; it is always
-    // `settingsPath` now.)
-    if (writable && (readFrom != settingsPath || !startup.notice.empty())) {
+    // `settingsPath` now.) A recovery only (`Startup::recovered`): any notice at all used to be
+    // taken for one, and a file a newer takt4 had added rules to was rewritten at launch with
+    // them switched off.
+    if (writable && (readFrom != settingsPath || startup.recovered)) {
         (void)settings::save(saved, settingsPath);
     }
 

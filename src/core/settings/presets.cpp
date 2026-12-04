@@ -6,6 +6,16 @@
 #include <array>
 #include <system_error>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace takt4::settings {
 
 namespace {
@@ -125,6 +135,28 @@ std::vector<std::string> listPresets(const std::filesystem::path& folder) {
     return names;
 }
 
+namespace {
+
+/// Whether two names are one preset's file. **On Windows as NTFS folds them** — every letter,
+/// not A to Z alone: "été" saved beside "Été" replaced it on disk while the window showed a new
+/// save, and `/ctl/preset été` was refused although Windows would open the file. Elsewhere A to
+/// Z, as before.
+bool sameName(std::string_view a, std::string_view b) {
+#if defined(_WIN32)
+    try {
+        const std::wstring wa = utf8Path(a).wstring();
+        const std::wstring wb = utf8Path(b).wstring();
+        return CompareStringOrdinal(wa.c_str(), static_cast<int>(wa.size()), wb.c_str(),
+                                    static_cast<int>(wb.size()), TRUE) == CSTR_EQUAL;
+    } catch (...) {
+        // Not UTF-8: as everywhere else.
+    }
+#endif
+    return loweredAscii(a) == loweredAscii(b);
+}
+
+} // namespace
+
 std::optional<std::string> findPreset(const std::vector<std::string>& names,
                                       std::string_view name) {
     const std::string wanted = trimmedPresetName(name);
@@ -133,10 +165,9 @@ std::optional<std::string> findPreset(const std::vector<std::string>& names,
             return candidate;
         }
     }
-    const std::string lowered = loweredAscii(wanted);
     std::optional<std::string> found;
     for (const std::string& candidate : names) {
-        if (loweredAscii(candidate) == lowered) {
+        if (sameName(candidate, wanted)) {
             if (found) {
                 return std::nullopt; // "Show" and "show": neither is meant more
             }

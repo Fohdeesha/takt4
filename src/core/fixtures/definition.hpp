@@ -98,6 +98,17 @@ struct DefChannel {
     /// For colour wheels, gobo wheels, zooms and focuses: which one (1-based) — the mapper
     /// drives the lowest present and parks the rest.
     std::uint32_t ordinal = 0;
+    /// **The default inside the fixture's own program**: what the file calls the channel set its
+    /// default (or, without one, the initial function's start) lands in — the function, for one
+    /// without sets — when that is named a program, a macro, sound or reset and is not the range
+    /// that says it is none ("No macro", "off"); empty otherwise. Parked there, a head played its
+    /// built-in program instead of following takt4 (Elation's ACL 360i, "Internal Program 1").
+    /// With it, `outsideProgram`: the first value named "normal" or "no function", else 0. The
+    /// mapper acts on it for a control channel (`Kind::Other`) only, and only to move it
+    /// somewhere else. Measured on the corpus (145 GDTF files): it moves the ACL 360i's and no
+    /// other channel.
+    std::string program;
+    std::uint64_t outsideProgram = 0;
     /// Anything the reader found worth saying about this channel ("the library marks this as
     /// needing checking: …", "does several things (dimmer, red)").
     std::vector<std::string> notes;

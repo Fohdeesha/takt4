@@ -120,6 +120,10 @@ ProfileMode modeFromJson(const json& value) {
         mode.refused = "this mode is damaged in the saved library";
         mode.parts.clear();
     }
+    // A pair over one universe, saved before such modes were refused where they are read.
+    if (mode.refused.empty() && mode.parts.size() == 2) {
+        mode.refused = pairRefusal(mode.parts[0].size(), mode.parts[1].size());
+    }
     if (!mode.refused.empty()) {
         mode.parts.clear();
     }
