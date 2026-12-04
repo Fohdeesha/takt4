@@ -2317,7 +2317,7 @@ TEST_CASE("a release already handed to its device goes before the press of a bea
     bool sounding = false;
     for (const bool press : presses) {
         if (press) {
-            cut += sounding ? 1 : 0;
+            cut += sounding ? 1U : 0U;
             sounding = true;
             ++ons;
         } else {

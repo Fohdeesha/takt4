@@ -760,7 +760,7 @@ TEST_CASE("x2 never takes a followed grid past 999 BPM, and its beats are the gr
                   Approx(100000.0).margin(1500.0));
             CHECK(sent[i].beat.event.gridBpm == Approx(600.0));
             CHECK(sent[i].beat.event.beatInBar == sent[i - 1].beat.event.beatInBar % 4 + 1);
-            downbeats += sent[i].beat.event.downbeat ? 1 : 0;
+            downbeats += sent[i].beat.event.downbeat ? 1U : 0U;
         }
         CHECK(downbeats >= (sent.size() - 1) / 4);
     };

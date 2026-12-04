@@ -208,7 +208,7 @@ public:
             wire.sounding = true;
             ++wire.ons;
         } else if ((status & 0xF0U) == 0x80U || note) {
-            wire.strayOffs += wire.sounding ? 0 : 1;
+            wire.strayOffs += wire.sounding ? 0U : 1U;
             wire.sounding = false;
             ++wire.offs;
         }
