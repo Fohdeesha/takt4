@@ -808,9 +808,9 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
     window_->set_output_kinds(kinds);
 
     // Everything a gesture can bind on its own. The six `rule/<id>/…` verbs are what cannot:
-    // pressing a pad says which button, never which rule, and nothing in the windows asks the
-    // second question. A binding to one is written into the settings file by hand —
-    // `MidiControl::learn` takes a whole target, rule and all, for when something does ask.
+    // pressing a pad says which button, never which rule. They are learned in the rule editor's
+    // remote section, which is the rule's own and so knows which (`MidiControl::learn` takes a
+    // whole target, rule and all).
     learnActionLabels_ = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const control::ControlAction action : control::kControlActions) {
         if (control::takesRuleId(action)) {

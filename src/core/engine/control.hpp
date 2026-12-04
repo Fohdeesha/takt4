@@ -83,9 +83,9 @@ struct Command {
 
 /// **A setting, not a press**: what the operator has set up rather than something done to the
 /// tracker at a moment — the settings (`SetTempoOptions`) and the tempo hold named directly
-/// (`HoldTempo`, which the console sets before it starts). The rest — ÷2, ×2, DOWNBEAT, a tap, a
-/// pin — act on what the tracker is hearing at the press, and mean nothing to a tracker that is
-/// stopped.
+/// (`HoldTempo`, `takt4-cli track --hold`, which a live run posts once it has started: START's
+/// reset lets go of a hold posted before). The rest — ÷2, ×2, DOWNBEAT, a tap, a pin — act on
+/// what the tracker is hearing at the press, and mean nothing to a tracker that is stopped.
 constexpr bool isSetting(Command::Kind kind) noexcept {
     return kind == Command::Kind::SetTempoOptions || kind == Command::Kind::HoldTempo;
 }

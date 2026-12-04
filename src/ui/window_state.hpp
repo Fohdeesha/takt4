@@ -319,7 +319,7 @@ std::string fixed(double value, int places);
 /// and the About box; see `MainWindow.version-short` for why the corner cannot hold it.
 std::string shortVersionLabel(std::string_view version, std::string_view commit);
 
-/// A number of milliseconds as somebody typed it into a reading (`NumberEntry`): "12", "+12",
+/// A number of milliseconds as somebody typed it into a reading (`Reading`): "12", "+12",
 /// "-30.5", "12 ms", "12ms", with spaces anywhere around it. Nothing for anything else — the
 /// caller says so rather than guessing. Not clamped: that is the caller's, against its own limit.
 std::optional<double> readMilliseconds(std::string_view text);

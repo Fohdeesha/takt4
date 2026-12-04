@@ -13,8 +13,8 @@
 
 namespace takt4::control {
 
-/// One thing a control surface can ask for — every control action but the one still owed
-/// (`preset` needs presets to be files).
+/// One thing a control surface can ask for. (Loading a preset is not among them: it is remote
+/// setup, `/ctl/preset`, carried out by the window — see `OscControl`.)
 ///
 /// An *action* rather than an address string, because every one of these is also bindable
 /// to a MIDI note or CC through a learn mode. A MIDI binding names what it does; it has no

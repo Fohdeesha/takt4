@@ -14,8 +14,9 @@ namespace takt4::model {
 /// BeatNet+'s CRNN, one feature frame at a time: the convolution block,
 /// Linear(278, 150), four stacked LSTMs and Linear(150, 3), then a softmax. The LSTM
 /// state is carried from frame to frame, which is what makes the network causal, so
-/// frames must be fed in order and reset() called at the start of a stream and after
-/// silence.
+/// frames must be fed in order and reset() called at the start of a stream
+/// (`ActivationEngine::start`). Nothing resets it after a silence: the silence is fed through it
+/// like any audio, and the tracker is told there is no signal (`BeatEngine::setNoSignal`).
 ///
 /// Construction allocates; process() and reset() do not, and are safe to call from a
 /// real-time thread — though by design they run on a worker thread and the

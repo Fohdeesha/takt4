@@ -52,10 +52,9 @@ inline std::filesystem::path resolveStateSpace(const std::string& which) {
 inline constexpr const char* kBuiltInWeights = "electronic";
 
 /// The weights `spec` names. **The built-in set comes from this binary** wherever it has
-/// them (every full build, which is what ships): the console is attached to every release
-/// beside the app, and it used to open its weights from the source tree it was built in, so
-/// on any other machine `beats`, `track` and `annotate` failed. Any other set is a file — under
-/// the source tree for a bare name, which only a bench has.
+/// them (every full build): it used to open its weights from the source tree it was built in,
+/// so a copy of it on any other machine failed `beats`, `track` and `annotate`. Any other set is a
+/// file — under the source tree for a bare name, which only a bench has.
 inline model::ModelWeights loadWeights(const std::string& spec) {
 #if TAKT4_CLI_EMBEDDED_ASSETS
     if (spec == kBuiltInWeights) {

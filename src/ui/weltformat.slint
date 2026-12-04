@@ -333,8 +333,13 @@ export component Btn inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         clicked => {
-            // Focus first, action second — see `Press` in theme.slint for why the controllers
-            // do not lean on the order the two finish in.
+            // Focus first, action second — but that is not the order they are sure to finish
+            // in. Taking the focus makes a box let go, and its commit can run a turn of the event
+            // loop later, after the action (it was caught doing exactly that). So the controllers
+            // do not lean on this order: they keep what is typed as it is typed and commit it
+            // themselves at the start of an action that depends on it
+            // (`RulesController::commitTyping`, `FixturesController::commitDrafts`,
+            // `WindowController::applyDrafts`).
             sink.take();
             root.clicked();
         }
@@ -799,7 +804,7 @@ export component Pick inherits Rectangle {
 }
 
 /// A text box: dark, a 1 px edge, off-white type — and it shows what its owner says it holds, and
-/// never stops showing it (`LiveField` in theme.slint, for this look).
+/// never stops showing it.
 ///
 /// `value` is shown whenever the box is not being typed in, and put back the moment an edit is
 /// finished, so what the controller made of it — a port clamped, a name trimmed — is what the box
@@ -1009,9 +1014,8 @@ export component Entry inherits Rectangle {
     sink := FocusSink { }
 }
 
-/// A whole number typed into a box — "every", a MIDI channel, "no repeat" — in this look:
-/// theme.slint's `NumberBox` without the arrows beside it, which the approved rule editor has not
-/// got. Everything else `NumberBox` learned stays:
+/// A whole number typed into a box — "every", a MIDI channel, "no repeat" — with no arrows beside
+/// it. What such a box has to get right:
 ///
 /// - **Escape puts it back as it was** and goes no further, so it is never PANIC.
 /// - **Nothing is sent per keystroke.** What is typed is sent on Enter, a click away or a step, and

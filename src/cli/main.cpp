@@ -1,7 +1,7 @@
 // takt4-cli — the development console (built first to list devices, open one channel and
 // print RMS, then to run the feature front end over a file; since then the tracker, the
 // evaluations and `annotate`). Links takt4_core, and the built-in weights where the build has
-// them; attached to every release beside the app.
+// them. Built and tested with every build, and not released.
 
 #include "cli/annotate.hpp"
 #include "cli/args.hpp"

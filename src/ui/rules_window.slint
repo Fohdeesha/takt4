@@ -1479,7 +1479,7 @@ export component RulesWindow inherits Window {
           TouchArea {
             mouse-cursor: ew-resize;
             // The movement since the last report: the gap, and this area's origin, moves by
-            // whatever the drag did with it (`Splitter`).
+            // whatever the drag did with it.
             moved => {
               if (self.pressed) {
                 // From the width it is drawn at, which the editor may have narrowed: from the width

@@ -174,10 +174,10 @@ if(TAKT4_BUILD_UI AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
                        PROPERTIES LABELS "deps" TIMEOUT 300)
 endif()
 
-# The console that ships beside the app, run as it is shipped: the built-in weights and the
-# default state space have to come from inside it, not from this source tree — which is what
-# made the released takt4-cli fail on every other machine. Only where the
-# assets are built, which every full build and every release is.
+# The console as a copy of it out of a build runs: the built-in weights and the default state
+# space have to come from inside it, not from this source tree — which is what made a copy of
+# takt4-cli fail on every other machine. Only where the assets are built, which every full build
+# is.
 if(TARGET takt4_assets)
   add_test(NAME "the console that ships reads the weights built into it"
            COMMAND takt4-cli beats "${PROJECT_SOURCE_DIR}/tests/data/features/synthetic.wav")

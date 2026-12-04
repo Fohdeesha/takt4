@@ -1196,8 +1196,8 @@ void RulesController::setEvery(int every) {
     if (Rule::Config* rule = current()) {
         rule->every = static_cast<std::uint32_t>(std::max(1, every));
         commit();
-        // Back into the box: a `NumberBox` never writes its own value, so it shows what this
-        // says it is — the std `SpinBox` it replaced set itself and so needed nothing here.
+        // Back into the box: a `Count` never writes its own value, so it shows what this says
+        // it is — the std `SpinBox` it replaced set itself and so needed nothing here.
         window_->set_every(static_cast<int>(rule->every));
         // And the beat of the bar, which every single beat has no use for and every two do.
         publishBeatOfBar(*rule);

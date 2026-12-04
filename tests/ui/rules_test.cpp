@@ -2483,7 +2483,7 @@ TEST_CASE("clicking a button finishes what was being typed", "[ui][trigger]") {
     }
 
     SECTION("and so does pressing a button") {
-        // PANIC, bottom left of the rule list — a `Press`, whose own touch area would
+        // PANIC, bottom left of the rule list — a `Btn`, whose own touch area would
         // otherwise swallow the click before the background ever saw it.
         //
         // **Found first, then pressed once.** This used to accept any click in the region that
@@ -4372,7 +4372,7 @@ TEST_CASE("a number box answers Escape by putting itself back, and panics nothin
     // one more Escape away, as it is from a text box.
     //
     // And the rest of what the `SpinBox` got wrong, on the same box: Enter sets what was typed
-    // and the box then says so (a `NumberBox` never writes its own value, so the controller has
+    // and the box then says so (a `Count` never writes its own value, so the controller has
     // to), TEST commits a number still being typed, and the mouse wheel over it does nothing.
     Rig rig;
     RulesController editor(rig.runner, {});
@@ -4621,7 +4621,7 @@ TEST_CASE("a follow-up's value committed by clicking into its delay keeps the de
     // The last case of a row built again under the typing. Leaving the value box commits it; the
     // commit changed the row; and the row was built again at the next redraw — with the delay box
     // the operator had just moved into, so what they typed there went nowhere. The boxes are
-    // `LiveField`s now, told in place, and the row is left standing.
+    // `Entry`s now, told in place, and the row is left standing.
     Rig rig;
     RulesController editor(rig.runner, {});
     buildNoteOff(editor);
@@ -4739,8 +4739,8 @@ TEST_CASE("a follow-up's value typed and then the row above removed stays with i
 
 TEST_CASE("a chip's box typed into still shows what the controller sets afterwards",
           "[ui][trigger]") {
-    // Why the chip rows stopped being rebuilt for their text: the boxes are `LiveField`s, which
-    // take what the row says whenever they are not being typed in — where a `Field` bound one way
+    // Why the chip rows stopped being rebuilt for their text: the boxes are `Entry`s, which
+    // take what the row says whenever they are not being typed in — where a box bound one way
     // went deaf at the first keystroke and showed that forever. Seen the way the operator would
     // meet it: a click in the box and Enter commit whatever it is showing.
     Rig rig;

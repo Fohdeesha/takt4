@@ -28,13 +28,15 @@ namespace takt4::control {
 /// end of it. It reaches the beats exactly the way the window's buttons and the console's
 /// keys do, and for the same reason: many producers, one consumer, applied between frames.
 ///
-/// **What it does not carry yet**, and why: `/ctl/preset <name|index>` waits for presets to
-/// be files. The portable preset layer has a shape (`settings::Preset`) but nothing names or
-/// stores one yet, so a stub would be inventing a meaning for it.
+/// **Loading a preset is remote setup**, not an action: `/ctl/preset <name>` is a
+/// `remote::Command` like the other setup addresses — queued for the window and carried out by
+/// its own LOAD, and only with "allow remote setup" ticked (the README's "Status and remote
+/// setup"). `/ctl/presets`, which lists them, changes nothing and is answered here.
 ///
-/// `/ctl/panic` and `/ctl/rule/<id>/enable` reach the *rules* rather than the tracker, which
-/// live behind `output::OutputRunner` on the output thread — so they need a `RuleControl` as
-/// well as a beat source, and are refused where nothing supplies one.
+/// PANIC and its release, `/ctl/manual` and the `/ctl/rule/<id>/…` verbs reach the *rules*
+/// rather than the tracker, which live behind `output::OutputRunner` on the output thread — so
+/// they need a `RuleControl` as well as a beat source, and are refused where nothing supplies
+/// one.
 ///
 /// `/ctl/lock <0|1>` **pins** the lock rather than setting it, because a `setLocked(true)`
 /// the hysteresis unwinds 75 frames later would not be a lock at all. The argument is

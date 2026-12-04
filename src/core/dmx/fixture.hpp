@@ -303,8 +303,10 @@ bool aims(const Fixture& fixture, Role role) noexcept;
 std::uint16_t lastChannelOf(const Fixture& fixture) noexcept;
 
 /// Empty when the fixture is usable, and otherwise why it is not — for the patch editor to
-/// show. Same policy as `trigger::Rule::problem`: an invalid fixture is held, edited and
-/// saved, and only refuses to be driven.
+/// show, and nothing else reads it. A fixture with a problem is held, edited and saved, as an
+/// invalid rule is (`trigger::Rule::problem`), **and still driven as far as it can be**, which a
+/// rule is not: those of its channels inside its universe, and its movement limits put the right
+/// way round. Only `enabled` takes a fixture out of the show.
 std::string problemWith(const Fixture& fixture);
 
 /// The bits for `aims` within `patch` — each a fixture's id or a group's label, contributing

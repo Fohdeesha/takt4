@@ -742,7 +742,12 @@ private:
         }
         if (templates_ != nullptr && !candidates_.empty()) {
             // Last template first: OFL builds its channels in template order into one object,
-            // so the last of two that resolve to one key is the one it keeps.
+            // so the last of two that resolve to one key is the one it keeps. **In the keys'
+            // sorted order, here** — a JSON object is a `std::map` in nlohmann, and its own order
+            // is not kept — so where two templates resolve to one key, this keeps the one whose key
+            // sorts last, which is OFL's only when the file wrote them in sorted order. (The
+            // pixel groups' order is recorded as the file is read, `groupOrder`; the templates'
+            // is not.)
             const auto items = templates_->items();
             std::vector<std::pair<std::string, const json*>> list;
             for (const auto& [templateKey, channel] : items) {

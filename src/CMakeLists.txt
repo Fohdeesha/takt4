@@ -17,8 +17,8 @@ function(takt4_version_resource target file description)
 endfunction()
 
 # takt4-cli: the development console. Built in every configuration including UI-less ones, and
-# attached to every release beside the app. Its allocation guard is on in Debug so a real-time
-# violation found on the bench aborts rather than hides.
+# tested by CI, but not released — a release is the app alone. Its allocation guard is on in Debug
+# so a real-time violation found on the bench aborts rather than hides.
 add_executable(takt4-cli cli/annotate.cpp cli/annotate.hpp cli/args.hpp cli/console.hpp
                          cli/follow.cpp cli/follow.hpp cli/main.cpp cli/midi_in.cpp
                          cli/midi_in.hpp cli/prolink_watch.cpp cli/prolink_watch.hpp)
@@ -31,8 +31,7 @@ endif()
 # `beats` needs a weight set and `track` a state space. A bare name that is not the built-in
 # one is looked up in the source tree, which only a bench has; the built-in set and the
 # default state space come from the copies compiled into the binary wherever the assets are
-# built (every full build, which is what ships), so the console that goes out with a release
-# works on any machine. A core-only build has no assets and reads the source tree for everything.
+# built (every full build), so a console copied out of a build works on any machine. A core-only build has no assets and reads the source tree for everything.
 target_compile_definitions(takt4-cli PRIVATE
   "TAKT4_WEIGHTS_DIR=\"${PROJECT_SOURCE_DIR}/assets/weights\""
   "TAKT4_STATESPACE_DIR=\"${PROJECT_SOURCE_DIR}/assets/statespace\""

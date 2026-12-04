@@ -578,7 +578,7 @@ void RulesController::pickColorMode(int index) {
     publishSelected();
 }
 
-std::optional<std::pair<int, int>> RulesController::slotRange(int slot) noexcept {
+std::optional<std::pair<int, int>> RulesController::slotRange(int slot) {
     // What the whole of this slot's range *is*, for the slots where that is a fact rather than
     // a preference: a DMX level is a byte and a pan is a percentage of the fixture's own
     // window. Nothing for an OSC segment or a MIDI value, where the operator's range is the
@@ -587,35 +587,25 @@ std::optional<std::pair<int, int>> RulesController::slotRange(int slot) noexcept
     if (rule == nullptr || rule->sendKind != trigger::Message::Kind::Dmx || slot < 0) {
         return std::nullopt;
     }
+    // By the slot's role in the one walk of the slots (`trigger::slotLayout`), rather than a walk
+    // of its own beside it that had to be kept in step by hand.
+    const std::vector<trigger::Slot> layout = trigger::slotLayout(*rule);
     const auto index = static_cast<std::size_t>(slot);
-    std::size_t at = 0;
-    if (dmx::takesRole(rule->dmx.effect)) {
-        if (index == at) {
-            return std::pair{0, 255};
-        }
-        ++at;
+    if (index >= layout.size()) {
+        return std::nullopt;
     }
-    if (dmx::takesColor(rule->dmx.effect)) {
-        if (rule->dmx.colorMode == trigger::ColorMode::Mix) {
-            if (index >= at && index < at + 3) {
-                return std::pair{0, 255};
-            }
-            at += 3;
-        } else {
-            ++at; // the palette, which is a list of colors and has no range
-        }
-    }
-    // A clip, then its intensity: the clip's range is the operator's, the intensity a byte.
-    if (dmx::takesClip(rule->dmx.effect)) {
-        if (index == at + 1) {
-            return std::pair{0, 255};
-        }
-        at += 2;
-    }
-    if (rule->dmx.effect == dmx::EffectKind::Position && index >= at && index < at + 2) {
+    switch (layout[index].role) {
+    case trigger::SlotRole::Level: // a role's level, or a clip's intensity
+    case trigger::SlotRole::Red:
+    case trigger::SlotRole::Green:
+    case trigger::SlotRole::Blue:
+        return std::pair{0, 255};
+    case trigger::SlotRole::Pan:
+    case trigger::SlotRole::Tilt:
         return std::pair{0, 100};
+    default:
+        return std::nullopt; // a palette is a list of colors, and a clip's range is the operator's
     }
-    return std::nullopt;
 }
 
 trigger::Generator::Config* RulesController::paletteConfig() noexcept {

@@ -514,7 +514,7 @@ private:
     /// The whole range this slot's value can take, where that is a fact about the value rather
     /// than the operator's choice: a DMX level is a byte, a pan is a percentage. Nothing for an
     /// OSC segment or a MIDI value. What a slot switched to shuffle seeds its range from.
-    std::optional<std::pair<int, int>> slotRange(int slot) noexcept;
+    std::optional<std::pair<int, int>> slotRange(int slot);
     /// The THEN SEND rows, and the list of kinds this rule's send kind allows one to be.
     void publishFollowUps();
     /// The line each section's heading reads while it is folded — what it holds — for the rule

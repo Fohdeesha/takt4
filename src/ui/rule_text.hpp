@@ -41,7 +41,7 @@ std::optional<std::pair<double, double>> readRange(std::string_view text) noexce
 std::int32_t clampedInt(double value) noexcept;
 
 /// What a number box's keystrokes say it holds. The markup has already clamped it and spelled
-/// it as a whole number (`NumberBox::typed`), so anything else is a box nobody meant.
+/// it as a whole number (`Count::typed`), so anything else is a box nobody meant.
 std::optional<int> typedNumber(std::string_view text) noexcept;
 
 /// One entry of a list an operator typed.

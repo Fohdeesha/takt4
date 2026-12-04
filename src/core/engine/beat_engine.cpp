@@ -160,9 +160,11 @@ void BeatEngine::start() {
     havePrevious_ = false;
     quietFrames_ = 0;
     noSignal_ = false;
-    // Anything posted while the engine was stopped applies to the run about to start, not
-    // to the one that ended: a latency offset set on a settings screen has to survive the
-    // operator then pressing start. The reset above clears tracking state, never options.
+    // What was posted while the engine was stopped has been applied already, by `stop` above,
+    // to the run that ended: the reset keeps what of it is a setting — a latency offset set on a
+    // settings screen survives the operator then pressing start, since a reset clears tracking
+    // state and never options — and lets go of the rest, a tempo hold with the pin. Anything
+    // posted since `stop` returned applies here, to the run about to start.
     applyCommands();
     state_.publish(tempo_.state());
     onsets_ = 0;
