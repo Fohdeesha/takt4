@@ -685,6 +685,37 @@ TEST_CASE("the reports of old crashes are kept to the newest ten of each", "[ui]
     CHECK(std::filesystem::exists(dir.path() / "takt4-crash-notes.txt"));
 }
 
+TEST_CASE("pruning the reports copes with a file whose name the code page cannot spell",
+          "[ui][crash]") {
+    // The folder is takt4's own — a download opened where it landed — and `path::string()` throws
+    // on Windows for a name its code page cannot spell. Pruning read every name that way, at every
+    // launch, so takt4 beside such a file crashed before its window opened, and again on the crash
+    // dialog's restart. takt4's manifest makes the code page UTF-8 on Windows 10 1903 and later, so
+    // there it takes a name UTF-8 cannot spell either: one with half a UTF-16 surrogate pair, which
+    // NTFS allows. On 1809 — LTSC 2019, a common show-PC build — the manifest is ignored, and
+    // "ライブ.mp3" beside the exe was enough.
+    const takt4::test::TempDir dir;
+    for (const char8_t* name : {u8"ライブ.mp3", u8"Mix Москва.wav", u8"Lista łódź.txt", u8"ok ✓.txt",
+                                u8"takt4-crash-✓.dmp"}) {
+        std::ofstream(dir.path() / std::filesystem::path(name)) << "x";
+    }
+#if defined(_WIN32)
+    const std::filesystem::path lone = dir.path() / std::wstring(L"half \xD800 a pair.wav");
+    std::ofstream(lone) << "x";
+    REQUIRE(std::filesystem::exists(lone));
+#endif
+    for (int i = 1; i <= 12; ++i) {
+        char stamp[32] = {};
+        std::snprintf(stamp, sizeof stamp, "202610%02d-120000", i);
+        std::ofstream(dir.path() / (std::string("takt4-crash-") + stamp + ".dmp")) << "x";
+    }
+    REQUIRE_NOTHROW(CrashReport::pruneReports(dir.path()));
+    // Eleven of its own kind besides the oddly named one, sorted by name, newest kept.
+    CHECK(filesIn(dir.path(), L".dmp").size() == 10);
+    CHECK(std::filesystem::exists(dir.path() / std::filesystem::path(u8"ライブ.mp3")));
+    CHECK(std::filesystem::exists(dir.path() / std::filesystem::path(u8"ok ✓.txt")));
+}
+
 TEST_CASE("a log left by an unclean session is found once and kept", "[ui][crash]") {
     const takt4::test::TempDir dir;
     // Nothing there: a clean last session.

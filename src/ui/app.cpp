@@ -86,7 +86,11 @@ int run() {
     CrashReport::install(home, environment("TAKT4_NO_CRASH_DIALOG").empty()
                                    ? CrashReport::kAfterCrashOption
                                    : std::string_view{});
-    CrashReport::pruneReports(home);
+    // Housekeeping, and never the reason takt4 will not open.
+    try {
+        CrashReport::pruneReports(home);
+    } catch (...) {
+    }
     // Full speed whether the window is in front, behind or minimised — see `rt::keepFullSpeed`.
     (void)rt::keepFullSpeed();
 

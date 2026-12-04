@@ -1,5 +1,7 @@
 #include "ui/crash_report.hpp"
 
+#include "core/io/utf8.hpp"
+
 #include <algorithm>
 #include <fstream>
 #include <iterator>
@@ -472,7 +474,10 @@ void CrashReport::pruneReports(const std::filesystem::path& directory, std::size
     std::error_code error;
     for (std::filesystem::directory_iterator it(directory, error), end; !error && it != end;
          it.increment(error)) {
-        const std::string name = it->path().filename().string();
+        // **Not `path::string()`**, which throws on Windows for a name the ANSI code page cannot
+        // spell: the folder is the exe's own, and a download opened beside "ライブ.mp3" crashed
+        // here at every launch — the crash dialog's restart included (`io::pathText`).
+        const std::string name = io::pathText(it->path().filename());
         if (name.rfind("takt4-crash-", 0) == 0 && it->path().extension() == ".dmp") {
             dumps.push_back(it->path());
         } else if (name.rfind("takt4-unclean-", 0) == 0 && it->path().extension() == ".log") {
