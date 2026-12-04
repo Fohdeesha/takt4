@@ -175,6 +175,10 @@ public:
     /// of messages, not thousands, and something has gone wrong upstream if it holds more.
     std::size_t pending() const noexcept { return pending_.size(); }
     std::uint64_t dropped() const noexcept { return dropped_; }
+    /// Datagrams that were waiting for a target deleted, switched off or told to stop taking the
+    /// namespace — dropped because that is what was asked, which is not a queue too full and is
+    /// not counted with one (`dropped`).
+    std::uint64_t discarded() const noexcept { return discarded_; }
 
     /// Removes every target, and forgets what was last published with them.
     ///
@@ -396,6 +400,7 @@ private:
     double now_ = 0.0;
     double offsetSeconds_ = 0.0;
     std::uint64_t dropped_ = 0;
+    std::uint64_t discarded_ = 0;
 
     // What was last published, so an unchanged value is not resent between beats.
     double lastBpm_ = -1.0;

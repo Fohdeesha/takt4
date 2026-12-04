@@ -82,8 +82,8 @@ public:
     /// The tempi a reading may have: Link's own range, the widest any source followed carries.
     static constexpr double kMinBpm = 20.0;
     static constexpr double kMaxBpm = 999.0;
-    /// No two beats closer than this: 1000 BPM, past any grid an operator's ×2 makes of a tempo a
-    /// source has.
+    /// No two beats closer than this: 1000 BPM, past any grid the operator's ×2 can make of a
+    /// source's tempo (`redouble`, which stops at `kMaxBpm`).
     static constexpr std::int64_t kLeastBeatMicros = 60'000;
     /// A tempo that moves by more than this share between two readings — a DJ halving the Link
     /// session — starts the beats' own rate (`TempoState::beatsBpm`) again: the gaps before it are
@@ -98,7 +98,12 @@ public:
     void reset(Options options) noexcept;
     const Options& options() const noexcept { return options_; }
 
-    /// The operator's ÷2 and ×2 — at once, from the reading after. Bounded at `kMaxOctaveShift`.
+    /// The operator's ÷2 and ×2 — at once, from the reading after. Bounded at `kMaxOctaveShift`,
+    /// and ×2 by `kMaxBpm` too: it never takes the grid past it at the source's tempo, and a
+    /// source that speeds up under a doubling has it stepped back as ÷2 would. ×2 twice over a
+    /// 300 BPM source asked for a beat every 50 ms, closer than `kLeastBeatMicros`: every other
+    /// crossing was refused, the beats went out at 600 while `gridBpm` and the MIDI clock said
+    /// 1200, and with the odd ones sent, beat 1 never went at all.
     void halve() noexcept;
     void redouble() noexcept;
     /// DOWNBEAT: the published beat nearest the press starts the bar, taken at the next reading.

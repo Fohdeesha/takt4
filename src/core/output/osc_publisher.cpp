@@ -134,7 +134,9 @@ OscPublisher::setTargets(const std::vector<TargetSpec>& specs) {
         Pending& item = pending_[i];
         if (item.target >= moved.size() || moved[item.target] == kGone ||
             (item.own && !next[moved[item.target]].sendsNamespace)) {
-            ++dropped_;
+            // Asked for, and not a queue too full to take it: counted apart from `dropped_`,
+            // which the window reads as "too many were waiting".
+            ++discarded_;
             continue;
         }
         item.target = moved[item.target];

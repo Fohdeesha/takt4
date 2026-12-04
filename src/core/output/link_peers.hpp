@@ -83,6 +83,11 @@ struct LinkPeer {
 /// beats: asked there, a coasted beat went out that much late. So both are asked on a thread of
 /// the watch's own, and what comes back is taken in by the next `poll`. A node is heard — listed,
 /// and counted by a follower — once the answer about it has come, from when it was first heard.
+///
+/// **`open` makes its own calls where it is called**, which for a follower is that thread, as
+/// its coast begins: a socket, a bind and a join on each interface last heard of. 0.09 to 0.14 ms
+/// with ten interfaces up, most of them virtual (measured 2026-12-04) — a tenth of a round, and
+/// not worth a thread's hand-over.
 class LinkPeerWatch final : public timing::LinkListener {
 public:
     /// Whether an announcement from `address`:`port` left from a socket of this process. Empty

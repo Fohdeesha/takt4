@@ -46,7 +46,8 @@ void BeatGrid::halve() noexcept {
 }
 
 void BeatGrid::redouble() noexcept {
-    if (octaveShift_ >= kMaxOctaveShift) {
+    if (octaveShift_ >= kMaxOctaveShift ||
+        (lastSourceBpm_ > 0.0 && lastSourceBpm_ * std::ldexp(1.0, octaveShift_ + 1) > kMaxBpm)) {
         return;
     }
     ++octaveShift_;
@@ -273,6 +274,10 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         forgetRate();
     }
     lastSourceBpm_ = grid->bpm;
+    // A doubling the source's tempo has since taken past `kMaxBpm`, stepped back as ÷2 steps it.
+    while (octaveShift_ > 0 && grid->bpm * scale() > kMaxBpm) {
+        halve();
+    }
 
     const double scaled = scale();
     const double bpm = grid->bpm * scaled;

@@ -1635,7 +1635,7 @@ void OutputRunner::sendRemoteStatus(double now) {
             logLinesInWindow_ = 0;
         }
         const auto room = static_cast<std::size_t>(kLogLinesPerSecond - logLinesInWindow_);
-        for (const remote::LogLine& line : logs_->take(room)) {
+        for (const remote::LogLine& line : logs_->tryTake(room)) {
             ++logLinesInWindow_;
             osc.sendNow(remote::logMessage(prefix, line));
         }

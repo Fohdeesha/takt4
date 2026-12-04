@@ -79,6 +79,18 @@ std::vector<LogLine> LogQueue::take(std::size_t most) {
     return out;
 }
 
+std::vector<LogLine> LogQueue::tryTake(std::size_t most) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) {
+        return {};
+    }
+    const std::size_t count = std::min(most, queue_.size());
+    const auto end = queue_.begin() + static_cast<std::ptrdiff_t>(count);
+    std::vector<LogLine> out(std::make_move_iterator(queue_.begin()), std::make_move_iterator(end));
+    queue_.erase(queue_.begin(), end);
+    return out;
+}
+
 std::uint64_t LogQueue::dropped() const {
     const std::lock_guard<std::mutex> lock(mutex_);
     return dropped_;

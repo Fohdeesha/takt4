@@ -848,6 +848,9 @@ TEST_CASE("an edit to the targets keeps what is queued for the ones that stay", 
         publisher.flushDue();
         CHECK(media.receive().empty());
         CHECK(other.receive().empty());
+        // As asked: not a queue too full, which the window would say was the reason.
+        CHECK(publisher.discarded() == 1);
+        CHECK(publisher.dropped() == 0);
     }
 }
 

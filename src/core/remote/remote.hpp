@@ -228,10 +228,17 @@ public:
     void push(LogLine line);
     /// The oldest `most` lines, taken off the queue; the rest wait.
     std::vector<LogLine> take(std::size_t most);
+    /// The same, **never waiting**: nothing while the window holds the queue, pushing a line, and
+    /// the lines go at the next look. What the output thread takes them with — it must never wait
+    /// on the window (`StatusBoard::tryRead`, for the same reason): a window thread put to sleep
+    /// holding the queue held every cue of the output thread's round.
+    std::vector<LogLine> tryTake(std::size_t most);
     /// Lines dropped for a full queue.
     std::uint64_t dropped() const;
 
 private:
+    /// A test's, to hold the queue as the window does while it pushes.
+    friend struct LogQueueHolder;
     mutable std::mutex mutex_;
     std::deque<LogLine> queue_;
     std::uint64_t dropped_ = 0;

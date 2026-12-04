@@ -3,6 +3,7 @@
 #include "support/prolink_capture.hpp"
 #include "support/prolink_sim.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -15,6 +16,7 @@
 #include <vector>
 
 using namespace takt4::timing::prolink;
+using Catch::Approx;
 using takt4::testing::Captured;
 using takt4::testing::ipv4;
 using takt4::testing::loadCapture;
@@ -686,6 +688,56 @@ TEST_CASE("the master's beats are the ones heard, every one at the moment it cam
             }
         }
     }
+}
+
+TEST_CASE("two players set to one number are not taken for one: the first to announce it keeps it",
+          "[prolink]") {
+    // Both say they are player 2, and both play, at 128 and at 140. Taken as one device, each one's
+    // status overwrote the other's and both one's beats were heard; the first to announce the
+    // number keeps it while it goes on announcing, and the other is counted and left out.
+    Rig rig;
+    rig.player.listen(0);
+    const Peer first = player(2, 12);
+    const Peer second = player(2, 22);
+    sim::PlayerState playing;
+    playing.flags = sim::kPlaying | sim::kMaster;
+    playing.playMode = sim::kModePlaying;
+    rig.keepAlive(first);
+    for (int i = 0; i < 8; ++i) {
+        rig.keepAlive(second);
+        rig.feed(Channel::Status, sim::playerStatus(2, playing), first.ip);
+        rig.feed(Channel::Status, sim::playerStatus(2, playing), second.ip);
+        rig.feed(Channel::Beat, sim::beat(2, 128.0, static_cast<std::uint8_t>(i % 4 + 1)),
+                 first.ip);
+        rig.feed(Channel::Beat, sim::beat(2, 140.0, static_cast<std::uint8_t>((i + 2) % 4 + 1)),
+                 second.ip);
+        rig.keepAlive(first);
+        rig.runTo(rig.now + 469 * kMs);
+    }
+    CHECK(rig.player.followed(rig.now) == 2);
+    REQUIRE(rig.player.heard().size() == 8);
+    for (std::size_t i = 0; i < rig.player.heard().size(); ++i) {
+        const VirtualPlayer::Heard& h = rig.player.heard()[i];
+        CHECK(h.bpm == Approx(128.0));
+        CHECK(h.beatInBar == i % 4 + 1);
+    }
+    CHECK(rig.player.numberClashes() == 8 * 3); // each keep-alive, status and beat of the second
+    REQUIRE(rig.player.devices().size() == 1);
+    CHECK(rig.player.devices()[0].ip == first.ip);
+
+    // The first gone, the second has the number: its beats from then on.
+    rig.player.heard().clear();
+    for (int i = 0; i < 16; ++i) {
+        rig.keepAlive(second);
+        rig.feed(Channel::Status, sim::playerStatus(2, playing), second.ip);
+        rig.feed(Channel::Beat, sim::beat(2, 140.0, static_cast<std::uint8_t>(i % 4 + 1)),
+                 second.ip);
+        rig.runTo(rig.now + 429 * kMs);
+    }
+    REQUIRE(rig.player.devices().size() == 1);
+    CHECK(rig.player.devices()[0].ip == second.ip);
+    REQUIRE_FALSE(rig.player.heard().empty());
+    CHECK(rig.player.heard().back().bpm == Approx(140.0));
 }
 
 TEST_CASE("following one player, only that player's beats are heard, master or not", "[prolink]") {

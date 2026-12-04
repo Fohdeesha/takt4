@@ -4294,6 +4294,66 @@ TEST_CASE("the lines the window says go to the monitor five a second, the rest a
     CHECK(logs.dropped() == 3);
 }
 
+namespace takt4::remote {
+
+/// Holds a `LogQueue` as the window does while it pushes a line, for as long as a test likes.
+struct LogQueueHolder {
+    static std::unique_lock<std::mutex> hold(LogQueue& queue) {
+        return std::unique_lock<std::mutex>(queue.mutex_);
+    }
+};
+
+} // namespace takt4::remote
+
+TEST_CASE("the output thread never waits on the window for its log lines", "[output][remote]") {
+    // The window holds the log queue while it pushes a line, and the output thread took the lines
+    // with a plain lock: a window thread put to sleep there held the output thread, and every cue
+    // of that round with it. It takes what it can have now, and the rest at the next look.
+    LoopbackReceiver monitor;
+    Transports::Config config;
+    config.outputs = {monitorTarget(monitor)};
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, config);
+    takt4::remote::StatusBoard board;
+    takt4::remote::LogQueue logs;
+    runner.setRemote(&board, &logs);
+    board.publish(takt4::remote::Status{});
+    runner.start();
+    waitForHeartbeat(monitor);
+
+    logs.push({"info", "said while the window held the queue"});
+    std::atomic<bool> holding{false};
+    std::atomic<bool> letGo{false};
+    std::thread window([&] {
+        const std::unique_lock<std::mutex> lock = takt4::remote::LogQueueHolder::hold(logs);
+        holding = true;
+        while (!letGo) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+    });
+    while (!holding) {
+        std::this_thread::yield();
+    }
+    const std::uint64_t before = runner.rounds();
+    std::this_thread::sleep_for(std::chrono::milliseconds{300});
+    const std::uint64_t rounds = runner.rounds() - before;
+    letGo = true;
+    window.join();
+    INFO(rounds << " rounds in the 300 ms the queue was held");
+    CHECK(rounds > 150); // a round every millisecond, and none held
+
+    // And the line goes once the window lets go.
+    bool heard = false;
+    for (const Datagram& datagram : datagramsAt(monitor, 1500)) {
+        for (const takt4::testing::OscMsg& message : datagram.messages) {
+            heard = heard || (message.address == "/takt4/status/log" &&
+                              message.args.at(1).s == "said while the window held the queue");
+        }
+    }
+    runner.stop();
+    CHECK(heard);
+}
+
 TEST_CASE("bars are counted from the first locked downbeat after START or no signal, by the rules, "
           "/takt4/bar and the window alike, and /ctl/bar renumbers them",
           "[output][bars]") {

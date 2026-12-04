@@ -201,6 +201,12 @@ public:
     /// Beats dropped as a player's cueing, and conflicts that cost a number, since construction.
     std::uint64_t cueBeatsDropped() const noexcept { return cueDropped_; }
     std::uint64_t numbersLost() const noexcept { return numbersLost_; }
+    /// **One address to a number**: keep-alives, statuses and beats for a number another address
+    /// holds, left out, since construction. Two players set to the same number both say it, and
+    /// taken as one device their statuses and beats were each other's — master and playing
+    /// flipping, a new grid placed at each phase flip. The address that announced the number first
+    /// keeps it while it goes on announcing; another has it once that one has gone.
+    std::uint64_t numberClashes() const noexcept { return clashes_; }
 
 private:
     Device* find(std::uint8_t number) noexcept;
@@ -211,8 +217,13 @@ private:
     }
     void announce(const AnnouncePacket& packet, std::uint32_t from, std::int64_t at,
                   std::uint32_t via);
-    void status(const StatusPacket& packet, std::int64_t at);
-    void beat(const BeatPacket& packet, std::int64_t at);
+    void status(const StatusPacket& packet, std::uint32_t from, std::int64_t at);
+    void beat(const BeatPacket& packet, std::uint32_t from, std::int64_t at);
+    /// Whether a status or beat for `device` from `from` is another address's, holding a number
+    /// that one announced first (`numberClashes`).
+    bool fromAnother(const Device& device, std::uint32_t from) const noexcept {
+        return device.ip != 0 && from != device.ip;
+    }
     /// Claims the next number nothing uses, from the first stage — or says there is none.
     void claimNext(std::int64_t now);
     bool numberUsed(std::uint8_t number, std::int64_t now) const noexcept;
@@ -260,6 +271,7 @@ private:
     std::vector<Datagram> outbox_;
     std::vector<Heard> heard_;
     std::uint64_t cueDropped_ = 0;
+    std::uint64_t clashes_ = 0;
     std::uint64_t numbersLost_ = 0;
 };
 

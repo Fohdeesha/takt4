@@ -93,14 +93,14 @@ void VirtualPlayer::receive(Channel channel, std::span<const std::uint8_t> datag
     case Channel::Beat: {
         BeatPacket packet;
         if (parseBeat(datagram, packet)) {
-            beat(packet, at);
+            beat(packet, from, at);
         }
         break;
     }
     case Channel::Status: {
         StatusPacket packet;
         if (parseStatus(datagram, packet)) {
-            status(packet, at);
+            status(packet, from, at);
         }
         break;
     }
@@ -117,9 +117,17 @@ void VirtualPlayer::announce(const AnnouncePacket& packet, std::uint32_t from, s
         if (packet.device == 0) {
             return;
         }
+        const std::uint32_t address = packet.ip != 0 ? packet.ip : from;
         Device& device = deviceFor(packet.device, at);
+        // Another address announcing a number one still holds: see `numberClashes`. (Not the
+        // number takt4 is claiming or holds, which the conflicts below are about.)
+        if (!mine && device.ip != 0 && device.ip != address &&
+            at - device.announcedAt <= options_.goneMicros) {
+            ++clashes_;
+            return;
+        }
         device.name = packet.name;
-        device.ip = packet.ip != 0 ? packet.ip : from;
+        device.ip = address;
         device.mac = packet.mac;
         if (via != 0) {
             device.via = via;
@@ -198,11 +206,15 @@ void VirtualPlayer::announce(const AnnouncePacket& packet, std::uint32_t from, s
     }
 }
 
-void VirtualPlayer::status(const StatusPacket& packet, std::int64_t at) {
+void VirtualPlayer::status(const StatusPacket& packet, std::uint32_t from, std::int64_t at) {
     if (packet.device == 0) {
         return;
     }
     Device& device = deviceFor(packet.device, at);
+    if (fromAnother(device, from)) {
+        ++clashes_;
+        return;
+    }
     if (device.kind == DeviceKind::Unknown) {
         device.kind = packet.mixer ? DeviceKind::Mixer : DeviceKind::Player;
         device.name = packet.name;
@@ -217,11 +229,15 @@ void VirtualPlayer::status(const StatusPacket& packet, std::int64_t at) {
     device.statusAt = at;
 }
 
-void VirtualPlayer::beat(const BeatPacket& packet, std::int64_t at) {
+void VirtualPlayer::beat(const BeatPacket& packet, std::uint32_t from, std::int64_t at) {
     if (packet.device == 0) {
         return;
     }
     Device& device = deviceFor(packet.device, at);
+    if (fromAnother(device, from)) {
+        ++clashes_;
+        return;
+    }
     device.beatAt = at;
     device.heardBeat = true;
     if (packet.device != followed(at)) {

@@ -740,6 +740,64 @@ TEST_CASE("no two followed beats go out closer than 60 ms", "[timing][follow]") 
     }
 }
 
+TEST_CASE("x2 never takes a followed grid past 999 BPM, and its beats are the grid it says",
+          "[timing][follow]") {
+    // ×2 twice over a 300 BPM source asked for a beat every 50 ms, closer than any two beats may
+    // go out: every other crossing was refused, so the beats went at 600 while `gridBpm`, and the
+    // MIDI clock with it, said 1200 — and with the odd crossings the ones sent, beat 1 never went
+    // and no bar was counted. The doubling stops where the grid would pass 999 BPM.
+    const double zero = static_cast<double>(kStart) + 900.0;
+    const auto at = [zero](double bpm) {
+        return [zero, bpm](std::int64_t when) { return onGrid(when, bpm, zero); };
+    };
+    // Every beat a quarter of a 600 BPM grid apart, said to be one, and a downbeat every fourth.
+    const auto onSixHundred = [](const BeatGrid& grid, const std::vector<Sent>& sent) {
+        CHECK(grid.state().gridBpm == Approx(600.0));
+        REQUIRE(sent.size() >= 20);
+        std::size_t downbeats = 0;
+        for (std::size_t i = 1; i < sent.size(); ++i) {
+            CHECK(sent[i].beat.hostMicros - sent[i - 1].beat.hostMicros ==
+                  Approx(100000.0).margin(1500.0));
+            CHECK(sent[i].beat.event.gridBpm == Approx(600.0));
+            CHECK(sent[i].beat.event.beatInBar == sent[i - 1].beat.event.beatInBar % 4 + 1);
+            downbeats += sent[i].beat.event.downbeat ? 1 : 0;
+        }
+        CHECK(downbeats >= (sent.size() - 1) / 4);
+    };
+    SECTION("pressed twice while following a 300 BPM source: the second does nothing at all") {
+        BeatGrid grid;
+        std::int64_t now = kStart;
+        drive(grid, at(300.0), now, kStart + kSecond);
+        grid.redouble();
+        drive(grid, at(300.0), now, now + 2 * kSecond);
+        REQUIRE(grid.state().beatsBpm == Approx(600.0).epsilon(0.01));
+        // Not even the rate the beats go out at forgotten, as a ×2 that took would forget it.
+        grid.redouble();
+        drive(grid, at(300.0), now, now + 5000);
+        CHECK(grid.state().beatsBpm == Approx(600.0).epsilon(0.01));
+        onSixHundred(grid, drive(grid, at(300.0), now, now + 3 * kSecond));
+    }
+    SECTION("pressed twice before a source, which then comes at 300 BPM") {
+        BeatGrid grid;
+        grid.redouble();
+        grid.redouble();
+        std::int64_t now = kStart;
+        drive(grid, at(300.0), now, kStart + kSecond);
+        onSixHundred(grid, drive(grid, at(300.0), now, now + 3 * kSecond));
+    }
+    SECTION("doubled twice at 240 BPM, the source then speeding up to 300") {
+        BeatGrid grid;
+        std::int64_t now = kStart;
+        drive(grid, at(240.0), now, kStart + kSecond);
+        grid.redouble();
+        grid.redouble();
+        drive(grid, at(240.0), now, now + kSecond);
+        CHECK(grid.state().gridBpm == Approx(960.0));
+        drive(grid, at(300.0), now, now + kSecond);
+        onSixHundred(grid, drive(grid, at(300.0), now, now + 3 * kSecond));
+    }
+}
+
 TEST_CASE("a followed grid moved back across the beat just sent does not send it again",
           "[timing][follow]") {
     // A Link peer that moves the phase back by 0.4 to 0.5 of a beat — an older takt4 on another
