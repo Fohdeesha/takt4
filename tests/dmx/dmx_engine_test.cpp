@@ -1153,3 +1153,304 @@ TEST_CASE("an LED par's colour and brightness go back as parked", "[dmx][engine]
         CHECK(at(engine, 0, 1) == 255);
     }
 }
+
+namespace {
+
+/// A flash of the dimmer from full to nothing over `seconds`, as the editor's default flash is.
+Payload dimmerFlash(double seconds = 0.4) {
+    Payload flash;
+    flash.kind = EffectKind::Flash;
+    flash.role = Role::Dimmer;
+    flash.level = 255;
+    flash.base = 0;
+    flash.curve = Curve::Linear;
+    flash.durationSeconds = static_cast<float>(seconds);
+    return flash;
+}
+
+/// IDENTIFY's flashes, as the patch editor posts them: every emitter the fixture has and then
+/// the dimmer, each from full back to wherever it was. Nobody's.
+void identify(DmxEngine& engine, double now) {
+    for (const Role role : {Role::Red, Role::Green, Role::Blue, Role::Dimmer}) {
+        Payload flash;
+        flash.kind = EffectKind::Flash;
+        flash.role = role;
+        flash.level = 255;
+        flash.baseIsCurrent = true;
+        flash.curve = Curve::EaseIn;
+        flash.durationSeconds = 1.0f;
+        engine.start(0b1, flash, now);
+    }
+}
+
+/// The highest of a par's three colour channels at 1-3.
+int brightest(const DmxEngine& engine) {
+    return std::max({at(engine, 0, 1), at(engine, 0, 2), at(engine, 0, 3)});
+}
+
+} // namespace
+
+TEST_CASE("a par with no dimmer goes back to dark when the dimmer rule that lit it lets go",
+          "[dmx][engine][release]") {
+    // A dimmer aimed at a par with no colour lights it white — and that white was nobody's. Muted,
+    // switched off or deleted, the rule gave back its intensity, which is parked at full, and left
+    // the white: the par faded up to 255,255,255 and stayed there until STOP. The default rig — an
+    // RGB par and a flash on the dimmer — did it at every mute.
+    DmxEngine engine;
+    engine.setPatch({rgb("par", 1)});
+
+    SECTION("dark between flashes, muted: dark, and never lit on the way") {
+        engine.start(0b1, dimmerFlash(), 0.0, "flash");
+        REQUIRE(brightest(engine) == 255);
+        engine.tick(0.5);
+        REQUIRE(brightest(engine) == 0);
+        engine.release(only("flash"), 1.0);
+        for (double t = 1.0; t <= 1.0 + 2.0 * DmxEngine::kReleaseSeconds; t += 0.025) {
+            engine.tick(t);
+            INFO("t = " << t);
+            REQUIRE(brightest(engine) == 0);
+        }
+        engine.tick(60.0);
+        CHECK(brightest(engine) == 0);
+        CHECK(engine.running() == 0);
+    }
+
+    SECTION("lit when muted: it fades straight down to dark, never brighter on the way") {
+        engine.start(0b1, level(Role::Dimmer, 255), 0.0, "dim");
+        engine.tick(0.1);
+        REQUIRE(brightest(engine) == 255);
+        engine.release(only("dim"), 1.0);
+        int was = 255;
+        for (double t = 1.0; t <= 1.0 + 2.0 * DmxEngine::kReleaseSeconds; t += 0.025) {
+            engine.tick(t);
+            INFO("t = " << t);
+            REQUIRE(brightest(engine) <= was);
+            was = brightest(engine);
+        }
+        CHECK(was == 0);
+    }
+
+    SECTION("half way down a flash when muted: from there to dark, with no glow") {
+        engine.start(0b1, dimmerFlash(1.0), 0.0, "flash");
+        engine.tick(0.5);
+        REQUIRE(brightest(engine) == Catch::Approx(128).margin(1));
+        engine.release(only("flash"), 0.5);
+        int was = brightest(engine);
+        for (double t = 0.5; t <= 0.5 + 2.0 * DmxEngine::kReleaseSeconds; t += 0.025) {
+            engine.tick(t);
+            INFO("t = " << t);
+            REQUIRE(brightest(engine) <= was);
+            was = brightest(engine);
+        }
+        CHECK(was == 0);
+    }
+
+    SECTION("two dimmer rules: the white is the one driving it now's") {
+        engine.start(0b1, dimmerFlash(), 0.0, "a"); // lit it from dark
+        engine.tick(0.5);
+        engine.start(0b1, level(Role::Dimmer, 200), 1.0, "b");
+        engine.tick(1.1);
+        REQUIRE(brightest(engine) == 200);
+        engine.release(only("a"), 2.0); // has nothing any more
+        engine.tick(3.0);
+        CHECK(brightest(engine) == 200);
+        engine.release(only("b"), 4.0);
+        engine.tick(5.0);
+        CHECK(brightest(engine) == 0);
+    }
+
+    SECTION("an IDENTIFY in between does not make the white anybody's to keep") {
+        engine.start(0b1, dimmerFlash(), 0.0, "flash");
+        engine.tick(0.5);
+        identify(engine, 1.0);
+        engine.tick(2.5);
+        REQUIRE(brightest(engine) == 0); // back where IDENTIFY found it
+        engine.start(0b1, dimmerFlash(), 3.0, "flash"); // the rule's next beat
+        REQUIRE(brightest(engine) == 255);
+        engine.tick(3.5);
+        engine.release(only("flash"), 4.0);
+        engine.tick(5.0);
+        CHECK(brightest(engine) == 0);
+    }
+
+    SECTION("and a colour rule's colour stays, as a par with a dimmer keeps its colour channels") {
+        engine.start(0b1, dimmerFlash(), 0.0, "flash");
+        engine.tick(0.5);
+        Payload red;
+        red.kind = EffectKind::Color;
+        red.color = Color{255, 0, 0};
+        engine.start(0b1, red, 1.0, "red");
+        engine.release(only("flash"), 2.0);
+        engine.tick(3.0);
+        CHECK(at(engine, 0, 1) == 255); // the red rule's red, at the intensity it is parked at
+        CHECK(at(engine, 0, 2) == 0);
+        CHECK(at(engine, 0, 3) == 0);
+    }
+}
+
+TEST_CASE("a fade on the dimmer of a dark par with none starts from dark", "[dmx][engine]") {
+    // A dark par with no dimmer is colour 0 at intensity 1 — how it starts, and what STOP puts it
+    // back to. The white a dimmer effect gives it was taken at that intensity: a fade in was at
+    // full from its first frame, and a fade out flashed full white before it fell.
+    DmxEngine engine;
+    engine.setPatch({rgb("par", 1)});
+
+    const auto fadeIn = [&](double from) {
+        engine.start(0b1, level(Role::Dimmer, 255, 1.0), from);
+        CHECK(brightest(engine) == 0);
+        engine.tick(from + 0.25);
+        CHECK(brightest(engine) == Catch::Approx(64).margin(1));
+        engine.tick(from + 0.5);
+        CHECK(brightest(engine) == Catch::Approx(128).margin(1));
+        engine.tick(from + 1.0);
+        CHECK(brightest(engine) == 255);
+    };
+
+    SECTION("a fade in rises from nothing") {
+        fadeIn(0.0);
+    }
+
+    SECTION("and so it does after a STOP") {
+        fadeIn(0.0);
+        engine.blackout(2.0);
+        REQUIRE(brightest(engine) == 0);
+        fadeIn(3.0);
+    }
+
+    SECTION("a fade out on a dark par stays dark") {
+        engine.start(0b1, level(Role::Dimmer, 0, 1.0), 0.0);
+        for (double t = 0.0; t <= 1.0; t += 0.05) {
+            engine.tick(t);
+            INFO("t = " << t);
+            REQUIRE(brightest(engine) == 0);
+        }
+    }
+
+    SECTION("a pulse from wherever it is starts from dark") {
+        Payload pulse;
+        pulse.kind = EffectKind::Pulse;
+        pulse.role = Role::Dimmer;
+        pulse.level = 255;
+        pulse.baseIsCurrent = true;
+        pulse.cycles = 1.0f;
+        pulse.durationSeconds = 1.0f;
+        engine.start(0b1, pulse, 0.0);
+        CHECK(brightest(engine) == 0);
+        engine.tick(0.5);
+        CHECK(brightest(engine) == 255);
+        engine.tick(1.0);
+        CHECK(brightest(engine) == 0);
+    }
+}
+
+TEST_CASE("a second TEST, or IDENTIFY, over a TEST puts back where the channel was before it",
+          "[dmx][engine]") {
+    // A hold puts back what the channel had when it was taken — and a second TEST within the first
+    // one's three seconds took the first test's level for that, as did IDENTIFY's flashes back to
+    // "wherever it is". The dimmer was left at full when both had let go.
+    DmxEngine engine;
+    engine.setPatch({takt4::dmx::fixtureFromMode("par", 3, 0, 1)}); // dimmer + RGB
+    REQUIRE(at(engine, 0, 1) == 0);
+
+    SECTION("TEST, then TEST again") {
+        engine.holdChannel(0, 1, 255, 3.0, 0.0);
+        engine.tick(1.0);
+        engine.holdChannel(0, 1, 255, 3.0, 1.0);
+        engine.tick(3.5);
+        CHECK(at(engine, 0, 1) == 255); // the second is still holding
+        engine.tick(5.0);
+        CHECK(at(engine, 0, 1) == 0);
+        CHECK(engine.running() == 0);
+    }
+
+    SECTION("TEST, then IDENTIFY") {
+        engine.holdChannel(0, 1, 200, 3.0, 0.0);
+        engine.tick(0.5);
+        Payload flash;
+        flash.kind = EffectKind::Flash;
+        flash.role = Role::Dimmer;
+        flash.level = 255;
+        flash.baseIsCurrent = true;
+        flash.curve = Curve::EaseIn;
+        flash.durationSeconds = 1.0f;
+        engine.start(0b1, flash, 1.0);
+        engine.tick(5.0);
+        CHECK(at(engine, 0, 1) == 0);
+    }
+}
+
+TEST_CASE("a TEST on a laser zone's arm or clip lasts three seconds at most, and no press keeps it "
+          "up longer",
+          "[dmx][engine][liberation]") {
+    namespace liberation = takt4::dmx::liberation;
+    DmxEngine engine;
+    engine.setPatch({liberation::zone("laser 1", 0, 1)});
+    REQUIRE(at(engine, 0, 1) == 0); // Arm, parked disarmed
+
+    SECTION("a hold asked for longer is cut to three seconds") {
+        engine.holdChannel(0, 1, 255, 10.0, 0.0);
+        engine.tick(DmxEngine::kZoneTestSeconds - 0.01);
+        CHECK(at(engine, 0, 1) == 255);
+        engine.tick(DmxEngine::kZoneTestSeconds);
+        CHECK(at(engine, 0, 1) == 0);
+    }
+
+    SECTION("pressed again before it lets go, it still lets go when the first would have") {
+        engine.holdChannel(0, 1, 255, 3.0, 0.0);
+        engine.tick(2.0);
+        engine.holdChannel(0, 1, 255, 3.0, 2.0);
+        engine.tick(2.9);
+        CHECK(at(engine, 0, 1) == 255);
+        engine.tick(3.0);
+        CHECK(at(engine, 0, 1) == 0);
+        engine.holdChannel(0, 4, 255, 3.0, 3.5); // the clip select
+        engine.holdChannel(0, 4, 255, 3.0, 6.0);
+        engine.tick(6.5);
+        CHECK(at(engine, 0, 4) == 0);
+    }
+
+    SECTION("pressed again after it let go, it holds again") {
+        engine.holdChannel(0, 1, 255, 3.0, 0.0);
+        engine.tick(3.0);
+        engine.holdChannel(0, 1, 255, 3.0, 4.0);
+        engine.tick(6.9);
+        CHECK(at(engine, 0, 1) == 255);
+        engine.tick(7.0);
+        CHECK(at(engine, 0, 1) == 0);
+    }
+
+    SECTION("a zone's intensity is a level like any other, and holds as long as asked") {
+        engine.holdChannel(0, 2, 255, 10.0, 0.0);
+        engine.tick(9.0);
+        CHECK(at(engine, 0, 2) == 255);
+    }
+}
+
+TEST_CASE("a TEST on a par with no dimmer shows while a rule animates the par", "[dmx][engine]") {
+    // Such a par is written from its colour and intensity every round either moves, all of its
+    // channels — the one under TEST too, which showed the animation rather than the test level
+    // and read as the wrong channel.
+    DmxEngine engine;
+    engine.setPatch({rgb("par", 1)});
+    Payload red;
+    red.kind = EffectKind::Color;
+    red.color = Color{255, 0, 0};
+    engine.start(0b1, red, 0.0, "red");
+    Payload pulse;
+    pulse.kind = EffectKind::Pulse;
+    pulse.role = Role::Dimmer;
+    pulse.level = 255;
+    pulse.base = 0;
+    pulse.cycles = 4.0f;
+    pulse.durationSeconds = 4.0f;
+    engine.start(0b1, pulse, 0.0, "pulse");
+    engine.holdChannel(0, 2, 200, 1.0, 0.1); // green, which the red par shows at nothing
+    for (const double t : {0.2, 0.35, 0.6, 0.85, 1.05}) {
+        engine.tick(t);
+        INFO("t = " << t);
+        CHECK(at(engine, 0, 2) == 200);
+    }
+    engine.tick(1.2); // let go: the par's own green again, which is none
+    CHECK(at(engine, 0, 2) == 0);
+    CHECK(at(engine, 0, 1) > 0); // and the red still pulsing
+}

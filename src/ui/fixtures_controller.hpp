@@ -144,6 +144,12 @@ public:
     /// really the blue one, and a channel map that is one out is wrong in exactly that way.
     void testChannel(int index);
     void setTestLevel(int level);
+
+    /// PANIC from this window — its button and Escape — as the rule editor's: engaged whatever
+    /// the state, and shown from what was asked for rather than read back a frame late.
+    void panic();
+    /// RELEASE, which appears beside PANIC while it is held.
+    void releasePanic();
     int testLevel() const noexcept { return testLevel_; }
 
     // --- the import ------------------------------------------------------------------------------

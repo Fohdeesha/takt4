@@ -2217,13 +2217,67 @@ TEST_CASE("quitting sends a release held for a delayed output", "[output][trigge
     std::this_thread::sleep_for(std::chrono::milliseconds{150});
     runner.stop();
 
-    int clips = 0;
+    // The release, and not the press: a press sent on the way out was a rule firing as takt4
+    // quit — a clip started and left playing.
+    int presses = 0;
+    int releases = 0;
     for (std::string datagram = server.receive(); !datagram.empty(); datagram = server.receive()) {
         if (datagram.rfind("/clip", 0) == 0) {
-            ++clips;
+            ++(lastInt(datagram) == 0 ? releases : presses);
         }
     }
-    CHECK(clips == 2); // the press and its release, not the press alone
+    CHECK(releases == 1);
+    CHECK(presses == 0);
+}
+
+TEST_CASE("STOP sends no press still waiting out an output's delay, and every release",
+          "[output][trigger][release]") {
+    // STOP sent everything held for an output's offset, presses and all: at the operator's
+    // latency of about 200 ms, a STOP pressed just after a beat sent that beat's clip press —
+    // a Resolume clip started and left playing after STOP, which says nothing fires after it.
+    LoopbackReceiver server;
+    Transports::Config config;
+    takt4::output::OutputTarget media;
+    media.name = "media";
+    media.host = "127.0.0.1";
+    media.port = server.port();
+    media.delaySeconds = 0.4;
+    media.sendsNamespace = false;
+    config.outputs = {media};
+    auto engine = std::make_unique<BeatEngine>(weights(), stateSpace(), particleOptions());
+    OutputRunner runner(*engine, config);
+
+    Rule::Config rule;
+    rule.id = "clip";
+    rule.trigger = takt4::trigger::Trigger::Manual;
+    rule.address = "/clip";
+    rule.value.kind = takt4::trigger::GeneratorKind::Fixed;
+    rule.value.fixed = takt4::trigger::Value::ofInt(1);
+    takt4::trigger::FollowUp release;
+    release.unit = takt4::trigger::DelayUnit::Milliseconds;
+    release.delaySeconds = 0.05;
+    rule.followUps.push_back(release);
+    runner.post(OutputCommand::rules({rule}));
+    runner.start();
+    runner.setTracking(true);
+    REQUIRE(runner.sync());
+    runner.post(OutputCommand::manual());
+    // Past the release's own delay, and well short of the output's: both are held.
+    std::this_thread::sleep_for(std::chrono::milliseconds{150});
+    runner.setTracking(false);
+    REQUIRE(runner.sync());
+
+    int presses = 0;
+    int releases = 0;
+    while (server.ready(700)) {
+        const std::string datagram = server.receive();
+        if (datagram.rfind("/clip", 0) == 0) {
+            ++(lastInt(datagram) == 0 ? releases : presses);
+        }
+    }
+    runner.stop();
+    CHECK(releases == 1);
+    CHECK(presses == 0);
 }
 
 TEST_CASE("STOP leaves the lights out, fires nothing after it and lets go of what is held",
@@ -3249,9 +3303,8 @@ TEST_CASE("a rule that stops sending puts the lights it drove back where they ar
     OutputRunner runner(*engine, zoneBesideLamp());
     runner.start();
     runner.post(OutputCommand::rules({heldClip(), spotsRule(), lampRule()}));
-    runner.post(OutputCommand::testRule("clip"));
-    runner.post(OutputCommand::testRule("spots"));
-    runner.post(OutputCommand::testRule("lamp"));
+    // Fired as their key fires them — not tested, since a TEST's clip is taken off again.
+    runner.post(OutputCommand::manual());
     REQUIRE(runner.sync());
     REQUIRE(spotAndLamp(runner));
 
@@ -3279,9 +3332,8 @@ TEST_CASE("a show loaded puts every light the last one drove back where it is pa
     OutputRunner runner(*engine, zoneBesideLamp());
     runner.start();
     runner.post(OutputCommand::rules({heldClip(), spotsRule(), lampRule()}));
-    runner.post(OutputCommand::testRule("clip"));
-    runner.post(OutputCommand::testRule("spots"));
-    runner.post(OutputCommand::testRule("lamp"));
+    // Fired as their key fires them — not tested, since a TEST's clip is taken off again.
+    runner.post(OutputCommand::manual());
     REQUIRE(runner.sync());
     REQUIRE(spotAndLamp(runner));
 
@@ -3825,8 +3877,9 @@ TEST_CASE("a Note Off a full queue refused leaves the note held, and PANIC still
 
     runner.post(OutputCommand::panic(true));
     CHECK(runner.holds().notes == 0);
-    REQUIRE(cable->size() == 2 * takt4::output::RuleSink::kMaxQueued + 1);
-    CHECK(cable->back() == std::vector<unsigned char>{0x80, 60, 0});
+    // The presses still waiting out the delay are dropped, not sent — nothing fires after PANIC —
+    // and the refused Note Off goes now that there is room.
+    CHECK(*cable == Bytes{{0x80, 60, 0}});
 }
 
 namespace {

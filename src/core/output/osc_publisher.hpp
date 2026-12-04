@@ -66,6 +66,9 @@ namespace takt4::output {
 /// message, on every launch until somebody found the file.
 bool isValidOscPrefix(std::string_view prefix);
 
+/// Whether a rule's message is a press or a release — what `OscPublisher::dropPresses` goes by.
+enum class Gesture : bool { Release, Press };
+
 class OscPublisher {
 public:
     /// The namespace prefix, so a second instance on the same network can be told apart.
@@ -147,8 +150,13 @@ public:
     void flushDue();
     /// Sends everything waiting, now, whatever it was waiting for. For a PANIC and a stop: a
     /// release held back for a delayed target is still a release, and a rig told to halt must
-    /// not be left latched on until the next Start.
+    /// not be left latched on until the next Start. Called after `dropPresses`.
     void flushAll();
+    /// **Forgets every rule's press still waiting out its target's delay**, and keeps the rest —
+    /// releases and the namespace's own. For PANIC, STOP and quit, before `flushAll`: a press
+    /// sent then was a rule firing after the button that says nothing fires — a Resolume clip
+    /// started at STOP and left playing.
+    void dropPresses() noexcept;
     /// Sends now everything waiting for the targets on routing bits `outputs`, and keeps the
     /// rest waiting. Before those targets go: `setTargets` drops what is queued for a target
     /// that is gone, and a release is among it.
@@ -237,14 +245,22 @@ public:
     /// `moment` is when the thing the message is about happens — `trigger::Message::moment` —
     /// and each target has it at that moment plus the rig's offset plus its own, or now if that
     /// has already gone. Unset is now.
+    ///
+    /// `gesture` says whether it is a rule's press or a release (`trigger::isPress`): a press
+    /// still waiting out a target's delay when PANIC, STOP or quit comes is forgotten
+    /// (`dropPresses`). Its own type rather than a `bool`, which a moment would convert to.
     void sendAddressTo(std::uint64_t outputs, std::string_view address,
-                       std::optional<double> moment = std::nullopt);
+                       std::optional<double> moment = std::nullopt,
+                       Gesture gesture = Gesture::Release);
     void sendAddressTo(std::uint64_t outputs, std::string_view address, std::int32_t value,
-                       std::optional<double> moment = std::nullopt);
+                       std::optional<double> moment = std::nullopt,
+                       Gesture gesture = Gesture::Release);
     void sendAddressTo(std::uint64_t outputs, std::string_view address, float value,
-                       std::optional<double> moment = std::nullopt);
+                       std::optional<double> moment = std::nullopt,
+                       Gesture gesture = Gesture::Release);
     void sendAddressTo(std::uint64_t outputs, std::string_view address, std::string_view value,
-                       std::optional<double> moment = std::nullopt);
+                       std::optional<double> moment = std::nullopt,
+                       Gesture gesture = Gesture::Release);
 
     /// Whether any target is selected by `outputs`. What tells "the rule sent nothing
     /// because it is routed nowhere" from "the rule never fired", which look identical.
@@ -264,12 +280,14 @@ private:
     /// beat the output thread is firing ahead of time now carries that beat's own moment, and
     /// "earlier" means earlier than it; a message about now goes now.
     ///
-    /// `own` is a message of the namespace's, which skips a target that does not take it.
-    void sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own);
+    /// `own` is a message of the namespace's, which skips a target that does not take it. `press`
+    /// is a rule's press, which `dropPresses` forgets rather than sends.
+    void sendPacket(OscMessage& message, std::uint64_t outputs, double moment, bool own,
+                    bool press = false);
     void sendInt(std::string_view address, std::int32_t value, std::uint64_t outputs, double moment,
-                 bool own);
+                 bool own, bool press = false);
     void sendFloat(std::string_view address, float value, std::uint64_t outputs, double moment,
-                   bool own);
+                   bool own, bool press = false);
     /// Sends the state addresses whose value has moved, and remembers them.
     void sendChangedState(double bpm, double confidence, bool locked, std::uint32_t meter,
                           bool force, double moment);
@@ -330,6 +348,8 @@ private:
         bool own = false;
         /// A `/beat/timing`, whose packet is made as it goes: its numbers are about then.
         std::optional<BeatTiming> timing;
+        /// A rule's press: forgotten by `dropPresses`.
+        bool press = false;
     };
     /// When `item` goes, as things are now; never for a target that is gone.
     double dueOf(const Pending& item) const noexcept;

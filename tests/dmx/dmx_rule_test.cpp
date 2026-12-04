@@ -834,9 +834,11 @@ TEST_CASE("the rig a new operator builds actually lights up", "[dmx][trigger]") 
 
     const std::span<const std::uint8_t> levels = transports.dmx().levels(5);
     REQUIRE(!levels.empty());
-    // Half a beat at 120 BPM into a one-beat fade, so it is on its way up rather than at full.
+    // Half a beat at 120 BPM into a one-beat fade, so it is on its way up rather than at full —
+    // from dark: it used to be at full from its first frame.
     transports.dmx().tick(0.25);
     CHECK(levels[69] > 0);
+    CHECK(levels[69] < 255);
     // And at the end of the fade it is full white, which is what "fade the dimmer up" means on
     // a fixture whose brightness is its colour.
     transports.dmx().tick(1.0);

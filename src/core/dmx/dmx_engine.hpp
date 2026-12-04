@@ -101,6 +101,11 @@ public:
     /// `kReleaseSeconds`, and every other channel it held — a laser zone's arm and clip, a gobo —
     /// switches at once. A channel another rule or a hand has driven since is not its any more,
     /// and stays.
+    ///
+    /// **A par with no dimmer whose dimmer rule lit it from dark goes back to dark**: the white
+    /// the dimmer gave it goes back with the intensity (`Virtual::white`), and the two fade as
+    /// one level — straight down from what it shows, with no glow on the way. A par a colour
+    /// rule has coloured keeps that colour, at the full intensity it is parked at.
     void release(const std::function<bool(std::string_view)>& stale, double now);
     /// How long a released rule's lights take to get back to parked.
     static constexpr double kReleaseSeconds = 0.5;
@@ -121,8 +126,20 @@ public:
     /// must not leave a channel somewhere the operator has to remember to undo. Nor is it held
     /// across a re-patch: `setPatch` lets go of it and puts the channel back first — a hold left
     /// running then was a TEST stuck on.
+    ///
+    /// **Where it goes back to is where the channel was before any TEST.** A second TEST on a
+    /// channel still under one, or a flash that returns to "wherever the channel is" (IDENTIFY),
+    /// read the first test's level as where the channel was, and put *that* back: a dimmer left
+    /// at full, a laser zone left armed. Each now takes the level the first hold is keeping.
+    ///
+    /// **A laser zone's arm and clip channels are held `kZoneTestSeconds` at most, and a second
+    /// TEST on one never holds it past the first's end** — a TEST pressed again and again within
+    /// the hold cannot keep a zone armed.
     void holdChannel(PortAddress universe, std::uint16_t channel, std::uint8_t level,
                      double seconds, double now);
+    /// The longest a TEST holds a laser zone's Arm, ClipBank or ClipSelect channel. See
+    /// `holdChannel`.
+    static constexpr double kZoneTestSeconds = 3.0;
 
     /// Stops every effect and **holds the levels where they are** — PANIC: the lights freeze
     /// rather than going dark.
@@ -299,6 +316,14 @@ private:
         std::array<double, kEmitters.size()> color{};
         /// Whether the channels need writing again from the two above.
         bool dirty = false;
+        /// **Whether its colour is the white a dimmer gave it** — a dimmer effect aimed at it while
+        /// it had no colour (`buildFor`'s `addIntensity`) — rather than a colour a rule or a hand
+        /// chose. Such a white belongs with the intensity: it goes back to parked when whoever
+        /// drives the intensity is released (`release`). It was owned by nobody, so muting or
+        /// deleting a dimmer rule brought the intensity back up to full and left the white there:
+        /// a dark par faded up to full white and stayed. Cleared by any colour effect that leaves
+        /// a colour of its own (`claim`), and by everything that takes the colour to parked.
+        bool white = false;
         /// Who drove the intensity (0) and each colour (1 + its `kEmitters` index) last, as
         /// `Buffer::owner` does a channel.
         std::array<std::uint16_t, kEmitters.size() + 1> owner{};
@@ -327,8 +352,16 @@ private:
     void evaluate(const Running& running, double now);
     /// Writes one track's value, to its channel or to its virtual fixture's state.
     void writeTrack(const Track& track, double unit) noexcept;
-    /// Writes every virtual fixture whose state moved to its channels, as color × intensity.
-    void composeVirtuals() noexcept;
+    /// Writes every virtual fixture whose state moved to its channels, as color × intensity —
+    /// **except a channel a TEST is holding at `now`** (`holdChannel`): rewritten every round a
+    /// par animated, a TEST on its red channel showed the animation rather than the test level,
+    /// and read as the wrong channel. Rewritten once the hold lets go (`tick`).
+    void composeVirtuals(double now) noexcept;
+    /// A channel's level as it would stand **without a TEST hold on it**: the level the hold is
+    /// keeping to put back, or the channel as it is. Where "wherever the channel is" is read —
+    /// a fade's start, a flash's base, a second TEST's put-back level — so a TEST's level is
+    /// never taken for where the channel was. `fine` is read as it is (a TEST holds one byte).
+    double hereOf(std::uint32_t buffer, std::uint16_t channel, std::uint16_t fine) const noexcept;
     /// Marks the virtual fixture whose colour `channel` of `buffer` carries, if there is one, to be
     /// written again by `composeVirtuals`.
     void rewriteVirtualOn(std::uint32_t buffer, std::uint16_t channel) noexcept;

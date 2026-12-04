@@ -1234,6 +1234,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         return renderWindow(out, width, height, [&options] {
             auto window = FixturesWindow::create();
             fillFixtures(*window, options.state);
+            window->set_panicked(options.panicked);
             return window;
         });
     }

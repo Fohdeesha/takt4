@@ -8,6 +8,45 @@
 
 namespace takt4::trigger {
 
+namespace {
+
+/// What a message puts on or takes off that a release is owed for: a note — its channel and
+/// number, on its outputs — or a laser zone's clip, on its fixtures.
+enum class Hold : std::uint8_t { None, Note, Clip };
+
+Hold holdOf(const Message& message) noexcept {
+    if (message.kind == Message::Kind::MidiNote || message.kind == Message::Kind::MidiNoteOff) {
+        return Hold::Note;
+    }
+    if (message.kind == Message::Kind::Dmx && message.payload.kind == dmx::EffectKind::Clip) {
+        return Hold::Clip;
+    }
+    return Hold::None;
+}
+
+/// Whether `a` and `b` are about the same hold: one note on one channel, on an output both
+/// reach, or the clip on a fixture both reach.
+bool sameHold(const Message& a, const Message& b) noexcept {
+    const Hold hold = holdOf(a);
+    if (hold == Hold::None || hold != holdOf(b)) {
+        return false;
+    }
+    if (hold == Hold::Note) {
+        return a.channel == b.channel && a.number == b.number && (a.outputs & b.outputs) != 0;
+    }
+    return (a.fixtures & b.fixtures).any();
+}
+
+/// Whether `message` takes its hold off: a Note Off, a Note On at velocity zero, no clip.
+bool letsGoOf(const Message& message) noexcept {
+    return message.kind == Message::Kind::MidiNoteOff ||
+           (message.kind == Message::Kind::MidiNote && message.value == 0) ||
+           (message.kind == Message::Kind::Dmx && message.payload.kind == dmx::EffectKind::Clip &&
+            message.payload.clip == 0);
+}
+
+} // namespace
+
 TriggerEngine::TriggerEngine(Sink& sink) noexcept : sink_(sink) {}
 
 void TriggerEngine::setRules(const std::vector<Rule::Config>& rules, bool fresh) {
@@ -80,8 +119,13 @@ void TriggerEngine::releaseRule(std::string_view id, double now) {
             if (!waiting.press && !waiting.message.gesture) {
                 // Now — but about no earlier moment than its press's, which a target's delay may
                 // still be holding back: a note off sent past its own note on is a note stuck on.
+                // A TEST's release is about its press's own moment, as the output thread times a
+                // hold it lets go of: out at once, or straight behind a press still held back —
+                // timed now, the rig's offset held a muted rule's tested note on that much longer.
                 waiting.message.moment =
-                    std::min(waiting.message.moment, std::max(now, waiting.pressMoment));
+                    waiting.testRelease
+                        ? std::min(waiting.message.moment, waiting.pressMoment)
+                        : std::min(waiting.message.moment, std::max(now, waiting.pressMoment));
                 sending.push_back(std::move(waiting));
             }
             continue; // a held fire is dropped: it has not gone, and now will not
@@ -93,7 +137,7 @@ void TriggerEngine::releaseRule(std::string_view id, double now) {
     }
     pending_.resize(kept);
     for (const Pending& owed : sending) {
-        deliver(owed.message, owed.ruleId, true, {});
+        deliver(owed.message, owed.ruleId, true, {}, owed.testRelease);
     }
 }
 
@@ -195,8 +239,23 @@ bool TriggerEngine::beatSatisfies(const Rule& rule, const Context& context) noex
 }
 
 void TriggerEngine::deliver(const Message& message, std::string_view ruleId, bool followUp,
-                            std::span<const Value> slots) {
-    const bool taken = sink_.sendFrom(message, ruleId);
+                            std::span<const Value> slots, bool testRelease) {
+    // A note or a zone struck again, or let go of, by anything but a TEST's own release: that
+    // TEST's release is not owed there any more (`supersedeTests`).
+    if (!testRelease) {
+        supersedeTests(message);
+    }
+    // The sink is told which it is (`Message::followUp`): a STOP drops a press still waiting out
+    // an output's delay, and sends the releases. Marked where each is made, so this copies only
+    // for one that was not.
+    bool taken = false;
+    if (message.followUp == followUp) {
+        taken = sink_.sendFrom(message, ruleId);
+    } else {
+        Message marked = message;
+        marked.followUp = followUp;
+        taken = sink_.sendFrom(marked, ruleId);
+    }
     ++sent_;
     if (observer_) {
         // After the sink, so what an observer is told about has already gone out. A UI
@@ -284,6 +343,7 @@ void TriggerEngine::queueFollowUps(std::vector<std::pair<double, Message>>& owed
         // after it heard the press. Measuring the release from the round that sends it instead
         // would put it ahead of its own press on a target offset later than the earliest one.
         follow.moment = message.moment + delay;
+        follow.followUp = true;
         Pending waiting;
         waiting.due = due + delay;
         waiting.message = std::move(follow);
@@ -315,7 +375,7 @@ void TriggerEngine::drainDue(double now) {
     pending_.resize(kept);
     for (Pending& waiting : due) {
         if (!waiting.press) {
-            deliver(waiting.message, waiting.ruleId, true, {});
+            deliver(waiting.message, waiting.ruleId, true, {}, waiting.testRelease);
             continue;
         }
         // A held fire goes only while its rule may still fire: one muted while it waited is
@@ -364,7 +424,7 @@ void TriggerEngine::sendFollowUpsAbout(double moment, std::uint64_t beat, double
     }
     pending_.resize(kept);
     for (const Pending& waiting : owed) {
-        deliver(waiting.message, waiting.ruleId, true, {});
+        deliver(waiting.message, waiting.ruleId, true, {}, waiting.testRelease);
     }
 }
 
@@ -376,7 +436,7 @@ void TriggerEngine::flushPending() {
         // The releases, and not a gesture of its own, which is dropped rather than sent early
         // (`Message::gesture`).
         if (!waiting.press && !waiting.message.gesture) {
-            deliver(waiting.message, waiting.ruleId, true, {});
+            deliver(waiting.message, waiting.ruleId, true, {}, waiting.testRelease);
         }
     }
 }
@@ -405,7 +465,7 @@ void TriggerEngine::flushFollowUpsTo(std::uint64_t outputs) {
             if (!waiting.message.gesture) {
                 Message now = waiting.message;
                 now.outputs &= outputs;
-                deliver(now, waiting.ruleId, true, {});
+                deliver(now, waiting.ruleId, true, {}, waiting.testRelease);
             }
             waiting.message.outputs &= ~outputs;
             if (waiting.message.outputs == 0) {
@@ -532,12 +592,14 @@ bool TriggerEngine::test(std::string_view id, const Context& context) {
     if (!dispatch(*rule, context, true)) {
         return false;
     }
-    // **And let go of a moment later, where nothing else will** — see the header. A rule that
-    // cannot fire again on its own has nothing to take a laser's clip off or end a note, and a
-    // beam left in the air by a button that says "test" is a hazard.
-    if (rule->enabled() && !rule->muted() && listening_) {
-        return true;
-    }
+    // **And let go of a moment later, unless the rule's own next press takes over first** — see
+    // the header. A beam left in the air by a button that says "test" is a hazard. It used to be
+    // skipped for a rule that was switched on, not muted and listening, on the reasoning that
+    // such a rule would fire again; but nothing fires before a lock, nor a manual rule until its
+    // key, nor a rule whose conditions do not hold — so a TEST at soundcheck left the zone armed
+    // until STOP. Now it is owed unless the rule owes a release of its own, and dropped when
+    // anything strikes or lets go of the same hold first (`supersedeTests`): a rule firing again
+    // has it back in its own hands, and a hold let go of needs letting go of no more.
     const Rule::Config& config = rule->config();
     const bool note = config.sendKind == Message::Kind::MidiNote;
     const bool clip = config.sendKind == Message::Kind::Dmx &&
@@ -560,16 +622,52 @@ bool TriggerEngine::test(std::string_view id, const Context& context) {
         release.payload.kind = dmx::EffectKind::Clip;
         release.payload.clip = 0;
     }
+    // **Not when the rule owes a release of that hold of its own** — a note off a bar on, a clip
+    // taken off after two beats, from this press or one before it: that is what lets go of it,
+    // as the rule was built.
+    for (const Pending& owed : pending_) {
+        if (owed.ruleId == rule->id() && !owed.press && !owed.testRelease &&
+            !owed.message.gesture && letsGoOf(owed.message) && sameHold(owed.message, release)) {
+            return true;
+        }
+    }
     const double hold = std::max(kTestHoldSeconds, secondsPerBeat(context));
     const double moment = context.moment.value_or(context.now);
     release.moment = moment + hold;
+    release.followUp = true;
     Pending waiting;
     waiting.due = context.now + hold;
     waiting.message = std::move(release);
     waiting.ruleId = rule->id();
     waiting.pressMoment = moment;
+    waiting.testRelease = true;
     pending_.push_back(std::move(waiting));
     return true;
+}
+
+void TriggerEngine::supersedeTests(const Message& message) {
+    const Hold hold = holdOf(message);
+    if (hold == Hold::None) {
+        return;
+    }
+    // Each TEST release narrowed by what this one reaches — the outputs of a note, the fixtures
+    // of a clip — and dropped once nothing is left of it: a note let go of on one of two outputs
+    // is still owed its release on the other.
+    std::erase_if(pending_, [&](Pending& waiting) {
+        if (!waiting.testRelease || holdOf(waiting.message) != hold) {
+            return false;
+        }
+        Message& release = waiting.message;
+        if (hold == Hold::Note) {
+            if (release.channel != message.channel || release.number != message.number) {
+                return false;
+            }
+            release.outputs &= ~message.outputs;
+            return release.outputs == 0;
+        }
+        release.fixtures &= ~message.fixtures;
+        return release.fixtures.none();
+    });
 }
 
 void TriggerEngine::panic(const Context& context) {

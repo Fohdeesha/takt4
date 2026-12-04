@@ -629,6 +629,12 @@ export component FixturesWindow inherits Window {
   /// can see which lamp they are patching.
   callback identify();
 
+  /// **PANIC**, the one every window has: TEST and IDENTIFY drive the lights from here. Engaged
+  /// by the button or Escape, never let go by them (`panic-released`, RELEASE's).
+  in-out property <bool> panicked;
+  callback panic-clicked();
+  callback panic-released();
+
   /// For the tests: the least width the editor's column of sheets asks for, and the width it is
   /// given — a row wider than the pane is cut off at its edge (see `RulesWindow`).
   out property <length> body-least-width: sheets.min-width;
@@ -637,1305 +643,1366 @@ export component FixturesWindow inherits Window {
   private property <bool> none: root.selected < 0;
   private property <int> last-channel: root.address + max(1, root.channels.length) - 1;
 
-  // **Somewhere for a click on nothing to go.** See `FocusSink`: a text box in this window
-  // commits when it loses the keyboard, and a click on a heading, a panel or the space
-  // between two rows used to move the focus nowhere. First in the window, so it is *behind*
-  // everything: what reaches it is a click on nothing.
-  defocus := FocusSink { }
-  TouchArea {
-    clicked => {
-      defocus.take();
+  // The keyboard's resting place, so Escape works the moment the editor opens.
+  forward-focus: defocus;
+
+  // **PANIC from the keyboard**, as the main window and the rule editor have it: Escape. In a text
+  // box Escape leaves the box, and in an open list it closes the list; neither panics anything.
+  // TEST and IDENTIFY drive the lights from here, and Escape here did nothing: the operator had
+  // to find the main window first.
+  keys := FocusScope {
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    key-pressed(event) => {
+      if (event.modifiers.control || event.modifiers.alt || event.modifiers.meta) {
+        return reject;
+      }
+      if (event.text == Key.Escape) {
+        if (!event.repeat) {
+          root.panic-clicked();
+        }
+        return accept;
+      }
+      return reject;
     }
-  }
 
-  VerticalLayout {
-    padding-top: 10px;
-    padding-bottom: 10px;
-    spacing: 0px;
+    // **Somewhere for a click on nothing to go.** See `FocusSink`: a text box in this window
+    // commits when it loses the keyboard, and a click on a heading, a panel or the space
+    // between two rows used to move the focus nowhere. First in the window, so it is *behind*
+    // everything: what reaches it is a click on nothing.
+    defocus := FocusSink { }
+    TouchArea {
+      clicked => {
+        defocus.take();
+      }
+    }
 
-    HorizontalLayout {
-      vertical-stretch: 1;
-      padding-left: 10px;
+    VerticalLayout {
+      padding-top: 10px;
+      padding-bottom: 10px;
       spacing: 0px;
 
-      // --- the list ------------------------------------------------------------------
-      Rectangle {
-        width: root.list-width;
-        horizontal-stretch: 0;
-        background: Wf.sheet;
-        clip: true;
+      HorizontalLayout {
+        vertical-stretch: 1;
+        padding-left: 10px;
+        spacing: 0px;
 
-        VerticalLayout {
-          spacing: 0px;
+        // --- the list ------------------------------------------------------------------
+        Rectangle {
+          width: root.list-width;
+          horizontal-stretch: 0;
+          background: Wf.sheet;
+          clip: true;
 
-          // "fixtures", IMPORT and its +.
-          HorizontalLayout {
-            height: 46px;
-            padding-left: 14px;
-            padding-right: 10px;
-            padding-top: 10px;
-            padding-bottom: 8px;
-            spacing: 6px;
-            Text {
-              text: "fixtures";
-              color: Wf.ink;
-              font-size: 18px;
-              font-weight: 800;
-              letter-spacing: -0.36px;
-              vertical-alignment: center;
-              horizontal-stretch: 1;
-              overflow: elide;
-            }
-            // A fixture from its definition — a GDTF or Open Fixture Library file, or one this
-            // preset has imported before — in the editor's place.
-            Btn {
-              height: 28px;
-              text: "import";
-              accessible-text: "import fixtures from a definition";
-              font-size: 14px;
-              pad: 10px;
-              clicked => {
-                root.import-clicked();
-              }
-            }
-            Btn {
-              width: 28px;
-              height: 28px;
-              text: "+";
-              accessible-text: "add a fixture";
-              font-size: 15px;
-              pad: 0px;
-              clicked => {
-                root.added();
-              }
-            }
-          }
-
-          // What the dots mean, since each is a switch — once there is a dot to mean anything. An
-          // explicit height: an `if` in a vertical layout takes a share of the spare height otherwise.
-          if root.fixtures.length > 0: HorizontalLayout {
-            height: 24px;
-            padding-left: 14px;
-            padding-bottom: 8px;
-            spacing: 6px;
-            alignment: start;
-            VerticalLayout {
-              alignment: center;
-              Rectangle {
-                width: 12px;
-                height: 12px;
-                border-radius: 6px;
-                background: Wf.locked;
-              }
-            }
-            Text {
-              text: "in the show";
-              color: Wf.ink2;
-              font-size: 13px;
-              vertical-alignment: center;
-            }
-            Rectangle { width: 2px; }
-            VerticalLayout {
-              alignment: center;
-              Rectangle {
-                width: 12px;
-                height: 12px;
-                border-radius: 6px;
-                border-width: 2px;
-                border-color: Wf.locked;
-              }
-            }
-            Text {
-              text: "left out — click a dot";
-              color: Wf.ink2;
-              font-size: 13px;
-              vertical-alignment: center;
-              overflow: elide;
-            }
-          }
-
-          Scroller {
-            vertical-stretch: 1;
-            VerticalLayout {
-              padding-left: 8px;
-              padding-right: 8px;
-              spacing: 2px;
-              alignment: start;
-
-              for row[index] in root.fixtures: FixtureLine {
-                entry: row;
-                shown: index == root.selected;
-                pressed => {
-                  // The keyboard back to the window first: a row took nothing, so a box being
-                  // typed in stayed lit over the next fixture, holding what was typed for this one.
-                  defocus.take();
-                  root.picked(index);
-                }
-                dot-clicked(on) => {
-                  defocus.take();
-                  root.enabled-changed(index, on);
-                }
-                copy-clicked => {
-                  defocus.take();
-                  root.duplicated-at(index);
-                }
-                kill-clicked => {
-                  defocus.take();
-                  root.removed-at(index);
-                }
-              }
-            }
-          }
-
-          // The foot: how many, on how many universes, going where.
           VerticalLayout {
-            padding-left: 14px;
-            padding-right: 10px;
-            padding-top: 10px;
-            padding-bottom: 12px;
-            Text {
-              text: root.summary;
-              color: Wf.ink2;
-              font-size: 14px;
-              wrap: word-wrap;
-            }
-          }
-        }
-      }
+            spacing: 0px;
 
-      // The gap between the list and the editor, which drags the list wider or narrower. Not
-      // drawn; the pointer says what it is.
-      Rectangle {
-        width: 10px;
-        horizontal-stretch: 0;
-        TouchArea {
-          mouse-cursor: ew-resize;
-          moved => {
-            if (self.pressed) {
-              root.list-wanted = clamp(root.list-width + (self.mouse-x - self.pressed-x),
-                root.list-min, root.list-max());
-              root.fit-list();
-            }
-          }
-        }
-      }
-
-      // --- the editor ----------------------------------------------------------------
-      VerticalLayout {
-        horizontal-stretch: 1;
-        spacing: 10px;
-
-        // The top row: in the show, its name and group, IDENTIFY — or, with nothing patched, what to
-        // do — and under them, only while there is something to say, the editor's own message.
-        HorizontalLayout {
-          padding-right: 10px;
-          vertical-stretch: 0;
-          Rectangle {
-            background: Wf.sheet;
-
-            VerticalLayout {
-              padding-left: 16px;
-              padding-right: 16px;
+            // "fixtures", IMPORT and its +.
+            HorizontalLayout {
+              height: 46px;
+              padding-left: 14px;
+              padding-right: 10px;
               padding-top: 10px;
-              padding-bottom: 10px;
+              padding-bottom: 8px;
               spacing: 6px;
-
-              // **One place, two contents**: the row of controls, or the note. Both are kept and one
-              // is hidden, rather than built and destroyed — a box being typed in commits a turn of the
-              // event loop after it loses the keyboard, and the last fixture's × would otherwise have
-              // destroyed it first.
-              Rectangle {
-                height: root.none && !root.importing ? 44px : 34px;
-                // The row's least width, which a layout inside a plain rectangle does not pass up on
-                // its own — without it the list would not give way and the row would be cut off.
-                min-width: root.importing ? import-row.min-width : top-row.min-width;
-
-                // **The import's own row, in the same place** — and the editor's kept under it,
-                // hidden: its boxes commit what was typed into them a turn after the click that
-                // opened the import, and nothing typed there may be lost.
-                import-row := HorizontalLayout {
-                  x: 0;
-                  y: 0;
-                  width: parent.width;
-                  height: 34px;
-                  visible: root.importing;
-                  spacing: 10px;
-
-                  Text {
-                    text: "import fixtures";
-                    color: Wf.ink;
-                    font-size: 18px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    horizontal-stretch: 1;
-                    min-width: 0px;
-                    overflow: elide;
-                  }
-                  VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 0;
-                    Btn {
-                      text: "cancel";
-                      accessible-text: "cancel the import";
-                      enabled: root.importing;
-                      clicked => {
-                        root.import-cancelled();
-                      }
-                    }
-                  }
-                }
-
-                top-row := HorizontalLayout {
-                  x: 0;
-                  y: 0;
-                  width: parent.width;
-                  height: 34px;
-                  visible: !root.none && !root.importing;
-                  spacing: 10px;
-
-                  // What the switch does rather than "on", which read as the lamp being lit.
-                  Tick {
-                    text: "in the show";
-                    horizontal-stretch: 0;
-                    checked: root.enabled;
-                    toggled(on) => {
-                      root.fixture-enabled-changed(on);
-                    }
-                  }
-
-                  // **Labelled**: a placeholder only shows while the box is empty, and a patched
-                  // fixture's name and group are two boxes reading "head 1" and "heads".
-                  Word {
-                    text: "name";
-                  }
-                  name-box := Entry {
-                    value: root.name;
-                    placeholder: "what a rule aims at";
-                    min-width: 120px;
-                    preferred-width: 204px;
-                    max-width: 300px;
-                    typed(text) => {
-                      root.name-typed(text);
-                    }
-                    committed(text) => {
-                      root.name-edited(text);
-                    }
-                  }
-
-                  Word {
-                    text: "group";
-                  }
-                  // A second name any number of fixtures share, so a rule can say "heads" and a
-                  // re-rig is an edit to the patch rather than to every rule.
-                  group-box := Entry {
-                    value: root.group;
-                    placeholder: "optional";
-                    min-width: 90px;
-                    preferred-width: 150px;
-                    max-width: 150px;
-                    typed(text) => {
-                      root.group-typed(text);
-                    }
-                    committed(text) => {
-                      root.group-edited(text);
-                    }
-                  }
-
-                  Rectangle {
-                    horizontal-stretch: 1;
-                  }
-
-                  // The one control in this window, besides TEST, that sends anything.
-                  VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 0;
-                    Btn {
-                      text: "identify";
-                      primary: true;
-                      clicked => {
-                        root.identify();
-                      }
-                    }
-                  }
-                }
-
-                // Nothing patched: what to press, and what to set.
-                Text {
-                  x: 0;
-                  y: 0;
-                  width: parent.width;
-                  height: parent.height;
-                  visible: root.none && !root.importing;
-                  text: "Nothing patched. Press import to bring in a fixture from its file, or + to add one by hand, and set its start address to the one on the back of the fixture.";
-                  color: Wf.ink2;
-                  font-size: 15px;
-                  wrap: word-wrap;
-                  vertical-alignment: center;
+              Text {
+                text: "fixtures";
+                color: Wf.ink;
+                font-size: 18px;
+                font-weight: 800;
+                letter-spacing: -0.36px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+              }
+              // A fixture from its definition — a GDTF or Open Fixture Library file, or one this
+              // preset has imported before — in the editor's place.
+              Btn {
+                height: 28px;
+                text: "import";
+                accessible-text: "import fixtures from a definition";
+                font-size: 14px;
+                pad: 10px;
+                clicked => {
+                  root.import-clicked();
                 }
               }
+              Btn {
+                width: 28px;
+                height: 28px;
+                text: "+";
+                accessible-text: "add a fixture";
+                font-size: 15px;
+                pad: 0px;
+                clicked => {
+                  root.added();
+                }
+              }
+            }
 
-              // **Always there, empty or not** — unlike the rule editor's, which comes and goes. Here
-              // the buttons an operator clicks one after another are in the rows below, and a message
-              // that appeared pushed every row 22 px down under the pointer: TEST on one channel said
-              // "Channel 18 at 255 for 3 s." and the next click, on the next channel's TEST, landed on
-              // the gap between two rows (found testing the build, 2026-09-30).
+            // What the dots mean, since each is a switch — once there is a dot to mean anything. An
+            // explicit height: an `if` in a vertical layout takes a share of the spare height otherwise.
+            if root.fixtures.length > 0: HorizontalLayout {
+              height: 24px;
+              padding-left: 14px;
+              padding-bottom: 8px;
+              spacing: 6px;
+              alignment: start;
+              VerticalLayout {
+                alignment: center;
+                Rectangle {
+                  width: 12px;
+                  height: 12px;
+                  border-radius: 6px;
+                  background: Wf.locked;
+                }
+              }
               Text {
-                height: 16px;
-                text: root.status;
-                color: root.status-error ? Wf.holding : Wf.ink2;
+                text: "in the show";
+                color: Wf.ink2;
+                font-size: 13px;
+                vertical-alignment: center;
+              }
+              Rectangle { width: 2px; }
+              VerticalLayout {
+                alignment: center;
+                Rectangle {
+                  width: 12px;
+                  height: 12px;
+                  border-radius: 6px;
+                  border-width: 2px;
+                  border-color: Wf.locked;
+                }
+              }
+              Text {
+                text: "left out — click a dot";
+                color: Wf.ink2;
                 font-size: 13px;
                 vertical-alignment: center;
                 overflow: elide;
               }
             }
-          }
-        }
 
-        Scroller {
-          vertical-stretch: 1;
+            Scroller {
+              vertical-stretch: 1;
+              VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 2px;
+                alignment: start;
 
-          sheets := VerticalLayout {
-            padding-right: 10px;
-            spacing: 10px;
-            alignment: start;
-
-            // **Clipped away with nothing patched, or while importing, not removed** — for the reason
-            // the top row is, and so that no conditional sheet takes a share of the pane's spare
-            // height.
-            Rectangle {
-              height: root.none || root.importing ? 0px : fixture-sheets.preferred-height;
-              min-width: root.importing ? 0px : fixture-sheets.min-width;
-              clip: true;
-
-              fixture-sheets := VerticalLayout {
-                y: 0;
-                width: parent.width;
-                spacing: 10px;
-
-                // --- A · where ---------------------------------------------------------------
-                Section {
-                  letter: "A";
-                  title: "where";
-                  folded: root.where-folded;
-                  summary: "universe " + root.universe + " · " + root.address
-                    + (root.channels.length > 1 ? "-" + root.last-channel : "")
-                    + " · " + (root.mode-index > 0 && root.mode-index < root.modes.length
-                      ? root.modes[root.mode-index] : "custom map");
-                  fold-clicked => {
-                    root.fold-clicked(0);
+                for row[index] in root.fixtures: FixtureLine {
+                  entry: row;
+                  shown: index == root.selected;
+                  pressed => {
+                    // The keyboard back to the window first: a row took nothing, so a box being
+                    // typed in stayed lit over the next fixture, holding what was typed for this one.
+                    defocus.take();
+                    root.picked(index);
                   }
-
-                  HorizontalLayout {
-                    height: 34px;
-                    spacing: 10px;
-
-                    RowLabel {
-                      text: "universe";
-                    }
-                    // A flat number, which is how every desk and node front panel spells it. The
-                    // three-part "net:sub:uni" form is accepted too — see `dmx::parsePortAddress`.
-                    universe-box := Entry {
-                      width: 72px;
-                      horizontal-stretch: 0;
-                      value: root.universe;
-                      placeholder: "0";
-                      font-family: Wf.code;
-                      typed(text) => {
-                        root.universe-typed(text);
-                      }
-                      committed(text) => {
-                        root.universe-edited(text);
-                      }
-                    }
-                    Rectangle {
-                      width: 4px;
-                    }
-                    Word {
-                      text: "start address";
-                    }
-                    // 1-based, because that is the number printed on the back of the fixture.
-                    // Entered, never per keystroke: typing 101 re-patched the fixture at 1, then
-                    // 10, then 101.
-                    address-box := Count {
-                      width: 72px;
-                      value: root.address;
-                      minimum: 1;
-                      maximum: 512;
-                      typed(value) => {
-                        root.address-typed(value);
-                      }
-                      edited(value) => {
-                        root.address-changed(value);
-                      }
-                    }
-                    Note {
-                      text: root.channels.length == 0 ? "takes no channels yet"
-                        : root.channels.length == 1 ? "takes channel " + root.address
-                        : "takes channels " + root.address + " to " + root.last-channel;
-                    }
+                  dot-clicked(on) => {
+                    defocus.take();
+                    root.enabled-changed(index, on);
                   }
-
-                  HorizontalLayout {
-                    height: 34px;
-                    spacing: 10px;
-
-                    RowLabel {
-                      text: "mode";
-                    }
-                    // Not a fixture library — there are thousands of fixtures and takt4 ships no
-                    // database of them. These are the shapes nearly every LED fixture takes, so an RGB
-                    // par is one pick and anything unusual is the nearest, edited below.
-                    Pick {
-                      width: 240px;
-                      horizontal-stretch: 0;
-                      model: root.modes;
-                      current-index: root.mode-index;
-                      asides: root.mode-asides;
-                      footnote: root.mode-footnote;
-                      selected(index) => {
-                        root.mode-picked(index);
-                        // And lets go of the keyboard: left with it, the next Up or Down picked the
-                        // neighbouring mode, which replaces the channel map — a custom map gone with
-                        // no undo (found reviewing, 2026-10-01).
-                        defocus.take();
-                      }
-                    }
-                    Note {
-                      text: root.mode-note;
-                    }
+                  copy-clicked => {
+                    defocus.take();
+                    root.duplicated-at(index);
                   }
-                }
-
-                // --- B · channels ------------------------------------------------------------
-                Section {
-                  letter: "B";
-                  title: "channels";
-                  has-add: true;
-                  add-enabled: root.address + root.channels.length <= 512;
-                  folded: root.channels-folded;
-                  summary: root.channels.length == 1 ? "1 channel" : root.channels.length + " channels";
-                  fold-clicked => {
-                    root.fold-clicked(1);
-                  }
-                  add-clicked => {
-                    root.channel-added();
-                  }
-
-                  // What TEST holds a channel at. **One box for the column rather than one per row**:
-                  // an operator poking channels to find out which is which pokes them all at the same
-                  // level, and a box on every row would make a map meant to be read top to bottom wider.
-                  HorizontalLayout {
-                    height: 34px;
-                    spacing: 10px;
-
-                    RowLabel {
-                      text: "test sends";
-                    }
-                    Count {
-                      width: 72px;
-                      value: root.test-level;
-                      minimum: 0;
-                      maximum: 255;
-                      typed(value) => {
-                        root.test-level-typed(value);
-                      }
-                      edited(value) => {
-                        root.test-level-changed(value);
-                      }
-                    }
-                    Note {
-                      text: "to one channel for " + root.test-seconds + " s, then puts it back";
-                    }
-                  }
-
-                  // The columns' headings, centred over them. With the names' column the columns
-                  // sit 8 px apart and the numbers' column is 36 px: at the window's narrowest a
-                  // named fixture's rows asked 682 px of a 660 px pane, and 736 with "head" too
-                  // (measured, 2026-10-05) — the names give way to 66 px there, and elide.
-                  HorizontalLayout {
-                    height: 18px;
-                    padding-left: 10px;
-                    padding-right: 10px;
-                    spacing: root.has-labels ? 8px : 10px;
-
-                    Text {
-                      width: root.has-labels ? 36px : 44px;
-                      text: "ch";
-                      color: Wf.ink2;
-                      font-size: 14px;
-                      font-weight: 700;
-                      vertical-alignment: center;
-                    }
-                    // What the definition calls each channel, in a column of its own before what
-                    // takt4 does with it — only for a fixture an import made.
-                    if root.has-labels: Text {
-                      horizontal-stretch: 1;
-                      min-width: 66px;
-                      // Never from the text: every row's must be the same, or the columns after it
-                      // do not line up under their headings.
-                      preferred-width: 120px;
-                      text: "is called";
-                      color: Wf.ink2;
-                      font-size: 14px;
-                      font-weight: 700;
-                      vertical-alignment: center;
-                    }
-                    // Which head each pan and tilt moves, on a fixture with several: what a
-                    // rule's ticks for heads 1, 2… mean on this one.
-                    if root.has-heads: Text {
-                      width: 40px;
-                      text: "head";
-                      color: Wf.ink2;
-                      font-size: 14px;
-                      font-weight: 700;
-                      horizontal-alignment: center;
-                      vertical-alignment: center;
-                    }
-                    Text {
-                      width: root.has-labels ? 150px : 180px;
-                      text: "does";
-                      color: Wf.ink2;
-                      font-size: 14px;
-                      font-weight: 700;
-                      horizontal-alignment: center;
-                      vertical-alignment: center;
-                    }
-                    Text {
-                      width: 72px;
-                      text: "parked at";
-                      color: Wf.ink2;
-                      font-size: 14px;
-                      font-weight: 700;
-                      horizontal-alignment: center;
-                      vertical-alignment: center;
-                    }
-                    Text {
-                      horizontal-stretch: 1;
-                      // Wide enough for its heading whole: beside the names' column, at the
-                      // window's narrowest, 80 cut it to "sending nov" (the render of 2026-10-05).
-                      min-width: root.has-labels ? 92px : 80px;
-                      max-width: root.has-labels ? 160px : 100000px;
-                      text: "sending now";
-                      color: Wf.ink2;
-                      font-size: 14px;
-                      font-weight: 700;
-                      horizontal-alignment: center;
-                      vertical-alignment: center;
-                    }
-                    Rectangle {
-                      width: 58px;
-                    }
-                    Rectangle {
-                      width: 24px;
-                    }
-                  }
-
-                  // A band per channel: its DMX number, what it does, where it is parked, what is being
-                  // sent on it now, TEST, and ×. **Tight on purpose**: a twelve-channel head is twelve
-                  // of these, read top to bottom against the fixture's manual — 6 px apart, where the
-                  // sheet's rows are 8.
-                  VerticalLayout {
-                    spacing: 6px;
-                    for channel[index] in root.channels: Band {
-                      // Taller by a line for a channel the import had something to say about: the
-                      // note goes under the band's controls, in the band, so it reads as the
-                      // channel's and moves nothing beside it.
-                      height: channel.note == "" ? 44px : 66px;
-
-                      HorizontalLayout {
-                        y: 0;
-                        height: 44px;
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        spacing: root.has-labels ? 8px : 10px;
-
-                        Text {
-                          width: root.has-labels ? 36px : 44px;
-                          text: channel.number;
-                          color: Wf.ink;
-                          font-family: Wf.code;
-                          font-size: 15px;
-                          vertical-alignment: center;
-                        }
-                        if root.has-labels: Text {
-                          horizontal-stretch: 1;
-                          min-width: 66px;
-                          preferred-width: 120px; // as its heading's: see there
-                          text: channel.label;
-                          color: Wf.ink;
-                          font-size: 14px;
-                          vertical-alignment: center;
-                          overflow: elide;
-                        }
-                        if root.has-heads: Text {
-                          width: 40px;
-                          text: channel.head > 0 ? channel.head : "";
-                          color: Wf.ink;
-                          font-family: Wf.code;
-                          font-size: 15px;
-                          horizontal-alignment: center;
-                          vertical-alignment: center;
-                        }
-                        VerticalLayout {
-                          alignment: center;
-                          horizontal-stretch: 0;
-                          Pick {
-                            width: root.has-labels ? 150px : 180px;
-                            model: root.roles;
-                            current-index: channel.role-index;
-                            selected(role) => {
-                              root.channel-role-picked(index, role);
-                            }
-                          }
-                        }
-                        VerticalLayout {
-                          alignment: center;
-                          horizontal-stretch: 0;
-                          Count {
-                            width: 72px;
-                            value: channel.parked;
-                            minimum: 0;
-                            maximum: 255;
-                            typed(value) => {
-                              root.channel-parked-typed(index, value);
-                            }
-                            edited(value) => {
-                              root.channel-parked-changed(index, value);
-                            }
-                          }
-                        }
-                        // The live level, as a bar as well as a number: what an operator is checking
-                        // here is *movement* — that a fade is happening.
-                        HorizontalLayout {
-                          horizontal-stretch: 1;
-                          min-width: root.has-labels ? 92px : 80px;
-                          max-width: root.has-labels ? 160px : 100000px;
-                          spacing: 8px;
-                          VerticalLayout {
-                            alignment: center;
-                            Meter {
-                              value: channel.live / 255;
-                            }
-                          }
-                          Text {
-                            width: 28px;
-                            text: channel.live;
-                            color: Wf.ink;
-                            font-family: Wf.code;
-                            font-size: 14px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
-                          }
-                        }
-                        // **One channel, on its own, for a moment** — what IDENTIFY cannot say: whether
-                        // channel 72 really is the blue one. It puts the channel back by itself.
-                        VerticalLayout {
-                          alignment: center;
-                          horizontal-stretch: 0;
-                          Btn {
-                            width: 58px;
-                            height: 28px;
-                            text: "test";
-                            accessible-text: "test channel " + channel.number;
-                            font-size: 14px;
-                            pad: 0px;
-                            clicked => {
-                              root.channel-tested(index);
-                            }
-                          }
-                        }
-                        VerticalLayout {
-                          alignment: center;
-                          horizontal-stretch: 0;
-                          Btn {
-                            width: 24px;
-                            height: 24px;
-                            text: "×";
-                            accessible-text: "delete channel " + channel.number;
-                            font-size: 14px;
-                            pad: 0px;
-                            clicked => {
-                              root.channel-removed(index);
-                            }
-                          }
-                        }
-                      }
-
-                      // Under the names' column: past the padding, the numbers and their gap.
-                      Text {
-                        x: root.has-labels ? 54px : 64px;
-                        y: 40px;
-                        width: parent.width - self.x - 10px;
-                        height: 20px;
-                        visible: channel.note != "";
-                        text: channel.note;
-                        color: Wf.ink2;
-                        font-size: 13px;
-                        vertical-alignment: center;
-                        overflow: elide;
-                      }
-                    }
-
-                  }
-
-                  if root.channels.length == 0: Note {
-                    height: 34px;
-                    text: "no channels — use + add";
-                  }
-
-                  // Why a channel nothing uses stays in the map — the old window said it, and the
-                  // redrawn one first left it out.
-                  Note {
-                    height: 20px;
-                    text: root.has-heads
-                      ? "\"head\" says which head each pan and tilt moves, as a rule's heads are numbered"
-                      : "a channel nothing uses is \"unused\": keep it, so the ones after it stay where the manual says";
-                  }
-                }
-
-                // --- C · how far it moves -----------------------------------------------------
-                // Only for a fixture that can move. A *safety* limit rather than a preference: a head
-                // told to pan at random across its whole travel will at some point point straight at
-                // the audience. Clipped away for one that cannot move, for the reason the sheets are.
-                Rectangle {
-                  height: root.moves ? moves-sheet.preferred-height : 0px;
-                  min-width: moves-sheet.min-width;
-                  clip: true;
-
-                  moves-sheet := Section {
-                    y: 0;
-                    width: parent.width;
-                    letter: "C";
-                    title: "how far it moves";
-                    folded: root.moves-folded;
-                    summary: "pan " + round(root.pan-min) + " to " + round(root.pan-max) + " % · tilt "
-                      + round(root.tilt-min) + " to " + round(root.tilt-max) + " %";
-                    fold-clicked => {
-                      root.fold-clicked(2);
-                    }
-
-                    HorizontalLayout {
-                      height: 34px;
-                      spacing: 10px;
-
-                      RowLabel {
-                        text: "pan";
-                      }
-                      VerticalLayout {
-                        alignment: center;
-                        max-width: 360px;
-                        // Followed by the window as the hand moves it, committed once it is let go.
-                        SpanTrack {
-                          low: root.pan-min;
-                          high: root.pan-max;
-                          minimum: 0;
-                          maximum: 100;
-                          step: 1;
-                          // A new fixture's: its whole travel (`dmx::Fixture::panMin` and the rest).
-                          has-default: true;
-                          default-low: 0;
-                          default-high: 100;
-                          low-moved(value) => {
-                            root.pan-min = value;
-                          }
-                          high-moved(value) => {
-                            root.pan-max = value;
-                          }
-                          settled(low, high) => {
-                            root.pan-range-changed(low, high);
-                          }
-                        }
-                      }
-                      Text {
-                        width: 100px;
-                        text: round(root.pan-min) + " to " + round(root.pan-max) + " %";
-                        color: Wf.ink;
-                        font-family: Wf.code;
-                        font-size: 14px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                      }
-                      Rectangle {
-                        horizontal-stretch: 1;
-                      }
-                    }
-
-                    HorizontalLayout {
-                      height: 34px;
-                      spacing: 10px;
-
-                      RowLabel {
-                        text: "tilt";
-                      }
-                      VerticalLayout {
-                        alignment: center;
-                        max-width: 360px;
-                        SpanTrack {
-                          low: root.tilt-min;
-                          high: root.tilt-max;
-                          minimum: 0;
-                          maximum: 100;
-                          step: 1;
-                          // A new fixture's: its whole travel (`dmx::Fixture::panMin` and the rest).
-                          has-default: true;
-                          default-low: 0;
-                          default-high: 100;
-                          low-moved(value) => {
-                            root.tilt-min = value;
-                          }
-                          high-moved(value) => {
-                            root.tilt-max = value;
-                          }
-                          settled(low, high) => {
-                            root.tilt-range-changed(low, high);
-                          }
-                        }
-                      }
-                      Text {
-                        width: 100px;
-                        text: round(root.tilt-min) + " to " + round(root.tilt-max) + " %";
-                        color: Wf.ink;
-                        font-family: Wf.code;
-                        font-size: 14px;
-                        horizontal-alignment: right;
-                        vertical-alignment: center;
-                      }
-                      Rectangle {
-                        horizontal-stretch: 1;
-                      }
-                    }
-
-                    Note {
-                      height: 20px;
-                      text: "every random position and path stays inside this, so no head points at the audience";
-                    }
+                  kill-clicked => {
+                    defocus.take();
+                    root.removed-at(index);
                   }
                 }
               }
             }
 
-            // --- the import -------------------------------------------------------------------------
-            // In the editor's place while it is open, clipped away while it is not (as the editor's
-            // sheets are).
+            // The foot: how many, on how many universes, going where.
+            VerticalLayout {
+              padding-left: 14px;
+              padding-right: 10px;
+              padding-top: 10px;
+              padding-bottom: 12px;
+              Text {
+                text: root.summary;
+                color: Wf.ink2;
+                font-size: 14px;
+                wrap: word-wrap;
+              }
+            }
+
+            // **PANIC**, the same place every time and never scrolled away, as the rule editor has
+            // it. RELEASE appears above it while it is held, so the foot grows upwards and the
+            // second click of a double-click lands on PANIC again, which is already engaged. An
+            // explicit height: an `if` in a vertical layout takes a share of the spare height.
+            VerticalLayout {
+              padding-left: 10px;
+              padding-right: 10px;
+              padding-bottom: 10px;
+              spacing: 10px;
+
+              if root.panicked: Btn {
+                height: 32px;
+                text: "release";
+                clicked => {
+                  // The keyboard back to the window first: this button goes the moment it works,
+                  // and the focus with it, and the next Escape would reach nothing.
+                  defocus.take();
+                  root.panic-released();
+                }
+              }
+
+              Btn {
+                height: 46px;
+                text: root.panicked ? "panicked" : "panic";
+                hint: "Esc";
+                danger: true;
+                engaged: root.panicked;
+                font-size: 22px;
+                pad: 16px;
+                keycap-size: 20px;
+                clicked => {
+                  root.panic-clicked();
+                }
+              }
+            }
+          }
+        }
+
+        // The gap between the list and the editor, which drags the list wider or narrower. Not
+        // drawn; the pointer says what it is.
+        Rectangle {
+          width: 10px;
+          horizontal-stretch: 0;
+          TouchArea {
+            mouse-cursor: ew-resize;
+            moved => {
+              if (self.pressed) {
+                root.list-wanted = clamp(root.list-width + (self.mouse-x - self.pressed-x),
+                  root.list-min, root.list-max());
+                root.fit-list();
+              }
+            }
+          }
+        }
+
+        // --- the editor ----------------------------------------------------------------
+        VerticalLayout {
+          horizontal-stretch: 1;
+          spacing: 10px;
+
+          // The top row: in the show, its name and group, IDENTIFY — or, with nothing patched, what to
+          // do — and under them, only while there is something to say, the editor's own message.
+          HorizontalLayout {
+            padding-right: 10px;
+            vertical-stretch: 0;
             Rectangle {
-              height: root.importing ? import-sheets.preferred-height : 0px;
-              min-width: root.importing ? import-sheets.min-width : 0px;
-              clip: true;
+              background: Wf.sheet;
 
-              import-sheets := VerticalLayout {
-                y: 0;
-                width: parent.width;
-                spacing: 10px;
+              VerticalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 10px;
+                padding-bottom: 10px;
+                spacing: 6px;
 
-                // --- A · fixture type -----------------------------------------------------------
-                Section {
-                  letter: "A";
-                  title: "fixture type";
-                  folded: root.import-type-folded;
-                  summary: root.import-picked ? root.import-definition : "none picked yet";
-                  fold-clicked => {
-                    root.fold-clicked(3);
-                  }
+                // **One place, two contents**: the row of controls, or the note. Both are kept and one
+                // is hidden, rather than built and destroyed — a box being typed in commits a turn of the
+                // event loop after it loses the keyboard, and the last fixture's × would otherwise have
+                // destroyed it first.
+                Rectangle {
+                  height: root.none && !root.importing ? 44px : 34px;
+                  // The row's least width, which a layout inside a plain rectangle does not pass up on
+                  // its own — without it the list would not give way and the row would be cut off.
+                  min-width: root.importing ? import-row.min-width : top-row.min-width;
 
-                  // The preset's library: every definition imported into it before.
-                  VerticalLayout {
-                    spacing: 4px;
-                    for row[index] in root.library-rows: LibraryLine {
-                      entry: row;
-                      pressed => {
-                        root.library-picked(index);
-                      }
-                      kill-clicked => {
-                        root.library-removed(index);
-                      }
-                    }
-                  }
-                  if root.library-rows.length == 0: Note {
-                    height: 20px;
-                    text: "nothing imported into this preset yet";
-                  }
-
-                  HorizontalLayout {
+                  // **The import's own row, in the same place** — and the editor's kept under it,
+                  // hidden: its boxes commit what was typed into them a turn after the click that
+                  // opened the import, and nothing typed there may be lost.
+                  import-row := HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
                     height: 34px;
+                    visible: root.importing;
                     spacing: 10px;
+
+                    Text {
+                      text: "import fixtures";
+                      color: Wf.ink;
+                      font-size: 18px;
+                      font-weight: 700;
+                      vertical-alignment: center;
+                      horizontal-stretch: 1;
+                      min-width: 0px;
+                      overflow: elide;
+                    }
                     VerticalLayout {
                       alignment: center;
                       horizontal-stretch: 0;
                       Btn {
-                        text: "from a file…";
-                        accessible-text: "import from a GDTF or Open Fixture Library file";
+                        text: "cancel";
+                        accessible-text: "cancel the import";
+                        enabled: root.importing;
                         clicked => {
-                          root.import-file-clicked();
+                          root.import-cancelled();
                         }
                       }
                     }
-                    Note {
-                      text: root.import-file-line;
+                  }
+
+                  top-row := HorizontalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: 34px;
+                    visible: !root.none && !root.importing;
+                    spacing: 10px;
+
+                    // What the switch does rather than "on", which read as the lamp being lit.
+                    Tick {
+                      text: "in the show";
+                      horizontal-stretch: 0;
+                      checked: root.enabled;
+                      toggled(on) => {
+                        root.fixture-enabled-changed(on);
+                      }
+                    }
+
+                    // **Labelled**: a placeholder only shows while the box is empty, and a patched
+                    // fixture's name and group are two boxes reading "head 1" and "heads".
+                    Word {
+                      text: "name";
+                    }
+                    name-box := Entry {
+                      value: root.name;
+                      placeholder: "what a rule aims at";
+                      min-width: 120px;
+                      preferred-width: 204px;
+                      max-width: 300px;
+                      typed(text) => {
+                        root.name-typed(text);
+                      }
+                      committed(text) => {
+                        root.name-edited(text);
+                      }
+                    }
+
+                    Word {
+                      text: "group";
+                    }
+                    // A second name any number of fixtures share, so a rule can say "heads" and a
+                    // re-rig is an edit to the patch rather than to every rule.
+                    group-box := Entry {
+                      value: root.group;
+                      placeholder: "optional";
+                      min-width: 90px;
+                      preferred-width: 150px;
+                      max-width: 150px;
+                      typed(text) => {
+                        root.group-typed(text);
+                      }
+                      committed(text) => {
+                        root.group-edited(text);
+                      }
+                    }
+
+                    Rectangle {
+                      horizontal-stretch: 1;
+                    }
+
+                    // The one control in this window, besides TEST, that sends anything.
+                    VerticalLayout {
+                      alignment: center;
+                      horizontal-stretch: 0;
+                      Btn {
+                        text: "identify";
+                        primary: true;
+                        clicked => {
+                          root.identify();
+                        }
+                      }
                     }
                   }
-                  // New to the library, the same as an entry of it, or why it could not be read.
+
+                  // Nothing patched: what to press, and what to set.
                   Text {
-                    height: root.import-file-note == "" ? 0px : self.preferred-height;
-                    text: root.import-file-note;
-                    color: root.import-file-error ? Wf.holding : Wf.ink2;
-                    font-size: 14px;
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    height: parent.height;
+                    visible: root.none && !root.importing;
+                    text: "Nothing patched. Press import to bring in a fixture from its file, or + to add one by hand, and set its start address to the one on the back of the fixture.";
+                    color: Wf.ink2;
+                    font-size: 15px;
                     wrap: word-wrap;
-                  }
-
-                  // **A file the library has another version of asks before it changes
-                  // anything**: replace, keep both, or cancel.
-                  Rectangle {
-                    height: root.import-asking ? ask.preferred-height : 0px;
-                    min-width: root.import-asking ? ask.min-width : 0px;
-                    clip: true;
-                    background: Wf.question;
-                    border-width: root.import-asking ? 2px : 0px;
-                    border-color: Wf.holding;
-
-                    ask := VerticalLayout {
-                      y: 0;
-                      width: parent.width;
-                      padding-left: 14px;
-                      padding-right: 14px;
-                      padding-top: 12px;
-                      padding-bottom: 12px;
-                      spacing: 8px;
-
-                      Text {
-                        text: root.ask-question;
-                        color: Wf.ink;
-                        font-size: 15px;
-                        wrap: word-wrap;
-                      }
-                      HorizontalLayout {
-                        spacing: 10px;
-                        Text {
-                          width: 130px;
-                          text: "in the library";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                        }
-                        Text {
-                          text: root.ask-library;
-                          color: Wf.ink;
-                          font-size: 14px;
-                          horizontal-stretch: 1;
-                          wrap: word-wrap;
-                        }
-                      }
-                      HorizontalLayout {
-                        spacing: 10px;
-                        Text {
-                          width: 130px;
-                          text: "this file";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                        }
-                        Text {
-                          text: root.ask-file;
-                          color: Wf.ink;
-                          font-size: 14px;
-                          horizontal-stretch: 1;
-                          wrap: word-wrap;
-                        }
-                      }
-                      HorizontalLayout {
-                        spacing: 12px;
-                        VerticalLayout {
-                          alignment: start;
-                          horizontal-stretch: 0;
-                          Btn {
-                            width: 110px;
-                            text: "replace";
-                            primary: true;
-                            enabled: root.import-asking;
-                            clicked => {
-                              root.ask-replace-clicked();
-                            }
-                          }
-                        }
-                        Text {
-                          text: root.ask-replace;
-                          color: Wf.ink2;
-                          font-size: 14px;
-                          horizontal-stretch: 1;
-                          vertical-alignment: center;
-                          wrap: word-wrap;
-                        }
-                      }
-                      HorizontalLayout {
-                        spacing: 12px;
-                        VerticalLayout {
-                          alignment: start;
-                          horizontal-stretch: 0;
-                          Btn {
-                            width: 110px;
-                            text: "keep both";
-                            enabled: root.import-asking;
-                            clicked => {
-                              root.ask-keep-clicked();
-                            }
-                          }
-                        }
-                        Text {
-                          text: "a second entry, shown with its revision; nothing patched changes";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                          horizontal-stretch: 1;
-                          vertical-alignment: center;
-                          wrap: word-wrap;
-                        }
-                      }
-                      HorizontalLayout {
-                        spacing: 12px;
-                        VerticalLayout {
-                          alignment: start;
-                          horizontal-stretch: 0;
-                          Btn {
-                            width: 110px;
-                            text: "cancel";
-                            accessible-text: "leave the library as it is";
-                            enabled: root.import-asking;
-                            clicked => {
-                              root.ask-cancel-clicked();
-                            }
-                          }
-                        }
-                        Text {
-                          text: "leave the library as it is";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                          horizontal-stretch: 1;
-                          vertical-alignment: center;
-                          wrap: word-wrap;
-                        }
-                      }
-                    }
+                    vertical-alignment: center;
                   }
                 }
 
-                // B and C, once a definition is picked and nothing is being asked.
-                Rectangle {
-                  height: root.import-picked ? picked-sheets.preferred-height : 0px;
-                  min-width: root.import-picked ? picked-sheets.min-width : 0px;
-                  clip: true;
+                // **Always there, empty or not** — unlike the rule editor's, which comes and goes. Here
+                // the buttons an operator clicks one after another are in the rows below, and a message
+                // that appeared pushed every row 22 px down under the pointer: TEST on one channel said
+                // "Channel 18 at 255 for 3 s." and the next click, on the next channel's TEST, landed on
+                // the gap between two rows (found testing the build, 2026-09-30).
+                Text {
+                  height: 16px;
+                  text: root.status;
+                  color: root.status-error ? Wf.holding : Wf.ink2;
+                  font-size: 13px;
+                  vertical-alignment: center;
+                  overflow: elide;
+                }
+              }
+            }
+          }
 
-                  picked-sheets := VerticalLayout {
-                    y: 0;
-                    width: parent.width;
-                    spacing: 10px;
+          Scroller {
+            vertical-stretch: 1;
 
-                    // --- B · mode -----------------------------------------------------------------
-                    Section {
-                      letter: "B";
-                      title: "mode";
-                      folded: root.import-mode-folded;
-                      summary: root.import-mode;
-                      fold-clicked => {
-                        root.fold-clicked(4);
+            sheets := VerticalLayout {
+              padding-right: 10px;
+              spacing: 10px;
+              alignment: start;
+
+              // **Clipped away with nothing patched, or while importing, not removed** — for the reason
+              // the top row is, and so that no conditional sheet takes a share of the pane's spare
+              // height.
+              Rectangle {
+                height: root.none || root.importing ? 0px : fixture-sheets.preferred-height;
+                min-width: root.importing ? 0px : fixture-sheets.min-width;
+                clip: true;
+
+                fixture-sheets := VerticalLayout {
+                  y: 0;
+                  width: parent.width;
+                  spacing: 10px;
+
+                  // --- A · where ---------------------------------------------------------------
+                  Section {
+                    letter: "A";
+                    title: "where";
+                    folded: root.where-folded;
+                    summary: "universe " + root.universe + " · " + root.address
+                      + (root.channels.length > 1 ? "-" + root.last-channel : "")
+                      + " · " + (root.mode-index > 0 && root.mode-index < root.modes.length
+                        ? root.modes[root.mode-index] : "custom map");
+                    fold-clicked => {
+                      root.fold-clicked(0);
+                    }
+
+                    HorizontalLayout {
+                      height: 34px;
+                      spacing: 10px;
+
+                      RowLabel {
+                        text: "universe";
                       }
-
-                      HorizontalLayout {
-                        height: 18px;
-                        padding-left: 36px;
-                        padding-right: 10px;
-                        spacing: 10px;
-                        Text {
-                          text: "mode, and what takt4 drives in it";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                          font-weight: 700;
-                          vertical-alignment: center;
-                          horizontal-stretch: 1;
-                          min-width: 0px;
-                          overflow: elide;
+                      // A flat number, which is how every desk and node front panel spells it. The
+                      // three-part "net:sub:uni" form is accepted too — see `dmx::parsePortAddress`.
+                      universe-box := Entry {
+                        width: 72px;
+                        horizontal-stretch: 0;
+                        value: root.universe;
+                        placeholder: "0";
+                        font-family: Wf.code;
+                        typed(text) => {
+                          root.universe-typed(text);
                         }
-                        Text {
-                          width: 80px;
-                          text: "channels";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                          font-weight: 700;
-                          horizontal-alignment: right;
-                          vertical-alignment: center;
-                        }
-                        Text {
-                          width: 64px;
-                          text: "no role";
-                          color: Wf.ink2;
-                          font-size: 14px;
-                          font-weight: 700;
-                          horizontal-alignment: right;
-                          vertical-alignment: center;
+                        committed(text) => {
+                          root.universe-edited(text);
                         }
                       }
-                      VerticalLayout {
-                        spacing: 4px;
-                        for mode[index] in root.mode-rows: ModeLine {
-                          entry: mode;
-                          pressed => {
-                            root.import-mode-picked(index);
-                          }
+                      Rectangle {
+                        width: 4px;
+                      }
+                      Word {
+                        text: "start address";
+                      }
+                      // 1-based, because that is the number printed on the back of the fixture.
+                      // Entered, never per keystroke: typing 101 re-patched the fixture at 1, then
+                      // 10, then 101.
+                      address-box := Count {
+                        width: 72px;
+                        value: root.address;
+                        minimum: 1;
+                        maximum: 512;
+                        typed(value) => {
+                          root.address-typed(value);
                         }
+                        edited(value) => {
+                          root.address-changed(value);
+                        }
+                      }
+                      Note {
+                        text: root.channels.length == 0 ? "takes no channels yet"
+                          : root.channels.length == 1 ? "takes channel " + root.address
+                          : "takes channels " + root.address + " to " + root.last-channel;
                       }
                     }
 
-                    // --- C · where ----------------------------------------------------------------
-                    Section {
+                    HorizontalLayout {
+                      height: 34px;
+                      spacing: 10px;
+
+                      RowLabel {
+                        text: "mode";
+                      }
+                      // Not a fixture library — there are thousands of fixtures and takt4 ships no
+                      // database of them. These are the shapes nearly every LED fixture takes, so an RGB
+                      // par is one pick and anything unusual is the nearest, edited below.
+                      Pick {
+                        width: 240px;
+                        horizontal-stretch: 0;
+                        model: root.modes;
+                        current-index: root.mode-index;
+                        asides: root.mode-asides;
+                        footnote: root.mode-footnote;
+                        selected(index) => {
+                          root.mode-picked(index);
+                          // And lets go of the keyboard: left with it, the next Up or Down picked the
+                          // neighbouring mode, which replaces the channel map — a custom map gone with
+                          // no undo (found reviewing, 2026-10-01).
+                          defocus.take();
+                        }
+                      }
+                      Note {
+                        text: root.mode-note;
+                      }
+                    }
+                  }
+
+                  // --- B · channels ------------------------------------------------------------
+                  Section {
+                    letter: "B";
+                    title: "channels";
+                    has-add: true;
+                    add-enabled: root.address + root.channels.length <= 512;
+                    folded: root.channels-folded;
+                    summary: root.channels.length == 1 ? "1 channel" : root.channels.length + " channels";
+                    fold-clicked => {
+                      root.fold-clicked(1);
+                    }
+                    add-clicked => {
+                      root.channel-added();
+                    }
+
+                    // What TEST holds a channel at. **One box for the column rather than one per row**:
+                    // an operator poking channels to find out which is which pokes them all at the same
+                    // level, and a box on every row would make a map meant to be read top to bottom wider.
+                    HorizontalLayout {
+                      height: 34px;
+                      spacing: 10px;
+
+                      RowLabel {
+                        text: "test sends";
+                      }
+                      Count {
+                        width: 72px;
+                        value: root.test-level;
+                        minimum: 0;
+                        maximum: 255;
+                        typed(value) => {
+                          root.test-level-typed(value);
+                        }
+                        edited(value) => {
+                          root.test-level-changed(value);
+                        }
+                      }
+                      Note {
+                        text: "to one channel for " + root.test-seconds + " s, then puts it back";
+                      }
+                    }
+
+                    // The columns' headings, centred over them. With the names' column the columns
+                    // sit 8 px apart and the numbers' column is 36 px: at the window's narrowest a
+                    // named fixture's rows asked 682 px of a 660 px pane, and 736 with "head" too
+                    // (measured, 2026-10-05) — the names give way to 66 px there, and elide.
+                    HorizontalLayout {
+                      height: 18px;
+                      padding-left: 10px;
+                      padding-right: 10px;
+                      spacing: root.has-labels ? 8px : 10px;
+
+                      Text {
+                        width: root.has-labels ? 36px : 44px;
+                        text: "ch";
+                        color: Wf.ink2;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                      }
+                      // What the definition calls each channel, in a column of its own before what
+                      // takt4 does with it — only for a fixture an import made.
+                      if root.has-labels: Text {
+                        horizontal-stretch: 1;
+                        min-width: 66px;
+                        // Never from the text: every row's must be the same, or the columns after it
+                        // do not line up under their headings.
+                        preferred-width: 120px;
+                        text: "is called";
+                        color: Wf.ink2;
+                        font-size: 14px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                      }
+                      // Which head each pan and tilt moves, on a fixture with several: what a
+                      // rule's ticks for heads 1, 2… mean on this one.
+                      if root.has-heads: Text {
+                        width: 40px;
+                        text: "head";
+                        color: Wf.ink2;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                      }
+                      Text {
+                        width: root.has-labels ? 150px : 180px;
+                        text: "does";
+                        color: Wf.ink2;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                      }
+                      Text {
+                        width: 72px;
+                        text: "parked at";
+                        color: Wf.ink2;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                      }
+                      Text {
+                        horizontal-stretch: 1;
+                        // Wide enough for its heading whole: beside the names' column, at the
+                        // window's narrowest, 80 cut it to "sending nov" (the render of 2026-10-05).
+                        min-width: root.has-labels ? 92px : 80px;
+                        max-width: root.has-labels ? 160px : 100000px;
+                        text: "sending now";
+                        color: Wf.ink2;
+                        font-size: 14px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                      }
+                      Rectangle {
+                        width: 58px;
+                      }
+                      Rectangle {
+                        width: 24px;
+                      }
+                    }
+
+                    // A band per channel: its DMX number, what it does, where it is parked, what is being
+                    // sent on it now, TEST, and ×. **Tight on purpose**: a twelve-channel head is twelve
+                    // of these, read top to bottom against the fixture's manual — 6 px apart, where the
+                    // sheet's rows are 8.
+                    VerticalLayout {
+                      spacing: 6px;
+                      for channel[index] in root.channels: Band {
+                        // Taller by a line for a channel the import had something to say about: the
+                        // note goes under the band's controls, in the band, so it reads as the
+                        // channel's and moves nothing beside it.
+                        height: channel.note == "" ? 44px : 66px;
+
+                        HorizontalLayout {
+                          y: 0;
+                          height: 44px;
+                          padding-left: 10px;
+                          padding-right: 10px;
+                          spacing: root.has-labels ? 8px : 10px;
+
+                          Text {
+                            width: root.has-labels ? 36px : 44px;
+                            text: channel.number;
+                            color: Wf.ink;
+                            font-family: Wf.code;
+                            font-size: 15px;
+                            vertical-alignment: center;
+                          }
+                          if root.has-labels: Text {
+                            horizontal-stretch: 1;
+                            min-width: 66px;
+                            preferred-width: 120px; // as its heading's: see there
+                            text: channel.label;
+                            color: Wf.ink;
+                            font-size: 14px;
+                            vertical-alignment: center;
+                            overflow: elide;
+                          }
+                          if root.has-heads: Text {
+                            width: 40px;
+                            text: channel.head > 0 ? channel.head : "";
+                            color: Wf.ink;
+                            font-family: Wf.code;
+                            font-size: 15px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                          }
+                          VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            Pick {
+                              width: root.has-labels ? 150px : 180px;
+                              model: root.roles;
+                              current-index: channel.role-index;
+                              selected(role) => {
+                                root.channel-role-picked(index, role);
+                              }
+                            }
+                          }
+                          VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            Count {
+                              width: 72px;
+                              value: channel.parked;
+                              minimum: 0;
+                              maximum: 255;
+                              typed(value) => {
+                                root.channel-parked-typed(index, value);
+                              }
+                              edited(value) => {
+                                root.channel-parked-changed(index, value);
+                              }
+                            }
+                          }
+                          // The live level, as a bar as well as a number: what an operator is checking
+                          // here is *movement* — that a fade is happening.
+                          HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-width: root.has-labels ? 92px : 80px;
+                            max-width: root.has-labels ? 160px : 100000px;
+                            spacing: 8px;
+                            VerticalLayout {
+                              alignment: center;
+                              Meter {
+                                value: channel.live / 255;
+                              }
+                            }
+                            Text {
+                              width: 28px;
+                              text: channel.live;
+                              color: Wf.ink;
+                              font-family: Wf.code;
+                              font-size: 14px;
+                              horizontal-alignment: right;
+                              vertical-alignment: center;
+                            }
+                          }
+                          // **One channel, on its own, for a moment** — what IDENTIFY cannot say: whether
+                          // channel 72 really is the blue one. It puts the channel back by itself.
+                          VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            Btn {
+                              width: 58px;
+                              height: 28px;
+                              text: "test";
+                              accessible-text: "test channel " + channel.number;
+                              font-size: 14px;
+                              pad: 0px;
+                              clicked => {
+                                root.channel-tested(index);
+                              }
+                            }
+                          }
+                          VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            Btn {
+                              width: 24px;
+                              height: 24px;
+                              text: "×";
+                              accessible-text: "delete channel " + channel.number;
+                              font-size: 14px;
+                              pad: 0px;
+                              clicked => {
+                                root.channel-removed(index);
+                              }
+                            }
+                          }
+                        }
+
+                        // Under the names' column: past the padding, the numbers and their gap.
+                        Text {
+                          x: root.has-labels ? 54px : 64px;
+                          y: 40px;
+                          width: parent.width - self.x - 10px;
+                          height: 20px;
+                          visible: channel.note != "";
+                          text: channel.note;
+                          color: Wf.ink2;
+                          font-size: 13px;
+                          vertical-alignment: center;
+                          overflow: elide;
+                        }
+                      }
+
+                    }
+
+                    if root.channels.length == 0: Note {
+                      height: 34px;
+                      text: "no channels — use + add";
+                    }
+
+                    // Why a channel nothing uses stays in the map — the old window said it, and the
+                    // redrawn one first left it out.
+                    Note {
+                      height: 20px;
+                      text: root.has-heads
+                        ? "\"head\" says which head each pan and tilt moves, as a rule's heads are numbered"
+                        : "a channel nothing uses is \"unused\": keep it, so the ones after it stay where the manual says";
+                    }
+                  }
+
+                  // --- C · how far it moves -----------------------------------------------------
+                  // Only for a fixture that can move. A *safety* limit rather than a preference: a head
+                  // told to pan at random across its whole travel will at some point point straight at
+                  // the audience. Clipped away for one that cannot move, for the reason the sheets are.
+                  Rectangle {
+                    height: root.moves ? moves-sheet.preferred-height : 0px;
+                    min-width: moves-sheet.min-width;
+                    clip: true;
+
+                    moves-sheet := Section {
+                      y: 0;
+                      width: parent.width;
                       letter: "C";
-                      title: "where";
-                      folded: root.import-where-folded;
-                      summary: root.import-takes;
+                      title: "how far it moves";
+                      folded: root.moves-folded;
+                      summary: "pan " + round(root.pan-min) + " to " + round(root.pan-max) + " % · tilt "
+                        + round(root.tilt-min) + " to " + round(root.tilt-max) + " %";
                       fold-clicked => {
-                        root.fold-clicked(5);
+                        root.fold-clicked(2);
                       }
 
                       HorizontalLayout {
                         height: 34px;
                         spacing: 10px;
+
                         RowLabel {
-                          text: "how many";
+                          text: "pan";
                         }
-                        Count {
-                          width: 72px;
-                          value: root.import-count;
-                          minimum: 1;
-                          maximum: 512;
-                          typed(value) => {
-                            root.import-count-typed(value);
+                        VerticalLayout {
+                          alignment: center;
+                          max-width: 360px;
+                          // Followed by the window as the hand moves it, committed once it is let go.
+                          SpanTrack {
+                            low: root.pan-min;
+                            high: root.pan-max;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 1;
+                            // A new fixture's: its whole travel (`dmx::Fixture::panMin` and the rest).
+                            has-default: true;
+                            default-low: 0;
+                            default-high: 100;
+                            low-moved(value) => {
+                              root.pan-min = value;
+                            }
+                            high-moved(value) => {
+                              root.pan-max = value;
+                            }
+                            settled(low, high) => {
+                              root.pan-range-changed(low, high);
+                            }
                           }
-                          edited(value) => {
-                            root.import-count-changed(value);
-                          }
                         }
-                        Rectangle {
-                          width: 4px;
-                        }
-                        Word {
-                          text: "universe";
-                        }
-                        Entry {
-                          width: 72px;
-                          horizontal-stretch: 0;
-                          value: root.import-universe;
-                          placeholder: "0";
+                        Text {
+                          width: 100px;
+                          text: round(root.pan-min) + " to " + round(root.pan-max) + " %";
+                          color: Wf.ink;
                           font-family: Wf.code;
-                          typed(text) => {
-                            root.import-universe-typed(text);
-                          }
-                          committed(text) => {
-                            root.import-universe-edited(text);
-                          }
-                        }
-                        Rectangle {
-                          width: 4px;
-                        }
-                        Word {
-                          text: "start address";
-                        }
-                        Count {
-                          width: 72px;
-                          value: root.import-address;
-                          minimum: 1;
-                          maximum: 512;
-                          typed(value) => {
-                            root.import-address-typed(value);
-                          }
-                          edited(value) => {
-                            root.import-address-changed(value);
-                          }
+                          font-size: 14px;
+                          horizontal-alignment: right;
+                          vertical-alignment: center;
                         }
                         Rectangle {
                           horizontal-stretch: 1;
                         }
                       }
 
-                      // What the block takes, then — each only while it has something to say —
-                      // what it lands on, what the fixtures are called and the pair's note: in one
-                      // column of their own, so a row that is not there leaves no gap behind.
+                      HorizontalLayout {
+                        height: 34px;
+                        spacing: 10px;
+
+                        RowLabel {
+                          text: "tilt";
+                        }
+                        VerticalLayout {
+                          alignment: center;
+                          max-width: 360px;
+                          SpanTrack {
+                            low: root.tilt-min;
+                            high: root.tilt-max;
+                            minimum: 0;
+                            maximum: 100;
+                            step: 1;
+                            // A new fixture's: its whole travel (`dmx::Fixture::panMin` and the rest).
+                            has-default: true;
+                            default-low: 0;
+                            default-high: 100;
+                            low-moved(value) => {
+                              root.tilt-min = value;
+                            }
+                            high-moved(value) => {
+                              root.tilt-max = value;
+                            }
+                            settled(low, high) => {
+                              root.tilt-range-changed(low, high);
+                            }
+                          }
+                        }
+                        Text {
+                          width: 100px;
+                          text: round(root.tilt-min) + " to " + round(root.tilt-max) + " %";
+                          color: Wf.ink;
+                          font-family: Wf.code;
+                          font-size: 14px;
+                          horizontal-alignment: right;
+                          vertical-alignment: center;
+                        }
+                        Rectangle {
+                          horizontal-stretch: 1;
+                        }
+                      }
+
+                      Note {
+                        height: 20px;
+                        text: "every random position and path stays inside this, so no head points at the audience";
+                      }
+                    }
+                  }
+                }
+              }
+
+              // --- the import -------------------------------------------------------------------------
+              // In the editor's place while it is open, clipped away while it is not (as the editor's
+              // sheets are).
+              Rectangle {
+                height: root.importing ? import-sheets.preferred-height : 0px;
+                min-width: root.importing ? import-sheets.min-width : 0px;
+                clip: true;
+
+                import-sheets := VerticalLayout {
+                  y: 0;
+                  width: parent.width;
+                  spacing: 10px;
+
+                  // --- A · fixture type -----------------------------------------------------------
+                  Section {
+                    letter: "A";
+                    title: "fixture type";
+                    folded: root.import-type-folded;
+                    summary: root.import-picked ? root.import-definition : "none picked yet";
+                    fold-clicked => {
+                      root.fold-clicked(3);
+                    }
+
+                    // The preset's library: every definition imported into it before.
+                    VerticalLayout {
+                      spacing: 4px;
+                      for row[index] in root.library-rows: LibraryLine {
+                        entry: row;
+                        pressed => {
+                          root.library-picked(index);
+                        }
+                        kill-clicked => {
+                          root.library-removed(index);
+                        }
+                      }
+                    }
+                    if root.library-rows.length == 0: Note {
+                      height: 20px;
+                      text: "nothing imported into this preset yet";
+                    }
+
+                    HorizontalLayout {
+                      height: 34px;
+                      spacing: 10px;
                       VerticalLayout {
-                        spacing: 0px;
-                        HorizontalLayout {
-                          spacing: 10px;
-                          RowLabel {
-                            height: 20px;
-                            text: "takes";
-                          }
-                          Text {
-                            text: root.import-takes;
-                            color: root.import-takes-error ? Wf.holding : Wf.ink;
-                            font-size: 14px;
-                            horizontal-stretch: 1;
-                            vertical-alignment: center;
-                            wrap: word-wrap;
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        Btn {
+                          text: "from a file…";
+                          accessible-text: "import from a GDTF or Open Fixture Library file";
+                          clicked => {
+                            root.import-file-clicked();
                           }
                         }
-                        HorizontalLayout {
-                          height: root.import-overlap == "" ? 0px : self.preferred-height;
-                          visible: root.import-overlap != "";
-                          padding-top: 8px;
-                          spacing: 10px;
-                          Rectangle {
-                            width: 118px;
-                          }
-                          Text {
-                            text: root.import-overlap;
-                            color: Wf.holding;
-                            font-size: 14px;
-                            horizontal-stretch: 1;
-                            wrap: word-wrap;
-                          }
+                      }
+                      Note {
+                        text: root.import-file-line;
+                      }
+                    }
+                    // New to the library, the same as an entry of it, or why it could not be read.
+                    Text {
+                      height: root.import-file-note == "" ? 0px : self.preferred-height;
+                      text: root.import-file-note;
+                      color: root.import-file-error ? Wf.holding : Wf.ink2;
+                      font-size: 14px;
+                      wrap: word-wrap;
+                    }
+
+                    // **A file the library has another version of asks before it changes
+                    // anything**: replace, keep both, or cancel.
+                    Rectangle {
+                      height: root.import-asking ? ask.preferred-height : 0px;
+                      min-width: root.import-asking ? ask.min-width : 0px;
+                      clip: true;
+                      background: Wf.question;
+                      border-width: root.import-asking ? 2px : 0px;
+                      border-color: Wf.holding;
+
+                      ask := VerticalLayout {
+                        y: 0;
+                        width: parent.width;
+                        padding-left: 14px;
+                        padding-right: 14px;
+                        padding-top: 12px;
+                        padding-bottom: 12px;
+                        spacing: 8px;
+
+                        Text {
+                          text: root.ask-question;
+                          color: Wf.ink;
+                          font-size: 15px;
+                          wrap: word-wrap;
                         }
-                        // A label with nothing beside it — a block that runs past 512 makes no
-                        // fixtures — reads as a field left blank, so it goes with its names.
                         HorizontalLayout {
-                          height: root.import-names == "" ? 0px : self.preferred-height;
-                          visible: root.import-names != "";
-                          padding-top: 8px;
                           spacing: 10px;
-                          RowLabel {
-                            height: 20px;
-                            text: "named";
+                          Text {
+                            width: 130px;
+                            text: "in the library";
+                            color: Wf.ink2;
+                            font-size: 14px;
                           }
                           Text {
-                            text: root.import-names;
+                            text: root.ask-library;
                             color: Wf.ink;
                             font-size: 14px;
                             horizontal-stretch: 1;
+                            wrap: word-wrap;
+                          }
+                        }
+                        HorizontalLayout {
+                          spacing: 10px;
+                          Text {
+                            width: 130px;
+                            text: "this file";
+                            color: Wf.ink2;
+                            font-size: 14px;
+                          }
+                          Text {
+                            text: root.ask-file;
+                            color: Wf.ink;
+                            font-size: 14px;
+                            horizontal-stretch: 1;
+                            wrap: word-wrap;
+                          }
+                        }
+                        HorizontalLayout {
+                          spacing: 12px;
+                          VerticalLayout {
+                            alignment: start;
+                            horizontal-stretch: 0;
+                            Btn {
+                              width: 110px;
+                              text: "replace";
+                              primary: true;
+                              enabled: root.import-asking;
+                              clicked => {
+                                root.ask-replace-clicked();
+                              }
+                            }
+                          }
+                          Text {
+                            text: root.ask-replace;
+                            color: Wf.ink2;
+                            font-size: 14px;
+                            horizontal-stretch: 1;
                             vertical-alignment: center;
                             wrap: word-wrap;
                           }
                         }
                         HorizontalLayout {
-                          height: root.import-pair ? 28px : 0px;
-                          visible: root.import-pair;
-                          padding-top: 8px;
-                          Note {
-                            text: "two fixtures per copy, changing mode together, each with its own start address";
+                          spacing: 12px;
+                          VerticalLayout {
+                            alignment: start;
+                            horizontal-stretch: 0;
+                            Btn {
+                              width: 110px;
+                              text: "keep both";
+                              enabled: root.import-asking;
+                              clicked => {
+                                root.ask-keep-clicked();
+                              }
+                            }
+                          }
+                          Text {
+                            text: "a second entry, shown with its revision; nothing patched changes";
+                            color: Wf.ink2;
+                            font-size: 14px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                          }
+                        }
+                        HorizontalLayout {
+                          spacing: 12px;
+                          VerticalLayout {
+                            alignment: start;
+                            horizontal-stretch: 0;
+                            Btn {
+                              width: 110px;
+                              text: "cancel";
+                              accessible-text: "leave the library as it is";
+                              enabled: root.import-asking;
+                              clicked => {
+                                root.ask-cancel-clicked();
+                              }
+                            }
+                          }
+                          Text {
+                            text: "leave the library as it is";
+                            color: Wf.ink2;
+                            font-size: 14px;
+                            horizontal-stretch: 1;
+                            vertical-alignment: center;
+                            wrap: word-wrap;
+                          }
+                        }
+                      }
+                    }
+                  }
+
+                  // B and C, once a definition is picked and nothing is being asked.
+                  Rectangle {
+                    height: root.import-picked ? picked-sheets.preferred-height : 0px;
+                    min-width: root.import-picked ? picked-sheets.min-width : 0px;
+                    clip: true;
+
+                    picked-sheets := VerticalLayout {
+                      y: 0;
+                      width: parent.width;
+                      spacing: 10px;
+
+                      // --- B · mode -----------------------------------------------------------------
+                      Section {
+                        letter: "B";
+                        title: "mode";
+                        folded: root.import-mode-folded;
+                        summary: root.import-mode;
+                        fold-clicked => {
+                          root.fold-clicked(4);
+                        }
+
+                        HorizontalLayout {
+                          height: 18px;
+                          padding-left: 36px;
+                          padding-right: 10px;
+                          spacing: 10px;
+                          Text {
+                            text: "mode, and what takt4 drives in it";
+                            color: Wf.ink2;
+                            font-size: 14px;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            overflow: elide;
+                          }
+                          Text {
+                            width: 80px;
+                            text: "channels";
+                            color: Wf.ink2;
+                            font-size: 14px;
+                            font-weight: 700;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                          }
+                          Text {
+                            width: 64px;
+                            text: "no role";
+                            color: Wf.ink2;
+                            font-size: 14px;
+                            font-weight: 700;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                          }
+                        }
+                        VerticalLayout {
+                          spacing: 4px;
+                          for mode[index] in root.mode-rows: ModeLine {
+                            entry: mode;
+                            pressed => {
+                              root.import-mode-picked(index);
+                            }
                           }
                         }
                       }
 
-                      HorizontalLayout {
-                        height: 40px;
-                        spacing: 12px;
+                      // --- C · where ----------------------------------------------------------------
+                      Section {
+                        letter: "C";
+                        title: "where";
+                        folded: root.import-where-folded;
+                        summary: root.import-takes;
+                        fold-clicked => {
+                          root.fold-clicked(5);
+                        }
+
+                        HorizontalLayout {
+                          height: 34px;
+                          spacing: 10px;
+                          RowLabel {
+                            text: "how many";
+                          }
+                          Count {
+                            width: 72px;
+                            value: root.import-count;
+                            minimum: 1;
+                            maximum: 512;
+                            typed(value) => {
+                              root.import-count-typed(value);
+                            }
+                            edited(value) => {
+                              root.import-count-changed(value);
+                            }
+                          }
+                          Rectangle {
+                            width: 4px;
+                          }
+                          Word {
+                            text: "universe";
+                          }
+                          Entry {
+                            width: 72px;
+                            horizontal-stretch: 0;
+                            value: root.import-universe;
+                            placeholder: "0";
+                            font-family: Wf.code;
+                            typed(text) => {
+                              root.import-universe-typed(text);
+                            }
+                            committed(text) => {
+                              root.import-universe-edited(text);
+                            }
+                          }
+                          Rectangle {
+                            width: 4px;
+                          }
+                          Word {
+                            text: "start address";
+                          }
+                          Count {
+                            width: 72px;
+                            value: root.import-address;
+                            minimum: 1;
+                            maximum: 512;
+                            typed(value) => {
+                              root.import-address-typed(value);
+                            }
+                            edited(value) => {
+                              root.import-address-changed(value);
+                            }
+                          }
+                          Rectangle {
+                            horizontal-stretch: 1;
+                          }
+                        }
+
+                        // What the block takes, then — each only while it has something to say —
+                        // what it lands on, what the fixtures are called and the pair's note: in one
+                        // column of their own, so a row that is not there leaves no gap behind.
                         VerticalLayout {
-                          alignment: end;
-                          horizontal-stretch: 0;
-                          Btn {
-                            width: 120px;
-                            text: "import";
-                            accessible-text: "import these fixtures";
-                            primary: true;
-                            enabled: root.import-can;
-                            clicked => {
-                              root.import-confirmed();
+                          spacing: 0px;
+                          HorizontalLayout {
+                            spacing: 10px;
+                            RowLabel {
+                              height: 20px;
+                              text: "takes";
+                            }
+                            Text {
+                              text: root.import-takes;
+                              color: root.import-takes-error ? Wf.holding : Wf.ink;
+                              font-size: 14px;
+                              horizontal-stretch: 1;
+                              vertical-alignment: center;
+                              wrap: word-wrap;
+                            }
+                          }
+                          HorizontalLayout {
+                            height: root.import-overlap == "" ? 0px : self.preferred-height;
+                            visible: root.import-overlap != "";
+                            padding-top: 8px;
+                            spacing: 10px;
+                            Rectangle {
+                              width: 118px;
+                            }
+                            Text {
+                              text: root.import-overlap;
+                              color: Wf.holding;
+                              font-size: 14px;
+                              horizontal-stretch: 1;
+                              wrap: word-wrap;
+                            }
+                          }
+                          // A label with nothing beside it — a block that runs past 512 makes no
+                          // fixtures — reads as a field left blank, so it goes with its names.
+                          HorizontalLayout {
+                            height: root.import-names == "" ? 0px : self.preferred-height;
+                            visible: root.import-names != "";
+                            padding-top: 8px;
+                            spacing: 10px;
+                            RowLabel {
+                              height: 20px;
+                              text: "named";
+                            }
+                            Text {
+                              text: root.import-names;
+                              color: Wf.ink;
+                              font-size: 14px;
+                              horizontal-stretch: 1;
+                              vertical-alignment: center;
+                              wrap: word-wrap;
+                            }
+                          }
+                          HorizontalLayout {
+                            height: root.import-pair ? 28px : 0px;
+                            visible: root.import-pair;
+                            padding-top: 8px;
+                            Note {
+                              text: "two fixtures per copy, changing mode together, each with its own start address";
                             }
                           }
                         }
-                        Note {
-                          vertical-alignment: bottom;
-                          text: "a channel with no role sits at its parked level; you can give it one after";
+
+                        HorizontalLayout {
+                          height: 40px;
+                          spacing: 12px;
+                          VerticalLayout {
+                            alignment: end;
+                            horizontal-stretch: 0;
+                            Btn {
+                              width: 120px;
+                              text: "import";
+                              accessible-text: "import these fixtures";
+                              primary: true;
+                              enabled: root.import-can;
+                              clicked => {
+                                root.import-confirmed();
+                              }
+                            }
+                          }
+                          Note {
+                            vertical-alignment: bottom;
+                            text: "a channel with no role sits at its parked level; you can give it one after";
+                          }
                         }
                       }
                     }

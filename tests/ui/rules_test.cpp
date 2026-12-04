@@ -6910,6 +6910,39 @@ TEST_CASE("a Liberation clip's chips read and show clips as Liberation names the
     CHECK(std::string(editor.window().get_effect_clip_note()).find("1 of 2") != std::string::npos);
 }
 
+TEST_CASE("ticking list on a laser clip shows the clips of its range, and an empty list is refused",
+          "[ui][trigger][liberation]") {
+    // The list was seeded from the range only up to 64 values, and the default clip range is 101
+    // clips: ticking "list" committed an empty list, which drew clip 0-0 at every fire. And a list
+    // typed empty was taken as one.
+    LiberationEditor rig;
+    RulesController& editor = rig.editor;
+    editor.add();
+    editor.pickSend(indexIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::Dmx));
+    editor.pickEffect(indexIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Clip));
+    const auto clip = [&editor]() -> const takt4::trigger::Generator::Config& {
+        return editor.rules().front().dmx.clip;
+    };
+    editor.pickSlotKind(0, indexIn(takt4::trigger::kGeneratorKinds, GeneratorKind::Shuffle));
+    REQUIRE(clip().pool == Pool::Range);
+    const int span = clip().high - clip().low + 1;
+    REQUIRE(span > 64);
+
+    editor.setSlotPool(0, true);
+    CHECK(clip().pool == Pool::List);
+    REQUIRE(clip().values.size() == static_cast<std::size_t>(span));
+    CHECK(clip().values.front().asInt() == clip().low);
+    CHECK(clip().values.back().asInt() == clip().high);
+
+    editor.setSlotValues(0, "3-1, 7-2");
+    REQUIRE(clip().values.size() == 2);
+    editor.setSlotValues(0, "  ,  ");
+    CHECK(editor.window().get_status_is_error());
+    CHECK(clip().values.size() == 2); // kept, not emptied
+    editor.setSlotValues(0, "");
+    CHECK(clip().values.size() == 2);
+}
+
 TEST_CASE("the Liberation prompt's add, pressed again after it has said what adding costs, adds",
           "[ui][trigger][liberation]") {
     // A fixture import half done in the patch editor is dropped by the patch ADD lays. ADD says so

@@ -264,7 +264,21 @@ struct Message {
     /// editor calls the two spellings the same thing, and a CC 20 back to 0 written with the
     /// explicit kind was dropped by PANIC as a gesture, leaving the receiver at 127.
     bool gesture = false;
+
+    /// **Sent as a follow-up** — a release owed after a press, a gesture owed after one, or a
+    /// release the output thread sends for a hold — rather than as a rule's press. Stamped by
+    /// `TriggerEngine` as it hands the message over. What PANIC, STOP and quit go by in what is
+    /// still waiting out an output's delay: a press there is dropped (nothing fires after STOP),
+    /// a release goes at once — and a gesture of its own is a press.
+    bool followUp = false;
 };
+
+/// Whether `message`, waiting out an output's delay, is something a rule *does* rather than lets
+/// go of: a press, or a follow-up that is a gesture of its own. What PANIC, STOP and quit drop
+/// from the queues rather than send (`Message::followUp`).
+inline bool isPress(const Message& message) noexcept {
+    return !message.followUp || message.gesture;
+}
 
 /// A routing mask — `Message::outputs` or `Message::fixtures` — after the list it indexes has
 /// changed: each bit moved to where its entry went, `moved[old]` being the new index or

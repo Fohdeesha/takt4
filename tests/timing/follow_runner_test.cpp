@@ -266,7 +266,8 @@ TEST_CASE("following a grid, the rig is let go of when the source has been gone 
     note.value.kind = takt4::trigger::GeneratorKind::Fixed;
     note.value.fixed = takt4::trigger::Value::ofInt(100);
     runner.post(OutputCommand::rules({note}));
-    runner.post(OutputCommand::testRule("note"));
+    // Fired as its key fires it — not tested, since a TEST's note is let go of a moment later.
+    runner.post(OutputCommand::manual());
     REQUIRE(runner.holds().notes == 1);
 
     const auto linkNow = [&runner] { return runner.transports().link().now().count(); };

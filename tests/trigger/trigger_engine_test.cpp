@@ -1547,16 +1547,141 @@ TEST_CASE("a test that nothing else would let go of lets go a moment later",
     CHECK(sink.sent[3].payload.clip == 0);
 }
 
-TEST_CASE("a test of a rule that will go on sending is left to it", "[trigger][engine][release]") {
+TEST_CASE("a test is let go of unless its rule strikes the same hold again first",
+          "[trigger][engine][release]") {
+    // A test of a rule that was switched on, not muted and listening was left to the rule, on
+    // the reasoning that it would fire again — but a manual rule waits for its key, one whose
+    // conditions do not hold never fires, and nothing fires before a lock: the note or the laser
+    // zone stayed on until STOP. The test's release is owed now whatever the rule's state, and
+    // dropped only when the rule fires the same hold again, which hands it back to the rule.
     Recorder sink;
     TriggerEngine engine(sink);
-    Rule::Config note = simple("note", Trigger::Manual);
-    note.sendKind = Message::Kind::MidiNote;
-    note.number = fixedAt(64);
-    engine.setRules({note});
-    REQUIRE(engine.test("note", beatAt(1, 1, 1, 3.0)));
-    engine.advance(beatAt(1, 1, 1, 10.0));
-    CHECK(sink.sent.size() == 1); // its own rule lets go of it, or does not, as it was built
+
+    SECTION("a manual rule, its key never pressed") {
+        Rule::Config note = simple("note", Trigger::Manual);
+        note.sendKind = Message::Kind::MidiNote;
+        note.number = fixedAt(64);
+        engine.setRules({note});
+        REQUIRE(engine.test("note", beatAt(1, 1, 1, 3.0)));
+        engine.advance(beatAt(1, 1, 1, 10.0));
+        REQUIRE(sink.sent.size() == 2);
+        CHECK(sink.sent[1].kind == Message::Kind::MidiNoteOff);
+        CHECK(sink.sent[1].number == 64);
+    }
+
+    SECTION("a beat rule that fires its clip again: the clip is the rule's, and nothing cuts it") {
+        Rule::Config clip = simple("clip", Trigger::Beat);
+        clip.sendKind = Message::Kind::Dmx;
+        clip.dmx.effect = takt4::dmx::EffectKind::Clip;
+        clip.dmx.fixtures = {"zone"};
+        clip.dmx.clip = fixedAt(7);
+        engine.setRules({clip});
+        engine.rule(0).setFixtureMask(0b1);
+        REQUIRE(engine.test("clip", beatAt(1, 1, 1, 3.0)));
+        REQUIRE(engine.pending() == 1); // the test's release, owed
+        engine.onBeat(beatAt(2, 2, 1, 3.4));
+        CHECK(engine.pending() == 0); // and dropped: the rule has the zone back
+        engine.advance(beatAt(2, 2, 1, 10.0));
+        REQUIRE(sink.sent.size() == 2); // the test's clip, the beat's clip — and no clip 0
+        CHECK(sink.sent[1].payload.clip == 8);
+    }
+
+    SECTION("a beat rule that strikes the same note again keeps it") {
+        Rule::Config note = simple("note", Trigger::Beat);
+        note.sendKind = Message::Kind::MidiNote;
+        note.number = fixedAt(64);
+        engine.setRules({note});
+        REQUIRE(engine.test("note", beatAt(1, 1, 1, 3.0)));
+        engine.onBeat(beatAt(2, 2, 1, 3.4));
+        engine.advance(beatAt(2, 2, 1, 10.0));
+        CHECK(sink.sent.size() == 2); // two note ons, and no off from the test
+    }
+
+    SECTION("a beat rule that strikes another note does not let go of the tested one for it") {
+        Rule::Config note = simple("note", Trigger::Beat);
+        note.sendKind = Message::Kind::MidiNote;
+        Generator::Config notes;
+        notes.kind = GeneratorKind::Cycle;
+        notes.pool = takt4::trigger::Pool::List;
+        notes.values = {Value::ofInt(64), Value::ofInt(65)};
+        note.number = notes;
+        engine.setRules({note});
+        REQUIRE(engine.test("note", beatAt(1, 1, 1, 3.0)));
+        REQUIRE(sink.sent[0].number == 64);
+        engine.onBeat(beatAt(2, 2, 1, 3.4));
+        REQUIRE(sink.sent[1].number == 65);
+        engine.advance(beatAt(2, 2, 1, 10.0));
+        REQUIRE(sink.sent.size() == 3);
+        CHECK(sink.sent[2].kind == Message::Kind::MidiNoteOff);
+        CHECK(sink.sent[2].number == 64);
+    }
+}
+
+TEST_CASE("a clip rule with no clip to draw plays none", "[trigger][engine][liberation]") {
+    // An empty pool draws integer 0, which is the deck's first clip: ticking "list" on a laser
+    // rule before typing a clip — or a weighted list with no entries — armed the zone on clip 0-0
+    // at full at every fire.
+    Recorder sink;
+    TriggerEngine engine(sink);
+    Rule::Config clip = simple("clip", Trigger::Beat);
+    clip.sendKind = Message::Kind::Dmx;
+    clip.dmx.effect = takt4::dmx::EffectKind::Clip;
+    clip.dmx.fixtures = {"zone"};
+    SECTION("a list with nothing in it") {
+        clip.dmx.clip.kind = GeneratorKind::Shuffle;
+        clip.dmx.clip.pool = takt4::trigger::Pool::List;
+        clip.dmx.clip.values.clear();
+    }
+    SECTION("a weighted list with no entries") {
+        clip.dmx.clip.kind = GeneratorKind::Weighted;
+        clip.dmx.clip.choices.clear();
+    }
+    engine.setRules({clip});
+    REQUIRE(engine.rule(0).valid());
+    engine.onBeat(beatAt(1, 1, 1, 1.0));
+    REQUIRE(sink.sent.size() == 1);
+    CHECK(sink.sent[0].payload.kind == takt4::dmx::EffectKind::Clip);
+    CHECK(sink.sent[0].payload.clip == 0); // no clip: the zone disarmed, not armed on 0-0
+    REQUIRE(!engine.rule(0).lastSlots().empty());
+    CHECK(engine.rule(0).lastSlots().front().text() == "no clip");
+}
+
+TEST_CASE("a laser clip tested before the lock is taken off again", "[trigger][engine][release]") {
+    // At soundcheck — listening, no music, or the tracker still hunting — nothing fires before a
+    // lock (`Context::acquired`), so the rule a TEST armed the zone from had nothing to take the
+    // clip off: the zone stayed armed on the tested clip, at full, until STOP.
+    Recorder sink;
+    TriggerEngine engine(sink);
+    Rule::Config clip = simple("clip", Trigger::Beat);
+    clip.sendKind = Message::Kind::Dmx;
+    clip.dmx.effect = takt4::dmx::EffectKind::Clip;
+    clip.dmx.fixtures = {"zone"};
+    clip.dmx.clip = fixedAt(7);
+    engine.setRules({clip});
+    REQUIRE(engine.listening());
+
+    Context hunting = beatAt(1, 1, 1, 3.0);
+    hunting.acquired = false;
+    hunting.bpm = 60.0; // a beat is a second: longer than the half
+    REQUIRE(engine.test("clip", hunting));
+    REQUIRE(sink.sent.size() == 1);
+    REQUIRE(sink.sent[0].payload.clip == 8);
+
+    // The beats the tracker calls while hunting reach no rule (the output thread gates them on
+    // `acquired`), so nothing but the test's own release takes the clip off.
+    Context beat = beatAt(2, 2, 1, 3.5);
+    beat.acquired = false;
+    engine.advance(beat);
+    CHECK(sink.sent.size() == 1);
+
+    Context later = beatAt(2, 2, 1, 4.0);
+    later.acquired = false;
+    engine.advance(later);
+    REQUIRE(sink.sent.size() == 2);
+    CHECK(sink.sent[1].kind == Message::Kind::Dmx);
+    CHECK(sink.sent[1].payload.kind == takt4::dmx::EffectKind::Clip);
+    CHECK(sink.sent[1].payload.clip == 0);
+    CHECK(sink.sent[1].followUp);
 }
 
 TEST_CASE("a length in beats is counted in the beats going out, not in the number on screen",

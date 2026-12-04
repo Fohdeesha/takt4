@@ -101,6 +101,14 @@ public:
     /// Releases stay held, and so do the lamps' cues — the lamps keep their levels through a
     /// silence.
     void dropQueuedHolds() noexcept;
+    /// **Forgets, unsent, every press still waiting out an output's delay** — a rule's fire, or a
+    /// follow-up that is a gesture of its own (`trigger::isPress`) — and keeps every release.
+    /// For PANIC, STOP and quit, before the releases are paid out and the rest flushed: what was
+    /// queued used to go at once, presses and all, so a STOP pressed within the latency after a
+    /// beat sent that beat's clip press or Note On — a rule firing after the button that says
+    /// nothing does. A release whose press is dropped goes anyway, to a receiver that never had
+    /// the press, which lets go of nothing and harms nothing.
+    void dropQueuedPresses() noexcept;
     /// While true, lighting is not sent: for the moment a PANIC pays out every release it owes,
     /// which it does so that a clip or a laser note lets go. The lights are to be frozen where
     /// they are, and a lighting release is the fired effect
@@ -162,6 +170,8 @@ private:
         std::size_t target = 0;
         std::array<unsigned char, 3> bytes{};
         std::size_t length = 0;
+        /// A press rather than a release: see `dropQueuedPresses`.
+        bool press = false;
     };
     /// One lighting effect held until its start, by its moment for the same reason.
     struct HeldDmx {
@@ -170,6 +180,8 @@ private:
         dmx::Payload payload;
         /// The rule that sent it, or empty.
         std::string rule;
+        /// A press rather than a release: see `dropQueuedPresses`.
+        bool press = false;
     };
     /// When each goes, as things are now.
     double dueOf(const HeldMidi& held) const noexcept;

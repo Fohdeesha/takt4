@@ -145,10 +145,13 @@ void RulesController::setSlotPool(int slot, bool list) {
     config->pool = list ? trigger::Pool::List : trigger::Pool::Range;
     // A list switched on with nothing in it is what an operator sees the moment they tick
     // the box, and an empty list sends zero. Seeding it from the range they already had is
-    // what makes the switch show them their own values rather than a blank.
+    // what makes the switch show them their own values rather than a blank. **A clip range
+    // whatever its size**: the deck is 105 clips, and the default range, 1-1 to 21-1, is 101 of
+    // them — past the 64 a number list is seeded up to, so ticking "list" on a laser rule left it
+    // empty, firing clip 0-0 until a list was typed.
     if (list && config->values.empty()) {
         const std::int64_t span = static_cast<std::int64_t>(config->high) - config->low + 1;
-        if (span > 0 && span <= 64) {
+        if (span > 0 && (span <= 64 || slotIsClip(slot))) {
             for (std::int32_t value = config->low; value <= config->high; ++value) {
                 config->values.push_back(trigger::Value::ofInt(value));
             }
@@ -225,6 +228,14 @@ void RulesController::setSlotValues(int slot, const std::string& text) {
                 return;
             }
             clips.push_back(*clip);
+        }
+        // Nothing typed is no clip at all, which plays none — not a clip list to shuffle.
+        if (clips.empty()) {
+            setStatus("A clip list needs at least one clip, like 3-1, 7-2, 12-0 — or untick "
+                      "\"list\" to play the range.",
+                      true);
+            publishSelected();
+            return;
         }
         config->values = std::move(clips);
         config->pool = trigger::Pool::List;

@@ -473,6 +473,59 @@ TEST_CASE("letting go of the rig drops what would put a hold on, and keeps the r
     CHECK(levels[99] == 180); // and the lamp's cue started
 }
 
+TEST_CASE("STOP drops every press still waiting out the latency and sends every release",
+          "[output][trigger][release]") {
+    // A STOP within the latency after a beat sent that beat's presses — a Note On, a controller
+    // pushed to 127, a clip — at once, with the releases: rules firing after the button that says
+    // nothing fires. A press is what a rule fires, or a follow-up that is a gesture of its own; a
+    // release is the follow-up that lets go of it, whatever it is spelled as.
+    const auto cable = std::make_shared<Cable>();
+    LoopbackReceiver receiver;
+    Transports::Config config = midiRig({midiOutput("desk", 0.0)}, cable);
+    config.outputs.push_back(takt4::output::oscOutputs({{"127.0.0.1", receiver.port()}}).front());
+    config.outputs.back().sendsNamespace = false;
+    config.outputs.back().delaySeconds = 0.200; // the rig's offset reaches OSC a round later
+    Transports transports(config);
+    transports.setLatencySeconds(0.200);
+    RuleSink sink(transports);
+    sink.setNow(10.0);
+    const auto at = [](Message message, bool followUp, bool gesture = false) {
+        message.moment = 10.0;
+        message.followUp = followUp;
+        message.gesture = gesture;
+        return message;
+    };
+    REQUIRE(sink.send(at(midi(Message::Kind::MidiNote, 60, 100, 0b01), false)));    // a press
+    REQUIRE(sink.send(at(midi(Message::Kind::MidiCc, 7, 127, 0b01), false)));       // a press
+    REQUIRE(sink.send(at(midi(Message::Kind::MidiNoteOff, 59, 0, 0b01), true)));    // a release
+    REQUIRE(sink.send(at(midi(Message::Kind::MidiCc, 8, 0, 0b01), true)));          // a release
+    REQUIRE(sink.send(at(midi(Message::Kind::MidiNote, 61, 90, 0b01), true, true))); // a gesture
+    Message press = oscTo("/composition/layers/1/clips/3/connect", Value::ofInt(1));
+    press.outputs = 0b10;
+    Message release = oscTo("/composition/layers/1/clips/2/connect", Value::ofInt(0));
+    release.outputs = 0b10;
+    REQUIRE(sink.send(at(press, false)));
+    REQUIRE(sink.send(at(release, true)));
+    REQUIRE(sink.queued() == 5);
+    REQUIRE(transports.osc().pending() == 2);
+    REQUIRE(cable->heard.empty());
+
+    sink.dropQueuedPresses();
+    transports.osc().dropPresses();
+    sink.flushQueued();
+    transports.osc().flushAll();
+
+    using Bytes = std::vector<unsigned char>;
+    std::vector<Bytes> heard;
+    for (const auto& entry : cable->heard) {
+        heard.push_back(entry.second);
+    }
+    CHECK(heard == std::vector<Bytes>{{0x84, 59, 0}, {0xB4, 8, 0}});
+    REQUIRE(receiver.ready(500));
+    CHECK_THAT(receiver.receive(), ContainsSubstring("/clips/2/connect"));
+    CHECK(!receiver.ready(100)); // and nothing else: the clip's press never left
+}
+
 TEST_CASE("a CC follow-up stays a CC, because a controller has no off message", "[trigger][midi]") {
     takt4::trigger::Rule::Config config;
     config.id = "dimmer";

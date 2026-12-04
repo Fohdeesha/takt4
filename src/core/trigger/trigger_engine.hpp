@@ -163,10 +163,11 @@ public:
     /// is pressed to see where the message lands, now.
     ///
     /// **And what it holds, let go of a moment later, when nothing else would** (a laser left
-    /// playing is dangerous). A note on or a laser clip tested from a
-    /// rule that is muted or switched off, or while the tracker is stopped, has nothing to fire
-    /// it again or take it off: its note off, or no clip, follows `kTestHoldSeconds` later — or
-    /// a beat, if that is longer — on top of any follow-up the rule owes of its own.
+    /// playing is dangerous). A note on or a laser clip tested is followed by its note off, or
+    /// by no clip, `kTestHoldSeconds` later — or a beat, if that is longer — on top of any
+    /// follow-up the rule owes of its own; **unless the rule fires that hold again first** (the
+    /// same note, or a clip), which hands it back to the rule. A rule muted, switched off or
+    /// stopped never does; nor does one before the lock, nor a manual rule before its key.
     bool test(std::string_view id, const Context& context);
 
     /// How long a test that nothing else would let go of holds what it lit. See `test`.
@@ -188,7 +189,7 @@ public:
     /// Sends `message` as a follow-up of `ruleId` — what the runner releases a held note or a
     /// laser zone with, so the log shows the release beside the press it lets go of.
     void sendRelease(std::string_view ruleId, const Message& message) {
-        deliver(message, ruleId, true, {});
+        deliver(message, ruleId, true, {}, false);
     }
 
     /// Every fire held for a rule's delay, dropped unsent — for the input going quiet, which
@@ -278,7 +279,17 @@ private:
         double pressMoment = 0.0;
         /// A follow-up's: the beat it belongs to (`Rule::followUpBeat`), or zero.
         std::uint64_t beat = 0;
+        /// **The release a TEST owes** (`test`), dropped when anything strikes or lets go of the
+        /// same hold first (`supersedeTests`): a rule that fired it again has it then, and the
+        /// test's release would cut what that rule just started.
+        bool testRelease = false;
     };
+
+    /// Every TEST release owed for the hold `message` strikes or lets go of — the same note, on
+    /// the outputs it reaches; a clip, on the fixtures it reaches — narrowed to what `message`
+    /// does not reach, and dropped once nothing is left. Whoever sent `message` has that hold now,
+    /// or it is let go of already. See `test`.
+    void supersedeTests(const Message& message);
 
     /// Fires one rule that has already passed its trigger and its conditions: builds the
     /// message, sends it — or holds it for the rule's delay — and queues the follow-up.
@@ -292,8 +303,9 @@ private:
     /// Everything whose delay has passed, in the order it was queued.
     void drainDue(double now);
     void flushPending();
+    /// `testRelease` is a TEST's own release (`Pending::testRelease`), which supersedes no other.
     void deliver(const Message& message, std::string_view ruleId, bool followUp,
-                 std::span<const Value> slots);
+                 std::span<const Value> slots, bool testRelease = false);
 public:
     /// Whether a beat satisfies `rule`'s trigger — the WHEN stage, for the four that
     /// count beats and bars. Public for the tests, which state the bar grid with it.

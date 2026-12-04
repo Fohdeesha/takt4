@@ -844,11 +844,18 @@ void pressKey(slint::Window& window, const slint::SharedString& key) {
 /// down with the arrow on the closed box — what an operator does with the arrow keys, and a gesture
 /// that starts from whatever the dropdown is *showing*. Not Down and Enter in the open list: the list
 /// can open over the pointer, whose hover lights the entry under it, and Down then moves from that.
-void stepDropdown(slint::Window& window, float x, float y) {
+///
+/// A probe that missed the dropdown left no list for Escape to shut, and Escape is then the
+/// window's PANIC: let go of again here, or every channel test after it would be refused.
+void stepDropdown(FixturesController& patch, float x, float y) {
+    slint::Window& window = patch.window().window();
     clickAt(window, x, y);
     slint::platform::update_timers_and_animations();
     pressKey(window, slint::SharedString("\x1b")); // Key.Escape: the list shut, the box focused
     slint::platform::update_timers_and_animations();
+    if (patch.window().get_panicked()) {
+        patch.releasePanic();
+    }
     pressKey(window, slint::SharedString(u8"")); // Key.DownArrow
     slint::platform::update_timers_and_animations();
 }
@@ -878,7 +885,7 @@ TEST_CASE("a channel's role follows a new mode after it was picked by hand", "[u
     constexpr float kDoesColumn = 440.0f;
     float found = -1.0f;
     for (float y = 250.0f; y < 500.0f && found < 0.0f; y += 6.0f) {
-        stepDropdown(window, kDoesColumn, y);
+        stepDropdown(patch, kDoesColumn, y);
         if (patch.fixtures()[0].channels[0] != Role::Red) {
             found = y;
         }
@@ -897,7 +904,7 @@ TEST_CASE("a channel's role follows a new mode after it was picked by hand", "[u
     REQUIRE(patch.fixtures()[0].channels[0] == Role::Dimmer);
 
     // One more step from what the dropdown now shows: from dimmer, not from the pick before.
-    stepDropdown(window, kDoesColumn, found);
+    stepDropdown(patch, kDoesColumn, found);
     CHECK(patch.fixtures()[0].channels[0] == takt4::dmx::kRoles[static_cast<std::size_t>(roleIndexOf(Role::Dimmer)) + 1]);
 }
 
@@ -929,7 +936,7 @@ TEST_CASE("a channel's dropdown survives the redraws while it is open, and its p
     constexpr float kDoesColumn = 440.0f;
     float comboY = -1.0f;
     for (float y = 250.0f; y < 500.0f && comboY < 0.0f; y += 6.0f) {
-        stepDropdown(window, kDoesColumn, y);
+        stepDropdown(patch, kDoesColumn, y);
         if (patch.fixtures()[0].channels[0] != Role::Red) {
             comboY = y;
         }
@@ -1121,7 +1128,7 @@ TEST_CASE("a channel's dropdown shows the next fixture's role after a delete or 
     constexpr float kDoesColumn = 440.0f;
     float found = -1.0f;
     for (float y = 250.0f; y < 500.0f && found < 0.0f; y += 6.0f) {
-        stepDropdown(shown.window, kDoesColumn, y);
+        stepDropdown(patch, kDoesColumn, y);
         shown.settle();
         if (patch.fixtures()[1].channels[0] != Role::Red) {
             found = y;
@@ -1148,7 +1155,7 @@ TEST_CASE("a channel's dropdown shows the next fixture's role after a delete or 
     shown.settle();
     REQUIRE(patch.fixtures()[1].channels[0] == Role::Red);
 
-    stepDropdown(shown.window, kDoesColumn, found);
+    stepDropdown(patch, kDoesColumn, found);
     shown.settle();
     CHECK(patch.fixtures()[1].channels[0] == stepped); // one step from red, not from the pick
 }
@@ -1299,6 +1306,8 @@ struct Recorder {
         to.on_tilt_range_changed([=](float, float) { note("tilt"); });
         to.on_identify([=] { note("identify"); });
         to.on_fold_clicked([=](int i) { note("fold" + n(i)); });
+        to.on_panic_clicked([=] { note("panic"); });
+        to.on_panic_released([=] { note("release"); });
 
         to.show();
         handle().dispatch_scale_factor_change_event(1.0f);
@@ -1369,7 +1378,8 @@ TEST_CASE("every spot in the patch editor fires what is under it, once, and noth
         // What a click is for, and nothing else: a box is typed into, not clicked into a change,
         // and a list is picked from by a second click, which this sweep never makes.
         std::set<std::string> expected = {"added",  "in-the-show", "identify", "fold 0", "fold 1",
-                                          "fold 2", "add-channel", "pan",      "tilt",   "import"};
+                                          "fold 2", "add-channel", "pan",      "tilt",   "import",
+                                          "panic"};
         for (int i = 0; i < 5; ++i) {
             for (const char* what : {"picked ", "dot ", "copy ", "kill "}) {
                 expected.insert(what + std::to_string(i));
@@ -1409,7 +1419,83 @@ TEST_CASE("every spot in the patch editor fires what is under it, once, and noth
             }
         }
     }
+    // PANIC at the foot of the list, under the rows.
+    for (const auto& [x, y] : where["panic"]) {
+        INFO("panic at " << x << ", " << y);
+        CHECK(x < 270.0f);
+        CHECK(y > at::kHeight - 80.0f);
+    }
     nothingReal.check();
+}
+
+TEST_CASE("the patch editor has PANIC: its button and Escape, and Escape in a box only leaves it",
+          "[ui][dmx]") {
+    // TEST and IDENTIFY drive the lights from this window, and it had no PANIC: Escape did
+    // nothing, and the operator had to find the main window first. Real keys and clicks.
+    Rig rig;
+    FixturesController patch(rig.runner, rigOfFive());
+    const Patching shown(patch, at::kWidth, at::kHeight);
+    const auto press = [&shown](const std::string& key) {
+        shown.window.dispatch_key_press_event(slint::SharedString(key));
+        shown.window.dispatch_key_release_event(slint::SharedString(key));
+        shown.settle();
+    };
+    const std::string escape(1, '\x1b');
+
+    // From the window's resting place, as it opens.
+    REQUIRE_FALSE(rig.runner.panicked());
+    press(escape);
+    CHECK(rig.runner.panicked());
+    CHECK(patch.window().get_panicked());
+    patch.releasePanic();
+    REQUIRE_FALSE(rig.runner.panicked());
+
+    SECTION("Escape in a box leaves the box, and the next Escape is PANIC") {
+        shown.click(at::kNameX, at::kTopY);
+        shown.type("q");
+        press(escape);
+        CHECK_FALSE(rig.runner.panicked());
+        press(escape);
+        CHECK(rig.runner.panicked());
+    }
+
+    SECTION("after a click on a button, Escape is still PANIC") {
+        shown.click(at::kIdentifyX, at::kTopY);
+        press(escape);
+        CHECK(rig.runner.panicked());
+    }
+
+    SECTION("the button engages, a second click keeps it engaged, and RELEASE lets go") {
+        // PANIC: the foot of the list, found by climbing from the window's bottom edge.
+        constexpr float kX = 60.0f;
+        float panicY = -1.0f;
+        for (float y = at::kHeight - 12.0f; y > at::kHeight - 120.0f && panicY < 0.0f; y -= 4.0f) {
+            shown.click(kX, y);
+            if (rig.runner.panicked()) {
+                panicY = y;
+            }
+        }
+        REQUIRE(panicY > 0.0f);
+        CHECK(patch.window().get_panicked());
+        shown.click(kX, panicY); // the second click of a double-click lands on PANIC again
+        CHECK(rig.runner.panicked());
+        bool released = false;
+        for (float y = panicY - 20.0f; y > panicY - 120.0f && !released; y -= 4.0f) {
+            shown.click(kX, y);
+            released = !rig.runner.panicked();
+        }
+        CHECK(released);
+        CHECK_FALSE(patch.window().get_panicked());
+        // And the keyboard is back with the window: Escape is PANIC again.
+        press(escape);
+        CHECK(rig.runner.panicked());
+    }
+
+    SECTION("PANIC engaged from elsewhere shows here") {
+        rig.runner.panic(true);
+        shown.settle();
+        CHECK(patch.window().get_panicked());
+    }
 }
 
 namespace {

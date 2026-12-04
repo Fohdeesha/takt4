@@ -514,6 +514,7 @@ void OutputRunner::releaseMatching(const std::function<bool(const HeldNote&)>& n
         // It was `now` at the earliest, which the rig's offset and the target's delay then held
         // back as they hold a beat: a note left on a fifth of a second after its rule was muted.
         off.moment = held.moment;
+        off.followUp = true;
         triggers_.sendRelease(held.ruleId, off);
     }
 
@@ -533,6 +534,7 @@ void OutputRunner::releaseMatching(const std::function<bool(const HeldNote&)>& n
         clear.kind = trigger::Message::Kind::Dmx;
         clear.payload.kind = dmx::EffectKind::Clip;
         clear.payload.clip = 0;
+        clear.followUp = true;
         // The latest moment the rule armed one at, as a note's release is timed: see above.
         clear.moment = dark.front().moment;
         for (const HeldZone& held : dark) {
@@ -570,6 +572,7 @@ void OutputRunner::releaseNotesTo(std::uint64_t outputs) {
         off.number = held.number;
         off.value = 0;
         off.moment = held.moment; // see `releaseMatching`
+        off.followUp = true;
         triggers_.sendRelease(held.ruleId, off);
     }
 }
@@ -757,6 +760,10 @@ void OutputRunner::stop() noexcept {
         // that ring has been joined.
         try {
             drainOnce(elapsed());
+            // Nothing fires on the way out: a press still waiting out an output's delay is
+            // forgotten, before the releases go and take what was held ahead of them along.
+            sink_.dropQueuedPresses();
+            transports_.osc().dropPresses();
             // Every release still owed, now rather than when it was due. A note on whose
             // note off had not yet come round is a laser still lit and a clip still held,
             // and an operator pressing Stop has said the opposite. Same argument as `panic`
@@ -767,8 +774,8 @@ void OutputRunner::stop() noexcept {
             // The lock gone with takt4, said as STOP says it (`OscPublisher::publishState`), so a
             // receiver is not left holding a `/locked 1` from a program that has quit.
             transports_.osc().publishState(tracking::TempoState{}, false);
-            // And everything held for an output's offset, releases included — a held datagram
-            // used to sit in the queue until the next Start.
+            // And everything held for an output's offset — the releases, the presses having gone
+            // above — a held datagram used to sit in the queue until the next Start.
             sink_.flushQueued();
             transports_.osc().flushAll();
             // And a Note Off a full queue refused, now that the queue is empty.
@@ -918,6 +925,11 @@ void OutputRunner::apply(const OutputCommand& command) {
                 // PANIC is about to freeze where they are. Most are still held for their moment
                 // and dropped below; a release the rig's negative offset has already made due
                 // would otherwise start at once (see `holdLighting`).
+                // A press still waiting out an output's delay is forgotten first, before any
+                // release goes and takes what was held ahead of it along: a press sent now would be
+                // a rule firing after PANIC (`RuleSink::dropQueuedPresses`).
+                sink_.dropQueuedPresses();
+                transports_.osc().dropPresses();
                 sink_.holdLighting(true);
                 triggers_.panic(contextAt(now));
                 // And every note still on that nothing owed a release for — a rule that sends a
@@ -925,9 +937,8 @@ void OutputRunner::apply(const OutputCommand& command) {
                 // disarmed below, whoever holds them.
                 releaseHolds([](const std::string&) { return true; });
                 sink_.holdLighting(false);
-                // What is held for an output's offset goes now too. A release among it must not
-                // wait, and a press among it is at most one lead's worth early — and would
-                // otherwise be a rule firing after PANIC was pressed. Except the lighting, which
+                // What is held for an output's offset goes now too — the releases, the presses
+                // having been dropped above: a release must not wait. Except the lighting, which
                 // PANIC freezes: an effect started now would be frozen on its first frame, and a
                 // flash frozen there is a lamp held at full.
                 sink_.dropQueuedLighting();
@@ -1061,6 +1072,10 @@ void OutputRunner::apply(const OutputCommand& command) {
                 engine::EngineBeat late;
                 while (source_.popBeat(late)) {
                 }
+                // every press still waiting out an output's delay is forgotten — a beat's clip
+                // press or Note On went out at STOP when the latency was still holding it;
+                sink_.dropQueuedPresses();
+                transports_.osc().dropPresses();
                 // every MIDI and OSC release owed goes out now, as it does on quit, so no clip
                 // or laser is left latched — and every lighting one is dropped, which would
                 // otherwise light a lamp again at its release level (see `holdLighting`);

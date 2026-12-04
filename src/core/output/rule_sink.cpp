@@ -119,6 +119,11 @@ void RuleSink::letGoOfLighting(const std::function<bool(std::string_view)>& stal
     sayUpcomingCues();
 }
 
+void RuleSink::dropQueuedPresses() noexcept {
+    std::erase_if(midiQueue_, [](const HeldMidi& held) { return held.press; });
+    std::erase_if(dmxQueue_, [](const HeldDmx& held) { return held.press; });
+}
+
 void RuleSink::dropQueuedHolds() noexcept {
     std::erase_if(midiQueue_,
                   [](const HeldMidi& held) { return notePutOn(held.bytes, held.length); });
@@ -226,7 +231,8 @@ bool RuleSink::sendDmx(const trigger::Message& message, std::string_view rule) {
     // which each node's own delay then takes back from the frames it is sent (see
     // `OutputTarget::delaySeconds` and `dmx::ArtNetPublisher`). With no node set early that
     // lead is nothing, and the start is where it always was.
-    HeldDmx held{message.moment, message.fixtures, message.payload, std::string(rule)};
+    HeldDmx held{message.moment, message.fixtures, message.payload, std::string(rule),
+                 trigger::isPress(message)};
     if (dueOf(held) <= now_) {
         // Whatever was held to go a hair after this goes first: see `kReleaseFirstSeconds`.
         startHeldDmx(now_ + kReleaseFirstSeconds);
@@ -345,22 +351,26 @@ bool RuleSink::sendOsc(const trigger::Message& message) {
     // double quietly converting to the int one. The publisher holds each target to its own
     // offset from this moment.
     const std::optional<double> moment{message.moment};
+    const Gesture press = trigger::isPress(message) ? Gesture::Press : Gesture::Release;
     if (!message.hasArgument) {
-        osc.sendAddressTo(message.outputs, message.address, moment);
+        osc.sendAddressTo(message.outputs, message.address, moment, press);
     } else {
         // The argument goes out as the type the generator produced. An operator who chose a
         // float generator meant a float: OSC is typed, and a host expecting one and given
         // the other ignores the message rather than guessing.
         switch (message.argument.kind()) {
         case trigger::Value::Kind::Float:
-            osc.sendAddressTo(message.outputs, message.address, message.argument.asFloat(), moment);
+            osc.sendAddressTo(message.outputs, message.address, message.argument.asFloat(), moment,
+                              press);
             break;
         case trigger::Value::Kind::Text:
-            osc.sendAddressTo(message.outputs, message.address, message.argument.text(), moment);
+            osc.sendAddressTo(message.outputs, message.address, message.argument.text(), moment,
+                              press);
             break;
         case trigger::Value::Kind::Int:
         case trigger::Value::Kind::Bool:
-            osc.sendAddressTo(message.outputs, message.address, message.argument.asInt(), moment);
+            osc.sendAddressTo(message.outputs, message.address, message.argument.asInt(), moment,
+                              press);
             break;
         }
     }
@@ -426,7 +436,7 @@ bool RuleSink::sendMidi(const trigger::Message& message) {
             refused = true;
             continue;
         }
-        midiQueue_.push_back(HeldMidi{message.moment, i, bytes, length});
+        midiQueue_.push_back(HeldMidi{message.moment, i, bytes, length, trigger::isPress(message)});
     }
     if (sent) {
         ++delivered_;

@@ -32,6 +32,25 @@ double unitOfByte(std::uint8_t value) noexcept {
 /// no level can be mistaken for it. See `DmxEngine::buildFor`.
 constexpr double kHere = -1.0;
 
+/// A `now` past the end of every TEST hold: what `composeVirtuals` is given where no hold can be
+/// running — the patch replaced, the rig blacked out, both of which let every hold go first.
+constexpr double kPastEveryHold = std::numeric_limits<double>::infinity();
+
+/// The laser zone channels a TEST holds `DmxEngine::kZoneTestSeconds` at most: what arms a zone
+/// and what picks its clip.
+bool zoneSwitch(Role role) noexcept {
+    return role == Role::Arm || role == Role::ClipBank || role == Role::ClipSelect;
+}
+
+/// Whether an effect leaves what it drives where it found it: a flash, pulse or strobe whose
+/// base is "wherever it is" — IDENTIFY's. Such an effect on a par's colour does not make that
+/// colour anybody's choice (`DmxEngine::Virtual::white`).
+bool endsWhereItStarted(const Payload& payload) noexcept {
+    return payload.baseIsCurrent &&
+           (payload.kind == EffectKind::Flash || payload.kind == EffectKind::Pulse ||
+            payload.kind == EffectKind::Strobe);
+}
+
 /// Where in a repeating effect's cycle we are, 0 to 1. Kept as its own function because
 /// `Pulse` and `Strobe` differ only in what they do with it.
 double cyclePhase(double progress, double cycles) noexcept {
@@ -199,7 +218,7 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
     virtuals_ = std::move(virtuals);
 
     retarget(mapped);
-    composeVirtuals();
+    composeVirtuals(kPastEveryHold); // every hold was let go of above
 }
 
 void DmxEngine::retarget(const std::vector<std::uint16_t>& mapped) {
@@ -330,7 +349,27 @@ void DmxEngine::rewriteVirtualOn(std::uint32_t buffer, std::uint16_t channel) no
     }
 }
 
-void DmxEngine::composeVirtuals() noexcept {
+void DmxEngine::composeVirtuals(double now) noexcept {
+    // Whether a TEST is holding `channel` of `buffer` at `now` — and so is not to be written over.
+    // TEST holds are rare and few, so the walk is over nothing at all on almost every round.
+    const auto testHeld = [this, now](std::uint32_t buffer, std::uint16_t channel) {
+        for (const Running& running : running_) {
+            if (running.duration <= 0.0 || now >= running.start + running.duration) {
+                continue; // let go of this round: what it put back is to be written over
+            }
+            for (const Track& track : running.tracks) {
+                if (track.fixture == kNoFixture && !track.isVirtual && track.buffer == buffer &&
+                    track.channel == channel) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    const bool anyTest = std::any_of(running_.begin(), running_.end(), [](const Running& running) {
+        return std::any_of(running.tracks.begin(), running.tracks.end(),
+                           [](const Track& track) { return track.fixture == kNoFixture; });
+    });
     for (std::size_t index = 0; index < virtuals_.size() && index < patch_.size(); ++index) {
         Virtual& state = virtuals_[index];
         if (!state.active || !state.dirty) {
@@ -342,14 +381,37 @@ void DmxEngine::composeVirtuals() noexcept {
         if (buffer == static_cast<std::size_t>(-1)) {
             continue;
         }
+        const auto b = static_cast<std::uint32_t>(buffer);
         for (std::size_t e = 0; e < kEmitters.size(); ++e) {
             // Every cell of a bar that has several (`channelOf`'s `nth`).
             for (const std::uint16_t channel : state.channels[e]) {
-                writeChannel(static_cast<std::uint32_t>(buffer), channel, kNoChannel,
-                             state.color[e] * state.intensity);
+                if (anyTest && testHeld(b, channel)) {
+                    continue;
+                }
+                writeChannel(b, channel, kNoChannel, state.color[e] * state.intensity);
             }
         }
     }
+}
+
+double DmxEngine::hereOf(std::uint32_t buffer, std::uint16_t channel,
+                         std::uint16_t fine) const noexcept {
+    for (const Running& running : running_) {
+        for (const Track& track : running.tracks) {
+            if (track.fixture == kNoFixture && !track.isVirtual && track.buffer == buffer &&
+                track.channel == channel) {
+                // The byte the hold puts back, with the fine byte as it stands.
+                const double coarse = std::clamp(track.from, 0.0, 1.0);
+                if (fine == kNoChannel || fine >= kChannelsPerUniverse ||
+                    buffer >= buffers_.size()) {
+                    return coarse;
+                }
+                const auto high = static_cast<std::uint32_t>(std::lround(coarse * 255.0));
+                return static_cast<double>(high << 8 | buffers_[buffer].levels[fine]) / 65535.0;
+            }
+        }
+    }
+    return readChannel(buffer, channel, fine);
 }
 
 void DmxEngine::writeTrack(const Track& track, double unit) noexcept {
@@ -426,10 +488,11 @@ void DmxEngine::blackout(double now) {
         if (state.active) {
             state.intensity = 1.0;
             state.color.fill(0.0);
+            state.white = false;
             state.dirty = true;
         }
     }
-    composeVirtuals();
+    composeVirtuals(kPastEveryHold); // every hold was let go of above
 }
 
 void DmxEngine::reset() {
@@ -588,7 +651,9 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
                 const std::uint16_t fine = channelOf(fixture, partner, nth);
                 track.fine = fine == 0 ? kNoChannel : static_cast<std::uint16_t>(fine - 1);
             }
-            const double here = readChannel(track.buffer, track.channel, track.fine);
+            // Where it is apart from any TEST on it: a flash back to "here" returned to the test's
+            // level and kept it after the test let go.
+            const double here = hereOf(track.buffer, track.channel, track.fine);
             track.from = from == kHere ? here : std::clamp(from, 0.0, 1.0);
             track.to = to == kHere ? here : std::clamp(to, 0.0, 1.0);
             running.tracks.push_back(track);
@@ -622,6 +687,12 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
     /// par means and the only reading under which the lamp comes on. And one with neither — an
     /// amber or a UV blinder — is every emitter it has: left at nothing, a dimmer rule the editor
     /// said would drive its color lit nothing at all.
+    ///
+    /// **That white is the dark the fixture was in, at no intensity**: a dark par is colour 0 at
+    /// any intensity, and the intensity it sits at is 1 (`blackout`, `Virtual`), so a fade in took
+    /// its start from 1 and was at full from its first frame, and a fade out flashed full white
+    /// before it fell. Either end given as `kHere` is the intensity as it stands after that.
+    /// And the white is the dimmer's (`Virtual::white`): it goes back with the intensity.
     const auto addIntensity = [&](double from, double to) {
         Virtual& state = virtuals_[index];
         const bool colorless = std::all_of(state.color.begin(), state.color.end(),
@@ -639,6 +710,8 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
                                            : 1.0;
                 }
             }
+            state.intensity = 0.0;
+            state.white = true;
             state.dirty = true;
         }
         Track track;
@@ -646,8 +719,8 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
         track.component = kIntensity;
         track.fixture = fixtureIndex;
         track.source = Role::Dimmer;
-        track.from = std::clamp(from, 0.0, 1.0);
-        track.to = std::clamp(to, 0.0, 1.0);
+        track.from = from == kHere ? state.intensity : std::clamp(from, 0.0, 1.0);
+        track.to = to == kHere ? state.intensity : std::clamp(to, 0.0, 1.0);
         running.tracks.push_back(track);
         return true;
     };
@@ -656,13 +729,11 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
     /// reaches nothing, which is `missed()`'s job to count.
     const bool virtualDimmer = payload.role == Role::Dimmer && isVirtualFixture;
 
-    /// A sweep's low end: `base`, or with `baseIsCurrent` wherever it is right now — each
-    /// channel its own (`kHere`), and a virtual dimmer its intensity.
+    /// A sweep's low end: `base`, or with `baseIsCurrent` wherever it is right now (`kHere`) —
+    /// each channel its own, and a virtual dimmer its intensity, read by `addIntensity` once it
+    /// has decided what a dark fixture's intensity is.
     const auto baseOf = [&]() {
-        if (!payload.baseIsCurrent) {
-            return unitOfByte(payload.base);
-        }
-        return virtualDimmer ? virtuals_[index].intensity : kHere;
+        return payload.baseIsCurrent ? kHere : unitOfByte(payload.base);
     };
 
     /// One head's pan/tilt pair — the fixture's `nth` pan and tilt, each with its `nth` fine —
@@ -696,9 +767,9 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
             std::swap(move.tiltLow, move.tiltHigh);
         }
 
-        move.fromPan = move.pan == kNoChannel ? 0.0 : readChannel(buffer, move.pan, move.panFine);
-        move.fromTilt =
-            move.tilt == kNoChannel ? 0.0 : readChannel(buffer, move.tilt, move.tiltFine);
+        // From where each is apart from any TEST on it, as a fade starts (`hereOf`).
+        move.fromPan = move.pan == kNoChannel ? 0.0 : hereOf(buffer, move.pan, move.panFine);
+        move.fromTilt = move.tilt == kNoChannel ? 0.0 : hereOf(buffer, move.tilt, move.tiltFine);
         // A target given as a fraction *of the window* is what makes one rule mean the same
         // gesture on six differently-limited heads. See `Payload::pan`.
         move.toPan = windowRelative ? move.panLow + std::clamp(toPanUnit, 0.0, 1.0) *
@@ -740,7 +811,7 @@ bool DmxEngine::buildFor(std::size_t index, const Payload& payload, Running& run
     switch (payload.kind) {
     case EffectKind::Level:
         if (virtualDimmer) {
-            return addIntensity(virtuals_[index].intensity, unitOfByte(payload.level));
+            return addIntensity(kHere, unitOfByte(payload.level));
         }
         return addTrack(payload.role, unitOfByte(payload.level), Role::Unused);
     case EffectKind::Flash:
@@ -935,7 +1006,12 @@ void DmxEngine::claim(const Running& running) noexcept {
     for (const Track& track : running.tracks) {
         if (track.isVirtual) {
             if (track.fixture < virtuals_.size() && track.component < kEmitters.size() + 1) {
-                virtuals_[track.fixture].owner[track.component] = running.owner;
+                Virtual& state = virtuals_[track.fixture];
+                state.owner[track.component] = running.owner;
+                // A colour somebody chose, unless the effect puts back what it found.
+                if (track.component != kIntensity && !endsWhereItStarted(running.payload)) {
+                    state.white = false;
+                }
             }
             continue;
         }
@@ -1046,8 +1122,38 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
         // colour its emitters are parked at, at full intensity, which is how it starts.
         if (i < virtuals_.size() && virtuals_[i].active) {
             Virtual& state = virtuals_[i];
+            // Which parts go back. The white a dimmer gave it goes with the intensity, whoever has
+            // flashed it since (IDENTIFY puts back what it found); any other colour goes with
+            // whoever chose it.
+            const bool intensityGoing = going[state.owner[kIntensity]];
+            std::array<bool, kEmitters.size() + 1> goes{};
+            goes[kIntensity] = intensityGoing;
+            for (std::size_t component = 1; component < goes.size(); ++component) {
+                goes[component] = state.white ? intensityGoing : going[state.owner[component]];
+            }
+            // **The two as one level, when both go.** Faded apart — the colour down from the
+            // white, the intensity up from a flash's dark — the par glowed a quarter white half
+            // way and went out again. With the intensity folded into the colour first, what it
+            // shows fades straight to parked. Only when every colour it is showing goes: a colour
+            // that stays is shown at the intensity it is parked at, coming back up to it.
+            bool folds = intensityGoing && state.intensity < 1.0;
+            for (std::size_t e = 0; e < kEmitters.size() && folds; ++e) {
+                if (state.color[e] > 0.0 && !goes[e + 1]) {
+                    folds = false;
+                }
+            }
+            if (folds) {
+                for (double& component : state.color) {
+                    component *= state.intensity; // what it shows, unchanged
+                }
+                state.intensity = 1.0;
+                state.dirty = true;
+            }
+            if (intensityGoing) {
+                state.white = false; // given back with it: what is left is parked or chosen
+            }
             for (std::size_t component = 0; component < state.owner.size(); ++component) {
-                if (!going[state.owner[component]]) {
+                if (!goes[component]) {
                     continue;
                 }
                 state.owner[component] = 0;
@@ -1078,7 +1184,7 @@ void DmxEngine::release(const std::function<bool(std::string_view)>& stale, doub
     preempt(staging_);
     running_.push_back(staging_);
     evaluate(running_.back(), now);
-    composeVirtuals();
+    composeVirtuals(now);
 }
 
 void DmxEngine::launch(const Payload& payload, double now, const FixtureSet& fixtures,
@@ -1125,7 +1231,7 @@ void DmxEngine::launch(const Payload& payload, double now, const FixtureSet& fix
     // made and a flash is at full in it, rather than waiting for the next round to evaluate it.
     // A round is a millisecond; a frame missed for want of it is 23 ms.
     evaluate(running_.back(), now);
-    composeVirtuals();
+    composeVirtuals(now);
 }
 
 void DmxEngine::evaluate(const Running& running, double now) {
@@ -1291,6 +1397,27 @@ void DmxEngine::holdChannel(PortAddress universe, std::uint16_t channel, std::ui
     // `EffectKind::Strobe`, where landing on the low end at the finish is deliberate so a
     // strobe leaves the fixture off rather than mid-flash. That is exactly *hold, then put it
     // back*, so this needs no machinery of its own and cannot drift from the rest.
+    const auto buffer = static_cast<std::uint32_t>(index);
+    const auto at = static_cast<std::uint16_t>(channel - 1);
+    double length = seconds > 0.0 ? seconds : 0.0;
+    // **A laser zone's arm and clip: three seconds at most, and never longer than a TEST already
+    // holding it has left** — pressed again and again, TEST kept a zone armed for as long as the
+    // presses came.
+    const Meaning& meaning = buffers_[index].meaning[at];
+    const bool zone = meaning.covered && zoneSwitch(meaning.role);
+    if (zone) {
+        length = std::min(length, kZoneTestSeconds);
+        for (const Running& running : running_) {
+            for (const Track& held : running.tracks) {
+                if (held.fixture == kNoFixture && !held.isVirtual && held.buffer == buffer &&
+                    held.channel == at) {
+                    length = std::min(length,
+                                      std::max(0.0, running.start + running.duration - now));
+                }
+            }
+        }
+    }
+
     staging_.tracks.clear();
     staging_.moves.clear();
     staging_.payload = Payload{};
@@ -1298,12 +1425,13 @@ void DmxEngine::holdChannel(PortAddress universe, std::uint16_t channel, std::ui
     staging_.payload.cycles = 1.0f;
     staging_.payload.duty = 1.0f;
     staging_.start = now;
-    staging_.duration = seconds > 0.0 ? seconds : 0.0;
+    staging_.duration = length;
 
     Track track;
-    track.buffer = static_cast<std::uint32_t>(index);
-    track.channel = static_cast<std::uint16_t>(channel - 1);
-    track.from = readChannel(track.buffer, track.channel, kNoChannel);
+    track.buffer = buffer;
+    track.channel = at;
+    // Put back where it was before any TEST: a TEST already holding it is keeping that level.
+    track.from = hereOf(track.buffer, track.channel, kNoChannel);
     track.to = unitOfByte(level);
     staging_.tracks.push_back(track);
 
@@ -1332,8 +1460,9 @@ void DmxEngine::tick(double now) {
     }
     // Every virtual fixture an effect moved this round, written once from its color and its
     // intensity — after every effect, so a color change and a flash in the same round compose
-    // rather than the later one's write replacing the earlier one's.
-    composeVirtuals();
+    // rather than the later one's write replacing the earlier one's. A channel a TEST still holds
+    // is left to the TEST.
+    composeVirtuals(now);
     // Finished effects leave their last value in the buffer and are dropped. Holding rather
     // than releasing is what makes a fade to 40% *stay* at 40% — a lighting level is a state,
     // and an effect that undid itself when it ended would be a fade that flickered back.

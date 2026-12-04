@@ -873,9 +873,17 @@ dmx::Payload Rule::buildPayload(const Context& context) {
     if (dmx::takesClip(send.effect)) {
         // The clip, then its intensity. Recorded as Liberation names the clip — "21-1" — which
         // is what the chip beside the generator should say it sent, not its place in deck order.
+        //
+        // **A clip list with nothing in it plays no clip**: an empty pool draws integer 0, which
+        // is the deck's first clip, so ticking "list" before typing one armed the zone on 0-0 at
+        // every fire. It sends no clip — the zone disarmed — until there is one to draw.
+        const GeneratorKind clipKind = dmxClip_.config().kind;
+        const bool drawsNothing = (takesPool(clipKind) || clipKind == GeneratorKind::Weighted) &&
+                                  dmxClip_.choiceCount() == 0;
         const int index = std::clamp(dmxClip_.next(context).asInt(), 0, dmx::liberation::kMaxIndex);
-        payload.clip = static_cast<std::uint16_t>(index + 1);
-        lastSlots_.push_back(Value::ofText(dmx::liberation::formatIndex(index)));
+        payload.clip = drawsNothing ? std::uint16_t{0} : static_cast<std::uint16_t>(index + 1);
+        lastSlots_.push_back(Value::ofText(drawsNothing ? std::string("no clip")
+                                                        : dmx::liberation::formatIndex(index)));
         const int level = std::clamp(dmxLevel_.next(context).asInt(), 0, kDmxMax);
         payload.level = static_cast<std::uint8_t>(level);
         lastSlots_.push_back(Value::ofInt(level));

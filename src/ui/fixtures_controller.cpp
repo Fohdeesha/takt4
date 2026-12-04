@@ -157,6 +157,8 @@ FixturesController::FixturesController(output::OutputRunner& runner,
     window_->on_tilt_range_changed(
         finishing([this](float low, float high) { setTiltRange(low, high); }));
     window_->on_identify(finishing([this] { identify(); }));
+    window_->on_panic_clicked(finishing([this] { panic(); }));
+    window_->on_panic_released(finishing([this] { releasePanic(); }));
     window_->on_channel_tested(finishing([this](int index) { testChannel(index); }));
     window_->on_test_level_changed([this](int level) {
         if (takeTyped(Numbered::TestLevel, 0)) {
@@ -231,6 +233,7 @@ FixturesController::FixturesController(output::OutputRunner& runner,
 
 void FixturesController::show() {
     visible_ = true;
+    window_->set_panicked(runner_.panicked());
     window_->show();
     publishAll();
     // And brought forward, as the rule editor is (`RulesController::show`): `show()` leaves a
@@ -544,6 +547,8 @@ void FixturesController::tick() {
         return;
     }
     publishLevels();
+    // PANIC as it stands, engaged or let go from any window, a control surface or OSC.
+    window_->set_panicked(runner_.panicked());
     // And the line under the list about once a second: it says whether an Art-Net output is
     // carrying the patch, which the main window can change with this window open.
     if (++summaryTicks_ >= 30) {
@@ -1173,6 +1178,19 @@ bool FixturesController::refusedForPanic() {
     }
     setStatus("PANIC is engaged, so nothing goes to the lights until it is released.", true);
     return true;
+}
+
+void FixturesController::panic() {
+    // Engaged whatever the state: a press on PANIC is never a request to let go. Shown from what
+    // was asked for, not read back — `panic` posts, and the flag is a round behind (`tick` keeps
+    // it in step after).
+    runner_.panic(true);
+    window_->set_panicked(true);
+}
+
+void FixturesController::releasePanic() {
+    runner_.panic(false);
+    window_->set_panicked(false);
 }
 
 void FixturesController::setTestLevel(int level) {
