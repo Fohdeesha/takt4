@@ -3,12 +3,14 @@
 #include <bit>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <ios>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 // The samples are copied straight between the file and float storage, which is only
 // right on a little-endian host — the only kind takt4 is built for.
@@ -102,6 +104,18 @@ std::vector<std::size_t> shapeTuple(std::string_view header, std::size_t pos,
     return shape;
 }
 
+/// What is left of `path` after where `in` stands: its size less the position, or as much as
+/// could be wanted when either cannot be had (the read that follows then says what is wrong).
+std::uintmax_t bytesLeft(std::ifstream& in, const std::filesystem::path& path) {
+    std::error_code error;
+    const std::uintmax_t size = std::filesystem::file_size(path, error);
+    const std::streamoff at = in.tellg();
+    if (error || at < 0 || static_cast<std::uintmax_t>(at) > size) {
+        return std::numeric_limits<std::uintmax_t>::max();
+    }
+    return size - static_cast<std::uintmax_t>(at);
+}
+
 /// Opens the file, reads the header, and leaves the stream on the first data byte.
 /// `wanted` is the numpy dtype string this reader accepts, e.g. "<f4".
 std::vector<std::size_t> openAndParse(const std::filesystem::path& path, std::string_view wanted,
@@ -134,6 +148,11 @@ std::vector<std::size_t> openAndParse(const std::filesystem::path& path, std::st
     } else {
         throw std::runtime_error(name + ": .npy format version " + std::to_string(major) +
                                  " is not supported");
+    }
+    // **Against the file before anything is allocated**: a version 2 or 3 length of 0xFFFFFFFF
+    // allocated 4 GiB before the read that would have failed.
+    if (headerLength > bytesLeft(in, path)) {
+        throw std::runtime_error(name + ": truncated .npy header");
     }
     std::string header(headerLength, '\0');
     if (!in.read(header.data(), static_cast<std::streamsize>(headerLength))) {
@@ -171,6 +190,10 @@ NpyArray<T> readNpy(const std::filesystem::path& path, std::string_view wanted) 
         throw std::runtime_error(name + ": .npy shape is too large");
     }
     const std::size_t count = out.rows * out.cols;
+    // The same for the data: a shape of (1e9, 1) asked for 4 GB before the read that failed.
+    if (count * sizeof(T) > bytesLeft(in, path)) {
+        throw std::runtime_error(name + ": .npy data is shorter than its shape says");
+    }
     out.values.resize(count);
     if (count > 0) {
         const auto bytes = static_cast<std::streamsize>(count * sizeof(T));

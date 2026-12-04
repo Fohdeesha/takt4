@@ -173,6 +173,16 @@ TEST_CASE("readNpyFloat32() refuses what it cannot read, and says why", "[io]") 
           npyFile(1, "{'descr': '<f4', 'fortran_order': False, 'shape': (2, x), }", data),
           "malformed shape");
     CHECK_THROWS_WITH(readNpyFloat32(dir.file("absent.npy")), ContainsSubstring("cannot open"));
+
+    // Sizes the file cannot hold, refused before anything is allocated: a shape of (1e9, 1000)
+    // asked for 4 TB — a `std::bad_alloc` and no reason — and a version 2 header length of
+    // 0xFFFFFFFF for 4 GiB, before the read that failed.
+    check(
+        "huge.npy",
+        npyFile(1, "{'descr': '<f4', 'fortran_order': False, 'shape': (1000000000, 1000), }", data),
+        "shorter than its shape says");
+    check("hugeheader.npy", std::string("\x93NUMPY\x02\x00\xFF\xFF\xFF\xFF{}", 14),
+          "truncated .npy header");
 }
 
 TEST_CASE("readNpyInt32() reads the tracker's reference traces", "[io]") {

@@ -33,6 +33,8 @@ struct InputStreamCounters {
     double normalSeconds = 0.0;
     /// How long ago the last callback came, as of the moment these were read; 0 before any.
     double sinceLastCallbackSeconds = 0.0;
+    /// `CallbackClock::Reading::clockChanges`: a rate is measured afresh when this moves.
+    std::uint64_t clockChanges = 0;
 };
 
 /// Puts `clock` into `counters` as of `nowNanos` on `CallbackClock::steadyNanos()`'s clock — how
@@ -85,7 +87,22 @@ public:
     /// For a pair, what its two sides have brought — see `StereoCheck`. Zero for one channel.
     StereoSums stereo() const noexcept;
 
+    /// **A stream with no driver under it**, for a test that is the driver: `deliver` runs, on
+    /// whichever thread calls it, exactly what PortAudio's callback runs for one buffer — so a
+    /// sanitizer sees that body against the readers above on a machine with no input device,
+    /// which is every CI runner. Nothing is opened: `start` throws and `running` is false.
+    static InputStream withoutDriver(const InputDevice& device, const ChannelSelection& selection,
+                                     HopProcessor& processor, double sampleRate);
+    /// One buffer of `frames` interleaved frames of `picker().streamChannelCount()` channels, as
+    /// a driver hands it over; `overflowed` as if the driver had flagged dropped input. From one
+    /// thread at a time, as a driver calls back. Nothing on a stream a driver feeds.
+    void deliver(const float* input, unsigned long frames, bool overflowed = false) noexcept;
+
 private:
+    struct WithoutDriver {};
+    InputStream(WithoutDriver, const InputDevice& device, const ChannelSelection& selection,
+                HopProcessor& processor, double sampleRate);
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

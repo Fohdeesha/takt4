@@ -89,6 +89,14 @@ TEST_CASE("the sandbox lets a datagram reach a test's own receiver and nothing e
         CHECK(stranger.receive().empty());
     }
 
+    SECTION("the rest of 0.0.0.0/8 is not: some systems deliver it to this machine") {
+        const std::uint64_t before = takt4::sandbox::refusals();
+        takt4::output::OscSender sender("0.0.0.0", 9000);
+        CHECK(sender.send(bytes));
+        CHECK(takt4::sandbox::refusals() == before + 1);
+        CHECK_FALSE(takt4::sandbox::allowsSend(0x00000002U, 9000));
+    }
+
     SECTION("an address off this machine is not") {
         const std::uint64_t before = takt4::sandbox::refusals();
         takt4::output::OscSender sender("192.0.2.1", 9000);
@@ -97,8 +105,8 @@ TEST_CASE("the sandbox lets a datagram reach a test's own receiver and nothing e
     }
 
     SECTION("a network that is down still fails the way a real one does") {
-        // 0.0.0.0/8 is let through for the tests of a send that fails, because no system sends
-        // there: the failure is the operating system's own.
+        // 0.0.0.1 is let through for the tests of a send that fails, where the system refuses
+        // it: the failure is the operating system's own.
         if constexpr (!takt4::testing::kUnsendableFails) {
             SKIP(takt4::testing::kUnsendableSkip);
         }

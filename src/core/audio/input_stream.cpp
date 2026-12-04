@@ -76,6 +76,7 @@ void addClockReading(InputStreamCounters& counters, const CallbackClock::Reading
     counters.normalSeconds = static_cast<double>(clock.normalNanos) / 1e9;
     counters.sinceLastCallbackSeconds =
         clock.lastNanos == 0 ? 0.0 : static_cast<double>(nowNanos - clock.lastNanos) / 1e9;
+    counters.clockChanges = clock.clockChanges;
 }
 
 namespace {
@@ -192,8 +193,29 @@ void InputStream::stop() {
     }
 }
 
+InputStream::InputStream(WithoutDriver, const InputDevice& device,
+                         const ChannelSelection& selection, HopProcessor& processor,
+                         double sampleRate)
+    : impl_(std::make_unique<Impl>(device, ChannelPicker(device, selection, false), sampleRate,
+                                   processor)) {
+    impl_->reportedSampleRate = sampleRate;
+}
+
+InputStream InputStream::withoutDriver(const InputDevice& device, const ChannelSelection& selection,
+                                       HopProcessor& processor, double sampleRate) {
+    return InputStream(WithoutDriver{}, device, selection, processor, sampleRate);
+}
+
+void InputStream::deliver(const float* input, unsigned long frames, bool overflowed) noexcept {
+    if (impl_->stream != nullptr) {
+        return; // a driver feeds this one, and a callback has one caller at a time
+    }
+    (void)Impl::callback(input, nullptr, frames, nullptr,
+                         overflowed ? paInputOverflow : PaStreamCallbackFlags{0}, impl_.get());
+}
+
 bool InputStream::running() const noexcept {
-    return Pa_IsStreamActive(impl_->stream) == 1;
+    return impl_->stream != nullptr && Pa_IsStreamActive(impl_->stream) == 1;
 }
 
 void InputStream::detach() noexcept {

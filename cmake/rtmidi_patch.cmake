@@ -10,9 +10,11 @@
 #
 # Upstream fixed the first on master (`e06e12bd`, "WinMM: avoid deadlock", after 6.0.0): a
 # `closing` flag set before the lock is taken, and the callback not requeueing while it is set.
-# That fix is taken here as it stands, with two things it leaves out: the flag is cleared again
-# when a port is opened — upstream never clears it, so after a close and a reopen no SysEx
-# buffer would ever be requeued — and the error path lets go of the lock before it reports.
+# That fix is taken here, with three things it leaves out: the callback tries the lock rather
+# than waiting on it, giving up once the flag is up — a look at the flag and then a wait left
+# the deadlock in a smaller window; the flag is cleared again when a port is opened — upstream
+# never clears it, so after a close and a reopen no SysEx buffer would ever be requeued — and
+# the error path lets go of the lock before it reports.
 #
 # Written like pa_asio_patch.cmake: the fetched file is not touched, the patched copy goes to
 # the build tree, and every edit is an exact-text replacement that stops the configure if
@@ -52,8 +54,19 @@ takt4_patch_rtmidi("the callback's requeue, begun" [==[
       EnterCriticalSection( &(apiData->_mutex) );
       MMRESULT result = midiInAddBuffer( apiData->inHandle, apiData->sysexBuffer[sysex->dwUser], sizeof(MIDIHDR) );]==] [==[
       MMRESULT result = MMSYSERR_NOERROR;
-      if ( !apiData->closing ) {  // takt4 (cmake/rtmidi_patch.cmake)
-      EnterCriticalSection( &(apiData->_mutex) );
+      // takt4 (cmake/rtmidi_patch.cmake): the lock is tried, never waited on, and given up once
+      // `closing` is raised. A look at the flag and then a wait left the deadlock in a smaller
+      // window: closePort could raise it and take the lock between the two, and then wait in
+      // midiInReset on this very thread. Upstream's e06e12bd has the same gap.
+      bool locked = false;
+      while ( !apiData->closing ) {
+        if ( TryEnterCriticalSection( &(apiData->_mutex) ) ) {
+          locked = true;
+          break;
+        }
+        SwitchToThread();
+      }
+      if ( locked ) {
       result = midiInAddBuffer( apiData->inHandle, apiData->sysexBuffer[sysex->dwUser], sizeof(MIDIHDR) );]==])
 
 takt4_patch_rtmidi("the callback's requeue, ended" [==[

@@ -44,6 +44,7 @@ void InputWatchdog::reset(double openedRate, double now) {
     openedRate_ = openedRate;
     openedAt_ = now;
     samples_.clear();
+    clockChanges_ = 0;
 }
 
 InputWatchdog::Reading InputWatchdog::observe(const InputStreamCounters& counters, double now) {
@@ -74,6 +75,13 @@ InputWatchdog::Reading InputWatchdog::observe(const InputStreamCounters& counter
     }
 
     reading.verdict = Verdict::Healthy;
+    // **A clock the callbacks have gone to, measured from its start** (`CallbackClock`): a window
+    // across both read a rate between them, which said "moved to about 89176 Hz" of a 96 kHz
+    // interface gone to 44.1.
+    if (counters.clockChanges != clockChanges_) {
+        clockChanges_ = counters.clockChanges;
+        samples_.clear();
+    }
     // **The rate is the callbacks' own**: frames over seconds of the callbacks that came a normal
     // distance after the one before (`CallbackClock`). A dropout is left out with the time it
     // lasted, however far apart the looks were — so a stall no longer has to start the window

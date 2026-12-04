@@ -39,6 +39,15 @@ public:
         takt4::sandbox::setActive(!rig);
 #ifdef _MSC_VER
         _putenv_s("TAKT4_TEST_SANDBOX", rig ? "" : "1");
+        // **No ASIO in an untagged test, in the run for the rig too.** The `-all` presets set
+        // TAKT4_TEST_HARDWARE for the whole process, so the process starts with ASIO wanted
+        // (crt_dialogs.cpp), and every untagged test that built a tracker loaded and started
+        // every ASIO driver — the rig's MOTU among them — outside the sandbox. ASIO is asked for
+        // at each scan (`audio::asioWanted`), so it is switched here, test by test.
+        std::size_t length = 0;
+        if (getenv_s(&length, nullptr, 0, "TAKT4_TEST_HARDWARE") == 0 && length > 0) {
+            _putenv_s("TAKT4_NO_ASIO", rig ? "" : "1");
+        }
 #else
         if (rig) {
             ::unsetenv("TAKT4_TEST_SANDBOX");

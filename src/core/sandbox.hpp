@@ -18,10 +18,11 @@
 /// outside the tests every check here is one relaxed load. While it is on:
 ///
 /// - **A datagram goes only to a port on this machine that a test's own receiver was given**
-///   (`allowPort`), or into 0.0.0.0/8, where no system delivers anything — the tests' stand-in
-///   for a network that is down, which has to fail the way a real one does. Anything else is
-///   dropped here and reported to the sender as sent, so the code under test behaves exactly
-///   as it would with the datagram gone; `refusals` counts them.
+///   (`allowPort`), or to 0.0.0.1 where the system refuses it (not Linux, which sends it) — the
+///   tests' stand-in for a network that is down, which has to fail the way a real one does. The
+///   rest of 0.0.0.0/8 is not "delivered nowhere": Linux and macOS take 0.0.0.0 as this
+///   machine. Anything else is dropped here and reported to the sender as sent, so the code
+///   under test behaves exactly as it would with the datagram gone; `refusals` counts them.
 /// - **A socket binds only to port 0, or to such a port** — never to one a program on the rig
 ///   may be listening on, takt4's own 7001 above all.
 /// - **No MIDI port is opened**, input or output: the machine's ports are the rig's controllers,

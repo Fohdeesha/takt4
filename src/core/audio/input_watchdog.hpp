@@ -102,6 +102,8 @@ private:
     double openedAt_ = 0.0;
     /// A little over the last window's worth of looks, oldest first.
     std::deque<Sample> samples_;
+    /// The callbacks' clock changes as last seen (`InputStreamCounters::clockChanges`).
+    std::uint64_t clockChanges_ = 0;
 };
 
 } // namespace takt4::audio

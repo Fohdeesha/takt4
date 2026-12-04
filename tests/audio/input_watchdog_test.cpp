@@ -249,6 +249,88 @@ TEST_CASE("a moved clock is noticed whatever the buffer size, 64 to 8192 frames"
     }
 }
 
+TEST_CASE("a clock that drops below half its rate is noticed, at the rate it runs at",
+          "[audio][watchdog]") {
+    // Below half the rate the stream was opened at every callback came too late to count, so
+    // none did: the watchdog read healthy at the old rate for good, and the beat stamps fell
+    // 0.54 s behind every second at 96 to 44.1 kHz, the tempo out by the ratio. Now the run of
+    // late callbacks is a clock of its own, measured from its start, so it is named as it is.
+    //
+    // (Where the new clock's callbacks still come within two buffers and 5 ms — 96 to 44.1 kHz
+    // in 2048 frames or fewer — they count as they always did, and the window that notices spans
+    // both clocks: the stream is reopened as it should be, but the rate the message names can be
+    // one in between, "about 88437 Hz". Waiting for a window wholly on the new clock would name
+    // it, at the cost of every such move being noticed up to three seconds later.)
+    struct Move {
+        double from;
+        double to;
+        std::uint64_t buffer;
+    };
+    for (const Move move : {Move{96000.0, 44100.0, 4096}, Move{192000.0, 48000.0, 1024},
+                            Move{176400.0, 44100.0, 512}, Move{48000.0, 22050.0, 2048}}) {
+        INFO(move.from << " Hz to " << move.to << " Hz in " << move.buffer << "-frame buffers");
+        Rig rig(move.from, move.buffer);
+        InputWatchdog watchdog;
+        watchdog.reset(move.from, rig.now());
+        REQUIRE(rig.run(watchdog, 5.0).verdict == Verdict::Healthy);
+        rig.setRate(move.to);
+        const double changed = rig.now();
+        InputWatchdog::Reading reading;
+        while (rig.now() - changed < 30.0 && reading.verdict != Verdict::RateChanged) {
+            reading = rig.run(watchdog, 0.05);
+        }
+        REQUIRE(reading.verdict == Verdict::RateChanged);
+        CHECK(reading.measuredRate == Approx(move.to).epsilon(0.015));
+        CHECK(rig.now() - changed < 8.0);
+    }
+    // And the in-between case is noticed as soon as a move to a neighbouring clock is.
+    for (const std::uint64_t buffer : {256U, 2048U}) {
+        INFO("96000 Hz to 44100 Hz in " << buffer << "-frame buffers");
+        const double took = secondsToNotice(96000.0, 44100.0, buffer);
+        CHECK(took > 0.0);
+        CHECK(took < 3.0);
+    }
+}
+
+TEST_CASE("long gaps alike in a row are a slower clock, and uneven ones are dropouts",
+          "[audio][watchdog]") {
+    // The callbacks' clock, fed directly: 1024 frames opened at 48 kHz are 21.3 ms apart, and
+    // anything past 47.7 ms is too late to count.
+    using takt4::audio::CallbackClock;
+    const auto feed = [](CallbackClock& clock, std::int64_t& at, std::int64_t gapMicros) {
+        at += gapMicros * 1000;
+        clock.onCallback(1024, at);
+    };
+    SECTION("uneven long gaps, however many in a row: dropouts, nothing counted") {
+        CallbackClock clock(48000.0);
+        std::int64_t at = 1'000'000'000;
+        clock.onCallback(1024, at);
+        for (int i = 0; i < 40; ++i) {
+            feed(clock, at, 60'000 + 13'000 * (i % 3));
+        }
+        CHECK(clock.read().clockChanges == 0);
+        CHECK(clock.read().normalFrames == 0);
+    }
+    SECTION("alike: a clock of its own from the eighth, and said once") {
+        CallbackClock clock(48000.0);
+        std::int64_t at = 1'000'000'000;
+        clock.onCallback(1024, at);
+        for (int i = 0; i < CallbackClock::kSlowRun - 1; ++i) {
+            feed(clock, at, 92'880 + (i % 2 == 0 ? 1'500 : -1'500)); // 1024 frames at 11 kHz
+        }
+        CHECK(clock.read().clockChanges == 0);
+        CHECK(clock.read().normalFrames == 0);
+        for (int i = 0; i < 20; ++i) {
+            feed(clock, at, 92'880);
+        }
+        CHECK(clock.read().clockChanges == 1);
+        CHECK(clock.read().normalFrames == 20 * 1024); // the eighth and every one after
+        // And back to its own rate: another change, so the reader measures that afresh too.
+        feed(clock, at, 21'333);
+        CHECK(clock.read().clockChanges == 2);
+    }
+}
+
 TEST_CASE("a healthy input with large buffers reads healthy, and its dropouts are not a new clock",
           "[audio][watchdog]") {
     // What the limits that follow the buffer must not do instead: take the buffer steps of a

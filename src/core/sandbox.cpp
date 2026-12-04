@@ -87,15 +87,25 @@ bool portAllowed(std::uint16_t port) noexcept {
 
 } // namespace
 
+/// Whether this system refuses a send to 0.0.0.1 itself — Windows does, and macOS; Linux sends it.
+#if defined(__linux__)
+constexpr bool kUnsendableRefused = false;
+#else
+constexpr bool kUnsendableRefused = true;
+#endif
+
 bool allowsSend(std::uint32_t ipv4, std::uint16_t port) noexcept {
     if (!active()) {
         return true;
     }
-    const std::uint32_t first = ipv4 >> 24;
-    if (first == 0) {
-        return true; // 0.0.0.0/8: refused by every system, which is what a test wants of it
+    // **0.0.0.1, and only where the system refuses it**: the tests' stand-in for a network that
+    // is down, a send that has to fail as a real one does (tests/support/loopback_receiver.hpp).
+    // The rest of 0.0.0.0/8 was let through as "refused by every system", and it is not: Linux
+    // and macOS take 0.0.0.0 to mean this machine, and Linux sends to 0.0.0.1 as well.
+    if (ipv4 == 0x00000001U) {
+        return kUnsendableRefused;
     }
-    return first == 127 && portAllowed(port);
+    return (ipv4 >> 24) == 127 && portAllowed(port);
 }
 
 bool allowsBind(std::uint16_t port) noexcept {

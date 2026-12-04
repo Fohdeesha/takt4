@@ -199,6 +199,8 @@ public:
 
     /// Whether one has arrived since this was made.
     static bool requested() noexcept { return flag().load(); }
+    /// What a key that means stop says ('q'), as a signal would.
+    static void request() noexcept { flag().store(true); }
 
 private:
     using Handler = void (*)(int);

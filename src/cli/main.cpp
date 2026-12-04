@@ -82,11 +82,6 @@ using takt4::cli::KeyReader;
 using takt4::cli::parseDouble;
 using takt4::cli::parseInt;
 
-std::atomic<bool> g_interrupted{false};
-
-void onSignal(int) {
-    g_interrupted.store(true);
-}
 
 void printUsage(std::ostream& out) {
     out << "takt4-cli " << takt4::versionLabel(takt4::buildInfo()) << " — development console\n"
@@ -326,7 +321,7 @@ int runDevices() {
 }
 
 bool shouldStop(std::chrono::steady_clock::time_point start, double seconds) {
-    if (g_interrupted.load()) {
+    if (takt4::cli::Interrupts::requested()) {
         return true;
     }
     if (seconds > 0.0) {
@@ -452,8 +447,11 @@ int runMeter(const std::vector<std::string_view>& args) {
     const auto devices = takt4::audio::listInputDevices(session);
     const auto& device = findDevice(devices, parsed.device);
 
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
+    // **Through `cli::Interrupts`**, which puts itself back before it does anything: a handler
+    // of its own here did not, the runtime having put the default back to call it, and a second
+    // Ctrl+C — a double tap, or one while the stop waits on the driver — ended the process
+    // before the MIDI clock was sent its Stop.
+    const takt4::cli::Interrupts interrupts;
 
     if (parsed.all) {
         return runMeterAll(session, device, parsed);
@@ -701,8 +699,11 @@ int runBeatsDevice(const BeatsArgs& parsed, const takt4::model::ModelWeights& we
               << " ms resampler + 40.0 ms centred framing\n"
               << "rt guard:  " << (takt4::rt::allocationGuardEnabled() ? "on" : "off") << '\n';
 
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
+    // **Through `cli::Interrupts`**, which puts itself back before it does anything: a handler
+    // of its own here did not, the runtime having put the default back to call it, and a second
+    // Ctrl+C — a double tap, or one while the stop waits on the driver — ended the process
+    // before the MIDI clock was sent its Stop.
+    const takt4::cli::Interrupts interrupts;
     engine->start();
     stream.start();
 
@@ -1263,8 +1264,11 @@ int runTrackDevice(const TrackArgs& args, const takt4::model::ModelWeights& weig
     KeyReader keys;
     printKeys(std::cout, keys.interactive());
 
-    std::signal(SIGINT, onSignal);
-    std::signal(SIGTERM, onSignal);
+    // **Through `cli::Interrupts`**, which puts itself back before it does anything: a handler
+    // of its own here did not, the runtime having put the default back to call it, and a second
+    // Ctrl+C — a double tap, or one while the stop waits on the driver — ended the process
+    // before the MIDI clock was sent its Stop.
+    const takt4::cli::Interrupts interrupts;
 
     const auto start = std::chrono::steady_clock::now();
 
@@ -1342,9 +1346,9 @@ int runTrackDevice(const TrackArgs& args, const takt4::model::ModelWeights& weig
             printKeys(std::cout, true);
             break;
         case 'q':
-            // Ctrl+C is not a key — `_getch` cannot read it — and reaches `onSignal` instead,
-            // which sets the same flag.
-            g_interrupted.store(true);
+            // Ctrl+C is not a key — `_getch` cannot read it — and reaches `cli::Interrupts`
+            // instead, which keeps the same flag.
+            takt4::cli::Interrupts::request();
             break;
         default:
             break;

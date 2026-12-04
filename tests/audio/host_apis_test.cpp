@@ -51,10 +51,10 @@ TEST_CASE("a test process leaves ASIO alone unless it is run for the rig", "[aud
     // from. The test binaries now start with TAKT4_NO_ASIO set (tests/support/
     // crt_dialogs.cpp), and PortAudio's ASIO host, patched (cmake/pa_asio_patch.cmake),
     // then declines to initialise at all. What is checked is the effect: no ASIO host, and
-    // not one ASIO device in the list a tracker picks from.
-    if (testsWantTheRig()) {
-        SKIP("run for the rig: ASIO is wanted here");
-    }
+    // not one ASIO device in the list a tracker picks from. **In the run for the rig as well**:
+    // untagged, this test is sandboxed there too, and the sandbox turns ASIO off for it
+    // (tests/support/rig_sandbox.cpp) — it used to skip there, and every untagged window test of
+    // that run loaded every ASIO driver.
     const auto apis = takt4::audio::listHostApis();
     for (const auto& api : apis) {
         INFO("host API " << api.index << ": " << api.name);

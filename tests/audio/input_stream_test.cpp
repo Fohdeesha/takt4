@@ -4,13 +4,16 @@
 #include "core/audio/input_stream.hpp"
 #include "core/audio/portaudio_session.hpp"
 #include "core/audio/rates.hpp"
+#include "core/audio/stereo_check.hpp"
 #include "core/sandbox.hpp"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -96,6 +99,87 @@ TEST_CASE("a device is opened only where the list it was picked from still has i
             CHECK_THAT(std::string(e.what()), ContainsSubstring("sandbox"));
         }
     }
+}
+
+TEST_CASE("the callback runs on a thread of its own while the window reads the stream", "[audio]") {
+    // No CI runner has an input device, so no sanitizer job ever ran an audio callback on a
+    // thread of its own while the window read what the callback keeps — the counters, a pair's
+    // sums, the load — which is all the audio thread and the window share. Here the test is the
+    // driver: the callback's own body on one thread, read from another as a redraw reads it, and
+    // shut off from the processor by `detach` while it is still being called.
+    InputDevice device;
+    device.index = 0;
+    device.hostApi = takt4::audio::HostApiKind::Wasapi;
+    device.hostApiName = "Windows WASAPI";
+    device.name = "takt4 test driver";
+    device.maxInputChannels = 2;
+    device.defaultSampleRate = 48000.0;
+    HopMeter meter;
+    InputStream stream =
+        InputStream::withoutDriver(device, ChannelSelection::pair(0, 1), meter, 48000.0);
+    CHECK_FALSE(stream.running());
+    stream.stop(); // no driver to ask
+
+    constexpr unsigned long kFrames = 256;
+    std::vector<float> buffer(2 * kFrames);
+    for (std::size_t i = 0; i < kFrames; ++i) {
+        const double phase = 2.0 * 3.141592653589793 * 440.0 * static_cast<double>(i) / 48000.0;
+        buffer[2 * i] = 0.5f * static_cast<float>(std::sin(phase));
+        buffer[2 * i + 1] = buffer[2 * i];
+    }
+    // The driver: one buffer after another until told to stop, one in fifty flagged as having
+    // dropped input.
+    std::atomic<bool> stop{false};
+    std::atomic<std::uint64_t> delivered{0};
+    std::thread driver([&] {
+        for (std::uint64_t i = 0; !stop.load(); ++i) {
+            stream.deliver(buffer.data(), kFrames, i % 50 == 49);
+            delivered.store(i + 1);
+            std::this_thread::yield();
+        }
+    });
+    // The window: what a redraw reads, as often as it can, while the driver runs.
+    std::uint64_t hops = 0;
+    bool forward = true;
+    takt4::audio::InputStreamCounters last;
+    HopLevel level;
+    while (delivered.load() < 4000) {
+        const takt4::audio::InputStreamCounters now = stream.counters();
+        forward = forward && now.callbacks >= last.callbacks && now.framesIn >= last.framesIn &&
+                  now.hopsOut >= last.hopsOut && now.normalFrames >= last.normalFrames;
+        last = now;
+        (void)stream.stereo();
+        (void)stream.takeLoad();
+        while (meter.pop(level)) {
+            ++hops;
+        }
+    }
+    // Shut off while it is still being called: nothing more reaches the counters or the meter.
+    stream.detach();
+    const takt4::audio::InputStreamCounters detached = stream.counters();
+    const std::uint64_t at = delivered.load();
+    while (delivered.load() < at + 200) {
+        std::this_thread::yield();
+    }
+    stop = true;
+    driver.join();
+    while (meter.pop(level)) {
+        ++hops;
+    }
+    const takt4::audio::InputStreamCounters after = stream.counters();
+    CHECK(forward);
+    CHECK(after.callbacks == detached.callbacks);
+    CHECK(after.framesIn == detached.framesIn);
+    CHECK(after.hopsOut == detached.hopsOut);
+    CHECK(after.callbacks >= 4000);
+    CHECK(after.framesIn == after.callbacks * kFrames);
+    CHECK(after.inputOverflows == after.callbacks / 50);
+    CHECK(after.hopsOut > 0);
+    CHECK(hops + meter.dropped() == after.hopsOut);
+    const takt4::audio::StereoSums sums = stream.stereo();
+    CHECK(sums.frames == after.framesIn);
+    CHECK(sums.left > 0.0);
+    CHECK(sums.left == sums.right);
 }
 
 TEST_CASE("the input device streams hops end to end", "[audio][hardware]") {

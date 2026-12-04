@@ -5,6 +5,7 @@
 #include "ui/app.hpp"
 #include "ui/window_state.hpp"
 
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <iostream>
@@ -70,6 +71,12 @@ void printUsage(std::ostream& out) {
 } // namespace
 
 int main(int argc, char** argv) {
+#if defined(_WIN32)
+    // **No ASIO**: a main-window render lists the input devices, and listing them loads and
+    // initialises every ASIO driver on the machine — the MOTU's crashes on that load and unload
+    // about one time in 840 (`audio::asio_scan.hpp`), for a picture that shows none of them.
+    _putenv_s("TAKT4_NO_ASIO", "1");
+#endif
     std::filesystem::path out;
     takt4::ui::ShotOptions options;
     int width = options.width;
