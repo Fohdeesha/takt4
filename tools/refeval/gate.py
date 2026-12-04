@@ -24,6 +24,12 @@ The forward filter that `nofold` and `fold70` run (the default decoder) is deter
 one machine two runs of the same build agree to the last bit and the tolerances exist for other
 compilers, not for noise. If they ever have to be widened, that is a finding.
 
+**Also reported, not gated**: the timing against madmom (jitter.py's measure on its 10 ms grid:
+median offset, 10-90 % spread, the share beyond 40 ms) and when the tracker locks and at what
+(lock.py: seconds locked at a right and a wrong tempo, the median first lock). Printed beside the
+baseline's where it has them, and written into it by `--write`; a change that moves them is worth
+reading, and none fails the gate.
+
 The baseline lives beside the reference beats it is measured against:
 `tests/data/tracking/refeval/baseline.json`. It was written from the build described in
 its `provenance` field; `--write` records the build whose files it scored.
@@ -39,6 +45,8 @@ import json
 import sys
 
 from common import HARD_EIGHT, REFS, load_provenance
+from jitter import offsets_for
+from lock import measure_tag
 from score import METRICS, score_systems, summarise
 
 BASELINE = REFS / "baseline.json"
@@ -81,6 +89,42 @@ def one_build(stems):
 
 def fmt(value):
     return f"{value:.4f}" if isinstance(value, float) else str(value)
+
+
+def reported():
+    """The timing against madmom and the lock numbers, per system: see the module's note."""
+    out = {}
+    for spec in SYSTEMS:
+        tag = spec.partition(":")[2]
+        total, _ = offsets_for(spec, "ref_madmom")
+        lock = measure_tag(tag)["summaries"]
+        out[spec] = {"timing": total,
+                     "lock": {label: {k: lock[label][k] for k in
+                                      ("right_s", "wrong_s", "first_lock_median", "first_right_median")}
+                              for label in ("all 23", "agreed 15") if label in lock}}
+    return out
+
+
+def print_reported(fresh, old):
+    print("\nalso reported, not gated" + (" (baseline -> fresh)" if old else " (not in the baseline)") + ":")
+    for spec, now in fresh.items():
+        was = (old or {}).get(spec, {})
+        t, tw = now["timing"], was.get("timing")
+        if t:
+            line = (f"  {spec:<14} timing against madmom on {t['tracks']} tracks: median {t['median_ms']:+.0f} ms, "
+                    f"spread {t['spread_ms']:.0f} ms, beyond 40 ms {100 * t['over_40ms']:.1f} %")
+            if tw:
+                line += (f"  (was {tw['median_ms']:+.0f} ms, {tw['spread_ms']:.0f} ms, "
+                         f"{100 * tw['over_40ms']:.1f} %)")
+            print(line)
+        for label, lk in now["lock"].items():
+            lw = was.get("lock", {}).get(label)
+            line = (f"  {spec:<14} {label:<10} locked right {lk['right_s']:7.1f} s, wrong {lk['wrong_s']:6.1f} s, "
+                    f"first lock {lk['first_lock_median']:.2f} s, first right {lk['first_right_median']:.2f} s")
+            if lw:
+                line += (f"  (was {lw['right_s']:.1f}, {lw['wrong_s']:.1f}, {lw['first_lock_median']:.2f}, "
+                         f"{lw['first_right_median']:.2f})")
+            print(line)
 
 
 def compare(baseline, fresh, tolerance, track_tolerance):
@@ -156,6 +200,8 @@ def main(argv):
             print(f"  {label:<10} {spec:<14} n={t['n']:2d}  F {t['F']:.4f}  CMLt {t['CMLt']:.4f}  "
                   f"AMLt {t['AMLt']:.4f}  dF {t['dF']:.4f}  a1 {t['a1']:.4f}  a2 {t['a2']:.4f}")
 
+    fresh["reported"] = reported()
+
     if a.write:
         fresh["provenance"] = {
             "written": datetime.date.today().isoformat(),
@@ -167,6 +213,7 @@ def main(argv):
         with open(BASELINE, "w", encoding="utf-8", newline="\n") as f:
             json.dump(fresh, f, indent=2, sort_keys=True)
             f.write("\n")
+        print_reported(fresh["reported"], None)
         print(f"\nwrote {BASELINE}")
         return 0
 
@@ -178,6 +225,7 @@ def main(argv):
     failures, changes = compare(baseline, fresh, a.tolerance, a.track_tolerance)
     if not changes:
         print("  every value is identical.")
+    print_reported(fresh["reported"], baseline.get("reported"))
     if failures:
         print(f"\n!! {len(failures)} WORSE than the baseline:")
         for line in failures:

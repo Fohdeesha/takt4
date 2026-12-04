@@ -6,7 +6,8 @@ tracker that is 40 ms late on every beat; a lighting rig does not.
 
 This is an exit criterion for any decoder replacing the
 particle filter: its 10-90 % spread and its fraction of beats more than 40 ms out may be
-no worse than the PF's. `--json FILE` writes the per-system totals for gate.py.
+no worse than the PF's. `--json FILE` writes the per-system totals. gate.py reports the same
+totals against madmom (`offsets_for`) beside its scores.
 """
 import argparse
 import json
