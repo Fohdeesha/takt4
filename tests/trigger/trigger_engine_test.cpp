@@ -1635,7 +1635,8 @@ TEST_CASE("a beat that takes the place of the one before fires no beat-counting 
         const std::vector<std::uint32_t> places{1, 0, 2, 3, 4, 1};
         std::vector<std::string> fired;
         for (std::size_t i = 0; i < places.size(); ++i) {
-            Context context = beatAt(phase + 17 + i, places[i], i < 5 ? 5 : 6, 1.0 + 0.5 * i);
+            Context context = beatAt(phase + 17 + i, places[i], i < 5 ? 5 : 6,
+                                     1.0 + 0.5 * static_cast<double>(i));
             context.repeatsPlace = i == 1;
             const std::size_t before = sink.sent.size();
             engine.onBeat(context);
