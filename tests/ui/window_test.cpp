@@ -176,6 +176,18 @@ void rescanned(WindowController& controller) {
     REQUIRE_FALSE(controller.rescanning());
 }
 
+/// A restart's reopen, asked after as the redraws ask after it, until it has come out — it is
+/// begun, and not waited for (`WindowController::restarting`).
+void restarted(WindowController& controller, double now) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+    while (controller.restarting() && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        controller.superviseInput(takt4::audio::InputWatchdog::Reading{},
+                                  takt4::audio::AsioDriverEvents{}, now);
+    }
+    REQUIRE_FALSE(controller.restarting());
+}
+
 std::optional<InputDevice> bestInputDevice(const LiveTracker& tracker) {
     std::optional<InputDevice> best;
     const auto rank = [](const InputDevice& d) {
@@ -386,7 +398,7 @@ TEST_CASE("the readouts say what the tempo state says", "[ui]") {
     CHECK_THAT(window->get_called_bpm(), WithinAbs(128.25, 1e-4));
     CHECK(window->get_locked());
     CHECK(window->get_pinned());
-    CHECK_FALSE(window->get_holding());
+    CHECK_FALSE(window->get_hand_on());
     CHECK(window->get_refined());
     CHECK_THAT(window->get_confidence(), WithinAbs(0.82, 1e-4));
     CHECK(window->get_beats_per_bar() == 3);
@@ -4525,6 +4537,7 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     moved.verdict = Verdict::RateChanged;
     moved.measuredRate = 48000.0;
     controller.superviseInput(moved, nothing, 102.0);
+    restarted(controller, 102.0);
     CHECK(tracker.running());
     CHECK(std::string(controller.window().get_status()).find("moved from") != std::string::npos);
     CHECK(std::string(controller.window().get_status()).find("ms centred framing") !=
@@ -4539,6 +4552,7 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     reset.resetRequest = true;
     takt4::audio::postAsioDriverEvents(reset);
     controller.superviseInput(Reading{}, reset, 103.0);
+    restarted(controller, 103.0);
     CHECK(tracker.running());
     CHECK(std::string(controller.window().get_status()).find("asked to be reset") !=
           std::string::npos);
@@ -4578,6 +4592,7 @@ TEST_CASE("a driver that keeps asking to be reset is reopened four times a minut
     reset.resetRequest = true;
     for (int i = 0; i < 4; ++i) {
         controller.superviseInput(Reading{}, reset, 100.0 + i);
+        restarted(controller, 100.0 + i);
         const std::string status(controller.window().get_status());
         INFO("ask " << i + 1 << ": " << status);
         CHECK(status.find("asked to be reset; reopened at") != std::string::npos);
@@ -4600,9 +4615,73 @@ TEST_CASE("a driver that keeps asking to be reset is reopened four times a minut
     controller.toggleRun();
     REQUIRE(tracker.running());
     controller.superviseInput(Reading{}, reset, 300.0);
+    restarted(controller, 300.0);
     CHECK(std::string(controller.window().get_status()).find("asked to be reset; reopened at") !=
           std::string::npos);
     controller.toggleRun();
+}
+
+TEST_CASE("a restart reopens the input without holding the window while the driver opens it",
+          "[ui][hardware]") {
+    // /ctl/audio/restart, a driver's reset request and a rate change reopened the input there and
+    // then, and the window — PANIC's button and Escape included — froze for as long as the driver
+    // took to open it, up to ten seconds. Here the driver's open is held for three.
+    LiveTracker tracker(kWeights, kStateSpace);
+    if (!bestInputDevice(tracker)) {
+        SKIP("no input device on this machine");
+    }
+    WindowController controller(tracker);
+    controller.toggleRun();
+    REQUIRE(tracker.running());
+    std::atomic<bool> release{false};
+    tracker.setAudioJobHook([&release](const char* what) {
+        if (std::string_view(what) != "open") {
+            return;
+        }
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+        while (!release && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+    });
+    takt4::audio::AsioDriverEvents reset;
+    reset.resetRequest = true;
+    const auto began = std::chrono::steady_clock::now();
+    controller.superviseInput(takt4::audio::InputWatchdog::Reading{}, reset, 100.0);
+    const auto took = std::chrono::steady_clock::now() - began;
+    INFO("the restart held the window for "
+         << std::chrono::duration_cast<std::chrono::milliseconds>(took).count() << " ms");
+    CHECK(took < std::chrono::milliseconds{2500});
+    CHECK(controller.restarting());
+    CHECK(std::string(controller.window().get_status()).find("reopening it") != std::string::npos);
+    controller.tick(); // the window goes on
+    release = true;
+    restarted(controller, 100.0);
+    tracker.setAudioJobHook({}); // before `release` goes: the tracker's way out runs jobs too
+    CHECK(tracker.running());
+    CHECK(std::string(controller.window().get_status()).find("asked to be reset; reopened at") !=
+          std::string::npos);
+
+    // STOP while it is with the driver lets it go, and nothing is left asking after it.
+    release = false;
+    tracker.setAudioJobHook([&release](const char* what) {
+        if (std::string_view(what) != "open") {
+            return;
+        }
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{3};
+        while (!release && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+    });
+    controller.superviseInput(takt4::audio::InputWatchdog::Reading{}, reset, 110.0);
+    REQUIRE(controller.restarting());
+    // Let go of first: STOP's own stop waits on the audio thread the held open is keeping.
+    // Nothing has asked after the open, so it is still the restart's when STOP comes.
+    release = true;
+    controller.toggleRun();
+    CHECK_FALSE(controller.restarting());
+    CHECK_FALSE(controller.wantsRunning());
+    tracker.setAudioJobHook({});
+    CHECK_FALSE(tracker.running());
 }
 
 TEST_CASE("a loopback that goes quiet is waited for, and an interface that goes quiet is reopened",
@@ -4724,10 +4803,12 @@ TEST_CASE("a loopback that has sent nothing for as long as no signal takes is no
 
 namespace {
 
-/// An ASIO interface running at 44.1 kHz as far as the window knows — nothing is opened.
+/// An ASIO interface running at 44.1 kHz as far as the window knows — nothing is opened. Named as
+/// no machine's interface is: under an `-all` preset the machine's real ASIO list is read, and a
+/// reopen found the rig's own "MOTU Pro Audio" there by this name and began opening it.
 InputDevice asioInterface() {
     InputDevice made;
-    made.name = "MOTU Pro Audio";
+    made.name = "takt4 test interface";
     made.hostApi = takt4::audio::HostApiKind::Asio;
     made.hostApiName = "ASIO";
     made.maxInputChannels = 8;
@@ -8075,13 +8156,20 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     // The device picker, the channel picker, the mono box, its word, RESCAN, START.
     INFO("top bar: " << spans(top));
     REQUIRE(top.size() == 6);
+    // Each list says it is held while it is open, which is what a remote change and a RESCAN's
+    // new lists wait for (`MainWindow.hand-on`), and lets go as it closes.
+    CHECK_FALSE(window->get_hand_on());
     click(middleOf(top[0]), topRow);
+    CHECK(window->get_hand_on());
     key(kDown);
     key("\n");
+    CHECK_FALSE(window->get_hand_on());
     expect({"device-picked 1"}, "the device picker");
     click(middleOf(top[1]), topRow);
+    CHECK(window->get_hand_on());
     key(kDown);
     key("\n");
+    CHECK_FALSE(window->get_hand_on());
     expect({"channel-picked 1"}, "the channel picker");
     click(middleOf(top[2]), topRow);
     click(middleOf(top[3]), topRow);
@@ -8232,8 +8320,10 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     // MIDI, port, its picker, action, its picker, learn, forget (and the reading, empty here).
     REQUIRE(midi.size() == 7);
     click(middleOf(midi[2]), midiRow);
+    CHECK(window->get_hand_on());
     key(kDown);
     key("\n");
+    CHECK_FALSE(window->get_hand_on());
     expect({"midi-in 1"}, "the MIDI port picker");
     click(middleOf(midi[4]), midiRow);
     key(kDown);
@@ -8330,12 +8420,16 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     key("\n");
     expect({"port-key", "port 1 70009"}, "the deck's port box");
     click(211.0f, deckRow);
+    CHECK(window->get_hand_on());
     key(kDown);
     key("\n");
+    CHECK_FALSE(window->get_hand_on());
     expect({"kind 1 1"}, "the deck's kind picker");
     click(352.0f, clockRow);
+    CHECK(window->get_hand_on());
     key(kDown);
     key("\n");
+    CHECK_FALSE(window->get_hand_on());
     expect({"device 2 2"}, "the clock's device picker");
     // The delay handle on the deck's row, and its reading.
     float deckThumb = -1.0f;
@@ -8354,10 +8448,12 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     handle.dispatch_pointer_move_event(
         slint::LogicalPosition({deckThumb + 15.0f, static_cast<float>(deckRow)}));
     settle();
+    CHECK(window->get_hand_on()); // the handle held
     handle.dispatch_pointer_release_event(
         slint::LogicalPosition({deckThumb + 15.0f, static_cast<float>(deckRow)}),
         slint::PointerEventButton::Left);
     settle();
+    CHECK_FALSE(window->get_hand_on());
     expect({"delay 1"}, "the deck's delay handle");
     click(735.0f, deckRow);
     key("3");
@@ -12952,6 +13048,140 @@ TEST_CASE("a remote change to the Link row is refused while takt4 follows Link",
     const Reply carried = replyIn(ask(controller, showController, again));
     CHECK(carried.verdict == "ok");
     CHECK(link().enabled != wasOn);
+}
+
+TEST_CASE("a remote restart is answered once the input has opened again",
+          "[ui][remote][hardware]") {
+    // It was answered at once, the window held while the driver opened the input; the reopen is
+    // begun now and asked after, and the answer waits for how it went.
+    LiveTracker tracker(kWeights, kStateSpace);
+    if (!bestInputDevice(tracker)) {
+        SKIP("no input device on this machine");
+    }
+    WindowController controller(tracker);
+    listenForRemote(controller);
+    takt4::testing::LoopbackReceiver showController;
+    controller.toggleRun();
+    REQUIRE(tracker.running());
+    takt4::output::OscMessage restart("/takt4/ctl/audio/restart");
+    restart.addInt(61);
+    const Reply reply = replyIn(ask(controller, showController, restart));
+    INFO(reply.note);
+    CHECK(reply.seq == 61);
+    CHECK(reply.verdict == "ok");
+    CHECK(reply.note.rfind("reopened at ", 0) == 0);
+    CHECK_FALSE(controller.restarting());
+    CHECK(tracker.running());
+    controller.toggleRun();
+}
+
+TEST_CASE("a remote change waits for the operator's hand to be off what it rewrites",
+          "[ui][remote]") {
+    // A remote preset load rewrote every output row in place, and erased extras, under a list
+    // the operator had open or a delay being dragged; a remote enable applied a host half typed.
+    // Refused as busy while the hand is on them, and carried out when asked again after.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    listenForRemote(controller);
+    takt4::testing::LoopbackReceiver showController;
+    auto& handle = controller.window().window();
+    const auto settle = [] { slint::platform::update_timers_and_animations(); };
+    const auto link = [&controller] {
+        return *controller.window().get_outputs_list()->row_data(0);
+    };
+    const std::string linkId(link().id);
+    const std::string address = "/takt4/ctl/output/" + linkId + "/enable";
+    std::int32_t seq = 50;
+    const auto flip = [&] {
+        takt4::output::OscMessage enable(address);
+        enable.addInt(link().enabled ? 0 : 1);
+        enable.addInt(++seq);
+        return replyIn(ask(controller, showController, enable));
+    };
+
+    // The input picker, found on a render as the window lays it out, and opened.
+    const takt4::tests::Shot shot = takt4::tests::render(controller.window(), 800, 1200);
+    const std::vector<std::pair<int, int>> sheets = sheetsDown(shot);
+    REQUIRE_FALSE(sheets.empty());
+    handle.dispatch_window_active_changed_event(true);
+    const int topRow = sheets[0].first + 48;
+    const auto top = occupied(shot, topRow - 20, topRow + 20, 20, 780, kSheet, 5);
+    INFO("top bar: " << spans(top));
+    REQUIRE_FALSE(top.empty());
+    clickAt(handle, middleOf(top[0]), static_cast<float>(topRow));
+    settle();
+    REQUIRE(controller.window().get_hand_on());
+
+    const bool wasOn = link().enabled;
+    const Reply held = flip();
+    CHECK(held.verdict == "refused");
+    CHECK(held.note.rfind("busy:", 0) == 0);
+    CHECK(link().enabled == wasOn);
+
+    // Let go of — a click on the window's own background — and asked again: carried out.
+    clickAt(handle, 5.0f, 5.0f);
+    settle();
+    REQUIRE_FALSE(controller.window().get_hand_on());
+    const Reply carried = flip();
+    CHECK(carried.verdict == "ok");
+    CHECK(link().enabled != wasOn);
+
+    // Typing in an output row not yet applied is the hand on it too.
+    controller.window().invoke_output_added();
+    const int typedRow = static_cast<int>(controller.window().get_outputs_list()->row_count()) - 1;
+    controller.window().invoke_output_host_edited(typedRow, slint::SharedString("10.0."));
+    const Reply typing = flip();
+    CHECK(typing.verdict == "refused");
+    CHECK(typing.note.rfind("busy:", 0) == 0);
+    controller.window().invoke_output_host_accepted(typedRow, slint::SharedString("10.0.0.5"));
+    CHECK(flip().verdict == "ok");
+}
+
+TEST_CASE("a RESCAN's new lists wait for a list the operator has open", "[ui]") {
+    // What it found replaced the input and MIDI lists outright, under a list open on one of them.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const auto device = [](const char* name, int index) {
+        InputDevice made;
+        made.index = index;
+        made.name = name;
+        made.hostApiName = "Windows WASAPI";
+        made.maxInputChannels = 2;
+        made.defaultSampleRate = 48000.0;
+        return made;
+    };
+    tracker.setDeviceListHook([&](std::vector<InputDevice>& list) {
+        list = {device("Interface A", 0), device("Interface B", 1)};
+    });
+    WindowController controller(tracker);
+    auto& handle = controller.window().window();
+    const auto settle = [] { slint::platform::update_timers_and_animations(); };
+    const takt4::tests::Shot shot = takt4::tests::render(controller.window(), 800, 1200);
+    const std::vector<std::pair<int, int>> sheets = sheetsDown(shot);
+    REQUIRE_FALSE(sheets.empty());
+    handle.dispatch_window_active_changed_event(true);
+    const int topRow = sheets[0].first + 48;
+    const auto top = occupied(shot, topRow - 20, topRow + 20, 20, 780, kSheet, 5);
+    REQUIRE_FALSE(top.empty());
+
+    controller.window().invoke_rescan_clicked();
+    REQUIRE(controller.rescanning());
+    clickAt(handle, middleOf(top[0]), static_cast<float>(topRow));
+    settle();
+    REQUIRE(controller.window().get_hand_on());
+    // Long past a scan of a hooked list: still waiting, the list still open.
+    for (int i = 0; i < 20; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        controller.tick();
+        settle();
+    }
+    CHECK(controller.rescanning());
+    CHECK(controller.window().get_hand_on());
+    // Let go of, it lands.
+    clickAt(handle, 5.0f, 5.0f);
+    settle();
+    REQUIRE_FALSE(controller.window().get_hand_on());
+    rescanned(controller);
+    CHECK(controller.devices().size() == 2);
 }
 
 TEST_CASE("a change that waited behind a busy window is refused, not carried out late",

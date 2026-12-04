@@ -7,7 +7,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <filesystem>
+#include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -64,6 +67,81 @@ TEST_CASE("one takt4 to a settings folder: a second is refused it until the firs
     const SingleInstance after(folder);
     CHECK(after.claimed());
 }
+
+TEST_CASE("a launch refused the folder has it once the takt4 that had it has gone", "[ui]") {
+    // A relaunch while the old takt4 closed was refused the folder, "brought forward" a window
+    // already hidden, and went: nothing opened. It asks again now, and opens once the old one has
+    // let go.
+    const takt4::test::TempDir dir;
+    const std::filesystem::path folder = dir.path() / "rig";
+    std::filesystem::create_directories(folder);
+    std::optional<SingleInstance> closing;
+    closing.emplace(folder);
+    REQUIRE(closing->claimed());
+    SingleInstance relaunched(folder);
+    CHECK_FALSE(relaunched.claimed());
+    CHECK_FALSE(relaunched.claimAgain()); // still there
+    closing.reset();
+    CHECK(relaunched.claimAgain());
+    CHECK(relaunched.claimed());
+    // And held now: a third is refused.
+    const SingleInstance third(folder);
+    CHECK_FALSE(third.claimed());
+}
+
+#if defined(_WIN32)
+TEST_CASE("the windows are fitted to the monitor the launch named, else the primary", "[ui]") {
+    // A launch from a taskbar on another screen names that screen, and Windows opens the windows
+    // there; they were fitted to the primary, so on a smaller screen PANIC opened under its
+    // taskbar. Every monitor this machine has, named in turn.
+    const auto primary =
+        reinterpret_cast<std::uintptr_t>(MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+    REQUIRE(primary != 0);
+    CHECK(takt4::ui::openingMonitor(0, 0) == primary);
+    std::vector<std::uintptr_t> monitors;
+    EnumDisplayMonitors(
+        nullptr, nullptr,
+        [](HMONITOR monitor, HDC, LPRECT, LPARAM out) -> BOOL {
+            reinterpret_cast<std::vector<std::uintptr_t>*>(out)->push_back(
+                reinterpret_cast<std::uintptr_t>(monitor));
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&monitors));
+    REQUIRE_FALSE(monitors.empty());
+    for (const std::uintptr_t monitor : monitors) {
+        CHECK(takt4::ui::openingMonitor(takt4::ui::kStartupUsesMonitor, monitor) == monitor);
+        // Named, but without the flag that says it is a monitor: the primary.
+        CHECK(takt4::ui::openingMonitor(0, monitor) == primary);
+    }
+    // A handle that is no monitor at all: the primary.
+    CHECK(takt4::ui::openingMonitor(takt4::ui::kStartupUsesMonitor, 0x7ff0) == primary);
+}
+
+TEST_CASE("a takt4 whose window is hidden is not brought forward", "[ui]") {
+    // A takt4 closing hides its window and keeps it until it has stopped. A launch meanwhile
+    // "brought it forward" and went, and the closing one went after it. A window that is never
+    // shown, announced as the main window is.
+    const takt4::test::TempDir dir;
+    const std::filesystem::path folder = dir.path() / "rig";
+    std::filesystem::create_directories(folder);
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"takt4.test.hidden";
+    (void)RegisterClassW(&kind);
+    const HWND hidden = CreateWindowExW(0, kind.lpszClassName, L"takt4 hidden", WS_OVERLAPPEDWINDOW,
+                                        0, 0, 100, 100, nullptr, nullptr, kind.hInstance, nullptr);
+    REQUIRE(hidden != nullptr);
+    REQUIRE(IsWindowVisible(hidden) == 0);
+    {
+        SingleInstance first(folder);
+        REQUIRE(first.claimed());
+        REQUIRE(first.announceWindow(hidden));
+        CHECK_FALSE(SingleInstance::bringOtherToFront(folder));
+    }
+    DestroyWindow(hidden);
+}
+#endif
 
 #if defined(_WIN32)
 TEST_CASE("the end of the Windows session is passed on once, from whichever window hears of it",

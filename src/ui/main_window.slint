@@ -706,6 +706,12 @@ export component MainWindow inherits Window {
   in-out property <int> rules-need-audio;
   in-out property <string> rules-last-fired;
   in-out property <bool> panicked;
+  /// A list the operator has open, or a slider held, among those a remote change or a RESCAN
+  /// would rewrite: the input and its channel, the MIDI inputs, and each output's kind, device
+  /// and delay. Set by each as it opens and closes — only one can be open at a time. What would
+  /// rewrite them waits, or is refused as busy, while it is (`WindowController::carryOut`,
+  /// `pollRescanAsked`). Not `holding`, which is the lock held up.
+  out property <bool> hand-on;
   /// Whether the CDJs' follow list is open: its rows are not rebuilt under it while it is.
   out property <bool> cdj-follow-open;
   /// The same of their card list.
@@ -945,6 +951,9 @@ export component MainWindow inherits Window {
                 }
                 device-picker := Pick {
                   model: root.devices;
+                  changed open => {
+                    root.hand-on = self.open;
+                  }
                   current-index: root.device-index;
                   locked: root.running;
                   selected(index) => {
@@ -964,6 +973,9 @@ export component MainWindow inherits Window {
                 }
                 channel-picker := Pick {
                   model: root.channels;
+                  changed open => {
+                    root.hand-on = self.open;
+                  }
                   current-index: root.channel-index;
                   locked: root.running;
                   selected(index) => {
@@ -1986,6 +1998,9 @@ export component MainWindow inherits Window {
                   // and not here kept on the list, saying so.
                   if root.timing-index == 2: Pick {
                     model: root.clock-in-ports;
+                    changed open => {
+                      root.hand-on = self.open;
+                    }
                     current-index: root.clock-in-port-index;
                     locked: root.running;
                     min-width: 120px;
@@ -2161,6 +2176,9 @@ export component MainWindow inherits Window {
                   // picked from, not an empty box somebody failed to fill in.
                   control-picker := Pick {
                     model: root.midi-in-ports;
+                    changed open => {
+                      root.hand-on = self.open;
+                    }
                     current-index: root.midi-in-port-index;
                     min-width: 120px;
                     preferred-width: 190px;
@@ -2610,6 +2628,9 @@ export component MainWindow inherits Window {
                     if target.kind-index != 4: Pick {
                       width: 106px;
                       model: root.output-kinds;
+                      changed open => {
+                        root.hand-on = self.open;
+                      }
                       current-index: target.kind-index;
                       font-size: 14px;
                       pad-left: 8px;
@@ -2658,6 +2679,9 @@ export component MainWindow inherits Window {
                       horizontal-stretch: 1;
                       min-width: 100px;
                       model: root.output-devices;
+                      changed open => {
+                        root.hand-on = self.open;
+                      }
                       current-index: target.device-index;
                       font-size: 14px;
                       pad-left: 8px;
@@ -2733,6 +2757,9 @@ export component MainWindow inherits Window {
                         value: target.delay-ms;
                         minimum: -root.output-delay-limit-ms;
                         maximum: root.output-delay-limit-ms;
+                        changed dragging => {
+                          root.hand-on = self.dragging;
+                        }
                         step: 1;
                         enabled: target.enabled;
                         // A new output's: no delay of its own (`OutputTarget::delaySeconds`).

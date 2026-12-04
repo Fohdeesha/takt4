@@ -64,16 +64,23 @@ int run() {
     // over — this log among them, which a second launch truncated.
     SingleInstance instance(home);
     if (!instance.claimed()) {
-        // Asked again for a few seconds: the first may be between its splash and its window.
-        for (int tries = 0; tries < 25; ++tries) {
+        // Asked again for a few seconds: the first may be between its splash and its window — or
+        // closing, its window hidden, and the folder its own until it has stopped. Then the folder
+        // comes free, and this launch is the takt4 that opens.
+        bool claimed = false;
+        for (int tries = 0; tries < 25 && !claimed; ++tries) {
             if (SingleInstance::bringOtherToFront(home)) {
                 return 0;
             }
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            claimed = instance.claimAgain();
         }
-        reportFatal("takt4 is already running from " + io::pathText(home) +
-                    ", and its window is still opening.");
-        return 0;
+        if (!claimed) {
+            reportFatal("takt4 is already running from " + io::pathText(home) +
+                        ", and its window is not showing: it is still opening, or still closing. "
+                        "Try again in a moment.");
+            return 0;
+        }
     }
     // Before anything else, so that anything after it which falls over leaves a minidump and a
     // sentence rather than a window that vanished. Where the settings live, because that is the

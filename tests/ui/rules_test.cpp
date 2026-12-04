@@ -2791,11 +2791,22 @@ TEST_CASE("the hue slider can be dragged the way it was when it crashed", "[ui][
         std::find(takt4::dmx::kEffectKinds.begin(), takt4::dmx::kEffectKinds.end(),
                   takt4::dmx::EffectKind::Color) -
         takt4::dmx::kEffectKinds.begin();
+    const auto click = [&window](float x, float y) {
+        const slint::LogicalPosition at({x, y});
+        window.window().dispatch_pointer_move_event(at);
+        window.window().dispatch_pointer_press_event(at, slint::PointerEventButton::Left);
+        window.window().dispatch_pointer_release_event(at, slint::PointerEventButton::Left);
+    };
     // A rule with a palette, built from nothing. Called again before every candidate below,
     // because a press that misses the picker lands on whatever is underneath it, and a stray
     // drag on the confidence slider or a dropdown would leave the next candidate testing a
-    // different rule.
+    // different rule. A picker a probe left open is closed first, by a click in the page's
+    // margin, as the operator's next click would close it: a set loaded under an open picker
+    // waits for it to close (`RulesController::rowsHeld_`).
     const auto buildRule = [&] {
+        if (editor.pickerOpen()) {
+            click(4.0f, 4.0f);
+        }
         editor.setRules({});
         editor.add();
         editor.pickSend(static_cast<int>(dmx));
@@ -2820,12 +2831,6 @@ TEST_CASE("the hue slider can be dragged the way it was when it crashed", "[ui][
     // A swatch is 40px wide and 30px tall, so a 16px by 8px step cannot step over one, and the
     // picker itself says when one has been hit — `PopupWindow::is-open` reaches the controller,
     // which is the wiring the rebuild guard runs on.
-    const auto click = [&window](float x, float y) {
-        const slint::LogicalPosition at({x, y});
-        window.window().dispatch_pointer_move_event(at);
-        window.window().dispatch_pointer_press_event(at, slint::PointerEventButton::Left);
-        window.window().dispatch_pointer_release_event(at, slint::PointerEventButton::Left);
-    };
     float swatchX = 0.0f;
     float swatchY = 0.0f;
     bool opened = false;
@@ -3674,6 +3679,86 @@ TEST_CASE("removing a swatch from its own picker lets the chips rebuild again",
     editor.tick();
     editor.tick();
     CHECK_FALSE(editor.pickerOpen());
+}
+
+TEST_CASE("a set loaded under an open color picker waits for it to close",
+          "[ui][trigger][dmx]") {
+    // IMPORT, the presets window or a remote /ctl/preset while a color slider was being dragged
+    // built the chips again and shortened the palette under it, destroying the row that owns the
+    // open popup: the shape of the crash of 2026-09-16. And the held picker's drag went on into
+    // the loaded set's palette.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.pickSend(
+        placeIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::Dmx));
+    editor.pickEffect(placeIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Color));
+    editor.addPaletteColor();
+    editor.addPaletteColor();
+    editor.tick();
+    const Shown shown(editor);
+    editor.tick();
+    const auto swatches = editor.window().get_palette();
+    const auto chips = editor.window().get_slots();
+    REQUIRE(swatches->row_count() >= 2);
+
+    // A swatch, found by the first click that opens a picker; a miss is closed again with a
+    // click in the page's margin.
+    bool opened = false;
+    for (float y = 300.0f; y < 860.0f && !opened; y += 4.0f) {
+        for (float x = 380.0f; x < 800.0f && !opened; x += 6.0f) {
+            shown.click(x, y);
+            opened = editor.pickerOpen();
+            if (!opened) {
+                shown.click(4.0f, 4.0f);
+            }
+        }
+    }
+    {
+        INFO("no click opened a swatch's picker");
+        REQUIRE(opened);
+    }
+    const auto paletteWatch = std::make_shared<ModelWatch>();
+    const auto chipWatch = std::make_shared<ModelWatch>();
+    swatches->attach_peer(paletteWatch);
+    chips->attach_peer(chipWatch);
+    const std::size_t shownSwatches = swatches->row_count();
+
+    // Another set: another rule, its palette one color long.
+    Rule::Config loaded = editor.rules().front();
+    loaded.id = "loaded";
+    loaded.dmx.color.values = {takt4::trigger::Value::ofText("#00ff00")};
+    editor.setRules({loaded});
+    editor.tick();
+    Shown::settle();
+    // Nothing the picker's row belongs to was built again or taken away, and it is still up.
+    CHECK(editor.pickerOpen());
+    CHECK(paletteWatch->resets == 0);
+    CHECK(paletteWatch->removed == 0);
+    CHECK(chipWatch->resets == 0);
+    CHECK(chipWatch->removed == 0);
+    CHECK(swatches->row_count() == shownSwatches);
+    // What the held picker asks for is about the rows on screen, not the loaded set.
+    editor.window().invoke_palette_color_changed(0, 240.0f, 100.0f, 100.0f);
+    editor.window().invoke_slot_color_changed(0, 240.0f, 100.0f, 100.0f);
+    REQUIRE(editor.rules().size() == 1);
+    CHECK(editor.rules().front().dmx.color.values == loaded.dmx.color.values);
+    CHECK(editor.rules().front().dmx.color.fixed == loaded.dmx.color.fixed);
+
+    // Closed, the rows are the loaded set's.
+    shown.click(4.0f, 4.0f);
+    editor.tick();
+    CHECK_FALSE(editor.pickerOpen());
+    CHECK(swatches->row_count() == 1);
+    CHECK(std::string(swatches->row_data(0)->hex) == "#00ff00");
+    CHECK(chips->row_count() == takt4::trigger::slotLayout(loaded).size());
+    // And a set loaded with no picker open is published at once, as ever.
+    Rule::Config again = loaded;
+    again.id = "again";
+    again.dmx.color.values = {takt4::trigger::Value::ofText("#0000ff"),
+                              takt4::trigger::Value::ofText("#ff0000")};
+    editor.setRules({again});
+    CHECK(swatches->row_count() == 2);
 }
 
 TEST_CASE("a slot's dropdown survives the redraws while it is open, and its pick lands",

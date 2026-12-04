@@ -489,8 +489,11 @@ void RulesController::hide() {
     // repeater rebuild for the rest of the session (see `pickerOpen_`), which is the "editing
     // one changes them all" bug coming back by the side door. Nothing is on screen and nothing
     // has a pointer grab, so clearing it here is safe in a way that clearing it anywhere else
-    // would not be.
+    // would not be. Rows held for it are built when the window is next published.
     pickerOpen_ = false;
+    if (std::exchange(rowsHeld_, false)) {
+        publishAll();
+    }
 }
 
 const trigger::Rule::Config* RulesController::findRule(std::string_view id) const noexcept {
@@ -792,6 +795,10 @@ void RulesController::setRules(std::vector<trigger::Rule::Config> rules) {
     rateSeen_.clear();
     rules_ = std::move(rules);
     resettle(selected_ < 0 ? 0 : selected_);
+    // Not under an open picker: the chips and the palette wait for it to close (`rowsHeld_`).
+    if (pickerOpen_) {
+        rowsHeld_ = true;
+    }
     publishAll();
 }
 

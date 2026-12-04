@@ -36,8 +36,15 @@ using trigger::GeneratorKind;
 using trigger::Rule;
 
 void RulesController::publishPalette() {
+    if (rowsHeld_) {
+        return; // under an open picker, until it closes
+    }
     const Generator::Config* config = paletteConfig();
     if (config == nullptr || !trigger::takesPool(config->kind)) {
+        // Hiding the palette takes its swatches, and the picker one of them owns, away.
+        if (holdUnderPicker(paletteRows_.model()->row_count() > 0)) {
+            return;
+        }
         // A fixed color has its own swatch on the slot row; there is no palette to show.
         paletteRows_.clear();
         window_->set_palette_shown(false);
@@ -75,7 +82,11 @@ void RulesController::publishPalette() {
     }
     // **In place, always**: a swatch the operator is dragging is a row that moves on every pixel,
     // and its picker is a popup inside it — the crash of 2026-09-16 was this repeater built again
-    // under the slider. Nothing here sets its own value, so nothing has to be.
+    // under the slider. Nothing here sets its own value, so nothing has to be. Fewer rows than
+    // are on screen waits for an open picker to close: one of the rows erased may own it.
+    if (holdUnderPicker(rows.size() < paletteRows_.model()->row_count())) {
+        return;
+    }
     paletteRows_.write(rows);
 }
 
@@ -949,8 +960,14 @@ void RulesController::publishHeads(const trigger::DmxSend& send) {
 }
 
 void RulesController::publishSlots() {
+    if (rowsHeld_) {
+        return; // under an open picker, until it closes
+    }
     const Rule::Config* rule = current();
     if (rule == nullptr) {
+        if (holdUnderPicker(slotRows_.model()->row_count() > 0)) {
+            return;
+        }
         slotRows_.clear();
         slotsBuiltFor_.clear();
         return;
@@ -974,6 +991,10 @@ void RulesController::publishSlots() {
     const bool rebuild = rule->id != slotsBuiltFor_ || rule->sendKind != slotsKind_ ||
                          rule->dmx.effect != slotsEffect_ || rule->dmx.colorMode != slotsColorMode_;
     if (rebuild) {
+        // Not under an open picker: a chip's swatch owns it (`rowsHeld_`).
+        if (holdUnderPicker(true)) {
+            return;
+        }
         slotRows_.clear();
         slotsBuiltFor_ = rule->id;
         slotsKind_ = rule->sendKind;
@@ -1190,6 +1211,9 @@ void RulesController::publishSlots() {
     // the common case writes no rows at all and the boxes are left entirely alone — and a row
     // that did move is told where it stands, the picker a colour slider is being dragged in
     // included (the crash of 2026-09-16 was this repeater built again under that slider).
+    if (holdUnderPicker(rows.size() < slotRows_.model()->row_count())) {
+        return;
+    }
     slotRows_.write(rows);
     publishPalette();
 }

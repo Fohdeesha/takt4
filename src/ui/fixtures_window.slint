@@ -615,6 +615,9 @@ export component FixturesWindow inherits Window {
   callback channel-added();
   callback channel-removed(int);
   callback channel-role-picked(int, int);
+  /// A channel row's role list opened or closed (`FixturesController::setRoleListOpen`): a
+  /// patch loaded meanwhile waits for it to close rather than taking the row away under it.
+  callback role-list-open-changed(bool);
   callback channel-parked-changed(int, int);
   callback channel-parked-typed(int, int);
   /// Holds one channel of the selected fixture at `test-level` for `test-seconds` — which
@@ -1349,6 +1352,10 @@ export component FixturesWindow inherits Window {
                               width: root.has-labels ? 150px : 180px;
                               model: root.roles;
                               current-index: channel.role-index;
+                              // Watched from here, the element that owns the list.
+                              changed open => {
+                                root.role-list-open-changed(self.open);
+                              }
                               selected(role) => {
                                 root.channel-role-picked(index, role);
                               }

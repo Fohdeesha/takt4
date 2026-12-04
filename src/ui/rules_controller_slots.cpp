@@ -479,7 +479,8 @@ void RulesController::setSlotFixed(int slot, const std::string& text) {
 }
 
 void RulesController::setSlotColor(int slot, float hue, float saturation, float brightness) {
-    Generator::Config* config = slotConfig(slot);
+    // A picker over rows held for another set (`rowsHeld_`) is about those, not this one.
+    Generator::Config* config = rowsHeld_ ? nullptr : slotConfig(slot);
     if (config == nullptr) {
         return;
     }
@@ -502,11 +503,27 @@ void RulesController::setSlotColor(int slot, float hue, float saturation, float 
 
 void RulesController::setPickerOpen(bool open) {
     pickerOpen_ = open;
+    if (open) {
+        return;
+    }
+    // Rows held under it (`rowsHeld_`): what was typed in its hex box was for them, not for the
+    // set loaded since, and goes with them. The rows are built for what is here now.
+    if (std::exchange(rowsHeld_, false)) {
+        typing_.reset();
+        publishAll();
+        return;
+    }
     // A swatch's hex box lives in its picker, and a click outside drops the picker with the box
     // in it — before the box can say it lost the focus. What was typed there is committed now.
-    if (!open) {
-        commitTyping();
+    commitTyping();
+}
+
+bool RulesController::holdUnderPicker(bool destroys) noexcept {
+    if (!pickerOpen_ || !destroys) {
+        return false;
     }
+    rowsHeld_ = true;
+    return true;
 }
 
 void RulesController::previewColor(dmx::Color color) {
@@ -642,7 +659,7 @@ void RulesController::addPaletteColor() {
 }
 
 void RulesController::removePaletteColor(int index) {
-    Generator::Config* config = paletteConfig();
+    Generator::Config* config = rowsHeld_ ? nullptr : paletteConfig(); // see `setSlotColor`
     if (config == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= config->values.size()) {
         return;
@@ -660,7 +677,7 @@ void RulesController::removePaletteColor(int index) {
 }
 
 void RulesController::setPaletteColor(int index, float hue, float saturation, float brightness) {
-    Generator::Config* config = paletteConfig();
+    Generator::Config* config = rowsHeld_ ? nullptr : paletteConfig(); // see `setSlotColor`
     if (config == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= config->values.size()) {
         return;
@@ -682,7 +699,7 @@ void RulesController::setPaletteColor(int index, float hue, float saturation, fl
 
 void RulesController::setPaletteHex(int index, const std::string& text) {
     typed(TypedIn::Palette, index, 0);
-    Generator::Config* config = paletteConfig();
+    Generator::Config* config = rowsHeld_ ? nullptr : paletteConfig(); // see `setSlotColor`
     if (config == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= config->values.size()) {
         return;

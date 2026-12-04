@@ -97,7 +97,19 @@ std::string SingleInstance::keyOf(const std::filesystem::path& folder) {
     return hex;
 }
 
-SingleInstance::SingleInstance(const std::filesystem::path& folder) : key_(keyOf(folder)) {
+SingleInstance::SingleInstance(const std::filesystem::path& folder)
+    : folder_(folder), key_(keyOf(folder)) {
+    claim();
+}
+
+bool SingleInstance::claimAgain() {
+    if (!claimed_) {
+        claim();
+    }
+    return claimed_;
+}
+
+void SingleInstance::claim() {
 #if defined(_WIN32)
     HANDLE mutex = CreateMutexW(nullptr, FALSE, mutexName(key_).c_str());
     if (mutex == nullptr) {
@@ -113,8 +125,8 @@ SingleInstance::SingleInstance(const std::filesystem::path& folder) : key_(keyOf
     claimed_ = true;
 #else
     std::error_code error;
-    std::filesystem::create_directories(folder, error);
-    const std::string path = (folder / ".takt4.lock").string();
+    std::filesystem::create_directories(folder_, error);
+    const std::string path = (folder_ / ".takt4.lock").string();
     lockFile_ = ::open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     if (lockFile_ < 0) {
         claimed_ = true; // as above
@@ -188,7 +200,10 @@ bool SingleInstance::bringOtherToFront(const std::filesystem::path& folder) {
     }
     CloseHandle(mapping);
     const auto window = reinterpret_cast<HWND>(static_cast<std::uintptr_t>(handle));
-    if (handle == 0 || IsWindow(window) == 0) {
+    // Shown, too: a takt4 closing hides its window (Slint only hides one that is closed) and
+    // keeps it until its tracker and outputs have stopped. "Brought forward" then, the launch
+    // went, and the closing one went after it, leaving nothing.
+    if (handle == 0 || IsWindow(window) == 0 || IsWindowVisible(window) == 0) {
         return false;
     }
     if (IsIconic(window) != 0) {

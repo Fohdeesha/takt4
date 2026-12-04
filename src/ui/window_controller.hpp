@@ -167,6 +167,8 @@ public:
     void rescanDevices();
     /// A RESCAN is going on.
     bool rescanning() const noexcept { return rescanKeep_.has_value(); }
+    /// A restart's reopen is with the driver (`restarting_`).
+    bool restarting() const noexcept { return restarting_.has_value(); }
 
     /// Whether the operator has asked for the tracker to run: true from Start to Stop, and
     /// **through an outage the window is recovering from**, when the tracker itself may be
@@ -684,14 +686,19 @@ private:
     /// `deviceNames_` for `targets`: this machine's MIDI outputs and the devices those targets
     /// name that it has not. True when that changed the list.
     bool listDevicesFor(const std::vector<output::OutputTarget>& targets);
-    /// Closes the input and opens the same device and channel again, found by name — a
-    /// rescan renumbers devices. False, with `error` saying why, when it would not open.
-    bool reopenInput(std::string& error);
+    /// Closes the input and **begins** opening the same device and channel again, found by name
+    /// — a rescan renumbers devices. False, with `error` saying why, when it could not be begun.
+    /// How it went is asked after in `superviseInput` (`restarting_`).
+    bool beginReopenInput(std::string& error);
     /// Starts watching the stream just opened: the watchdog, the trouble counts, and what the
     /// driver said while it opened, which is dropped.
     void watchOpenedInput();
-    /// A reopen for `why`, now; an outage when it fails.
+    /// A reopen for `why`, begun now; an outage when it fails.
     void restartInput(const std::string& why, double now);
+    /// A restart's reopen, asked after: false while it is with the driver.
+    bool pollRestart(double now);
+    /// A remote `/ctl/audio/restart` waiting on the reopen, answered with how it went.
+    void answerRemoteRestart(bool done, const std::string& note);
     /// An audio driver that has stopped answering, said when it happens and when it comes back —
     /// `engine::LiveTracker::stuck`, looked at every redraw.
     void publishDriverState();
@@ -1009,6 +1016,13 @@ private:
     /// that has happened too often for another until START (`restartInput`).
     std::vector<double> restarts_;
     bool restartsHeld_ = false;
+    /// **A restart's reopen with the driver**, and why it was asked for. It was opened there and
+    /// then, and the window — PANIC's button and Escape included — froze for as long as the
+    /// driver took, up to ten seconds; an outage's reopen had been made this way for exactly
+    /// that. Begun in `restartInput`, asked after in `superviseInput`, given up by STOP.
+    std::optional<std::string> restarting_;
+    /// A remote `/ctl/audio/restart` waiting on it.
+    std::optional<remote::Command> remoteRestart_;
     /// See `requestToggleRun`. A member, so a press still waiting to be carried out goes with
     /// the window rather than calling into it after it has gone.
     slint::Timer runTimer_;

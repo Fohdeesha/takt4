@@ -145,6 +145,7 @@ FixturesController::FixturesController(output::OutputRunner& runner,
     }));
     window_->on_channel_role_picked(
         finishing([this](int index, int role) { pickChannelRole(index, role); }));
+    window_->on_role_list_open_changed([this](bool open) { setRoleListOpen(open); });
     window_->on_channel_parked_changed([this](int index, int level) {
         if (takeTyped(Numbered::Parked, index)) {
             setChannelParked(index, level);
@@ -246,6 +247,11 @@ void FixturesController::hide() {
     commitDrafts();
     visible_ = false;
     window_->hide();
+    // A list goes with the window, and says nothing of it; rows held for it are written now.
+    roleListOpen_ = false;
+    if (std::exchange(channelsHeld_, false)) {
+        publishChannels();
+    }
 }
 
 dmx::Fixture* FixturesController::current() noexcept {
@@ -296,6 +302,10 @@ void FixturesController::setFixtures(std::vector<dmx::Fixture> fixtures) {
     // Nor an import, whose readouts were about the patch that was here.
     import_ = Import{};
     window_->set_importing(false);
+    // Not under an open role list: the channel rows wait for it to close (`channelsHeld_`).
+    if (roleListOpen_) {
+        channelsHeld_ = true;
+    }
     publishAll();
 }
 
@@ -495,6 +505,9 @@ ChannelRow FixturesController::rowFor(const dmx::Fixture& fixture, std::size_t i
 }
 
 void FixturesController::publishChannels() {
+    if (channelsHeld_) {
+        return; // under an open role list, until it closes
+    }
     const dmx::Fixture* const fixture = current();
     std::vector<ChannelRow> rows;
     if (fixture != nullptr) {
@@ -522,7 +535,8 @@ void FixturesController::publishChannels() {
 
 void FixturesController::publishLevels() {
     const dmx::Fixture* const fixture = current();
-    if (fixture == nullptr || channelModel_->row_count() == 0) {
+    // Rows held for another patch read another fixture's channels (`channelsHeld_`).
+    if (fixture == nullptr || channelModel_->row_count() == 0 || channelsHeld_) {
         return;
     }
     // Through the runner's mirror, never through the live engine: the buffers belong to the
@@ -1063,8 +1077,16 @@ void FixturesController::removeChannel(int index) {
     commit();
 }
 
+void FixturesController::setRoleListOpen(bool open) {
+    roleListOpen_ = open;
+    if (!open && std::exchange(channelsHeld_, false)) {
+        publishChannels();
+    }
+}
+
 void FixturesController::pickChannelRole(int index, int role) {
-    dmx::Fixture* const fixture = current();
+    // From a list opened over rows held for the patch before (`channelsHeld_`): not this one's.
+    dmx::Fixture* const fixture = channelsHeld_ ? nullptr : current();
     if (fixture == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= fixture->channels.size() || role < 0 ||
         static_cast<std::size_t>(role) >= dmx::kRoles.size()) {

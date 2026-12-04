@@ -82,9 +82,9 @@ struct LogicalExtent {
 /// one, and leaves `wanted` alone. Pure arithmetic, for `fitToScreen` and its test.
 LogicalExtent fitWithin(LogicalExtent wanted, LogicalExtent work) noexcept;
 
-/// `wanted`, fitted to the primary monitor's work area — once `fitWindowsToScreen(true)` has
-/// been said, which the application does and the tests do not, so a test window opens at the
-/// size its layout assertions were written for.
+/// `wanted`, fitted to the work area of the monitor the window opens on (`openingMonitor`) —
+/// once `fitWindowsToScreen(true)` has been said, which the application does and the tests do
+/// not, so a test window opens at the size its layout assertions were written for.
 ///
 /// The main window opened at 1000 x 934 logical pixels, which at 125 % scaling is 1168
 /// physical: taller than a 1080-line screen once its taskbar is off it, so the status bar and
@@ -95,6 +95,18 @@ LogicalExtent fitWithin(LogicalExtent wanted, LogicalExtent work) noexcept;
 /// Away from Windows, or when the screen cannot be asked, `wanted` unchanged.
 LogicalExtent fitToScreen(LogicalExtent wanted) noexcept;
 void fitWindowsToScreen(bool fit) noexcept;
+
+/// The monitor takt4's windows open on, as a number (an `HMONITOR`; 0 away from Windows), from
+/// this process's startup information: `startupFlags` and `startupOutput` are `STARTUPINFO`'s
+/// `dwFlags` and `hStdOutput`. A launch from a taskbar on another screen names that screen
+/// (`STARTF_USEMONITOR`, the monitor in `hStdOutput`), and Windows opens every window placed by
+/// default there — measured on three monitors, 2026-12-04: a launch's first and second windows
+/// both on the one it named. Otherwise, or for a monitor that is not one, the primary. The window
+/// was fitted to the primary alone, so a launch from a large screen's taskbar onto a smaller one
+/// opened taller than that screen, PANIC under its taskbar.
+std::uintptr_t openingMonitor(unsigned long startupFlags, std::uintptr_t startupOutput) noexcept;
+/// `STARTF_USEMONITOR`, which `STARTUPINFO`'s documentation gives and the SDK's headers leave out.
+inline constexpr unsigned long kStartupUsesMonitor = 0x00000400;
 
 /// A small window that says takt4 is starting, for the seconds before its own can open: the
 /// audio drivers are listed first, up to half a minute with ASIO, and a launch that showed

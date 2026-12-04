@@ -128,6 +128,12 @@ public:
     void addChannel();
     void removeChannel(int index);
     void pickChannelRole(int index, int role);
+    /// A channel row's role list opened or closed. **A patch loaded while one is open waits for
+    /// it to close**: a preset loaded from the main window or by a remote `/ctl/preset` rewrote
+    /// the rows under the open list, erasing the one that owns it when the fixture showing had
+    /// fewer channels — the shape of the color picker's crash — and the entry then picked landed
+    /// on the loaded patch's fixture (`channelsHeld_`).
+    void setRoleListOpen(bool open);
     void setChannelParked(int index, int level);
     void setPanRange(float low, float high);
     void setTiltRange(float low, float high);
@@ -319,6 +325,12 @@ private:
     int summaryTicks_ = 0;
     std::shared_ptr<slint::VectorModel<ChannelRow>> channelModel_;
     bool visible_ = false;
+    /// Whether a channel row's role list is open (`setRoleListOpen`).
+    bool roleListOpen_ = false;
+    /// The channel rows held as they are under an open role list, for a patch loaded meanwhile:
+    /// written once the list closes, and a pick from it dropped — it was made over the rows on
+    /// screen, not the patch loaded since.
+    bool channelsHeld_ = false;
     /// A number typed into the address, the TEST level or a channel's "parked at", not yet
     /// entered — for the fixture it was typed for (`fixtureId`, empty for the TEST level, which
     /// is the window's).

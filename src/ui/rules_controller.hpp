@@ -336,11 +336,11 @@ public:
     /// its picker, and a click outside drops the picker with the box in it before the box can say
     /// it lost the focus — so a close commits what was typed there.
     ///
-    /// **And no repeater is ever built again while a picker is open, because none is built again
-    /// at all**: the crash of 2026-09-16 was the palette's repeater rebuilt under the hue slider
-    /// being dragged, because a std widget in it had set its own value and had to come back as a
-    /// new element. Every control in the window is weltformat.slint's now, which never does, so
-    /// every row is updated where it stands (`writeRows`).
+    /// **And no row a picker may belong to is built again or taken away while one is open**: the
+    /// crash of 2026-09-16 was the palette's repeater rebuilt under the hue slider being dragged.
+    /// A drag updates its row where it stands (`writeRows`); the chips are built from nothing only
+    /// for another rule, and a set loaded from outside, or anything else that would build them
+    /// again or shorten them, waits for the picker to close (`rowsHeld_`).
     void setPickerOpen(bool open);
     /// Whether one is open. Public so a test can find a swatch by clicking until a picker opens
     /// rather than by holding a coordinate that would rot the first time a row moved.
@@ -695,6 +695,17 @@ private:
     /// Whether a color picker's popup is on the screen, from `PopupWindow::is-open`. See
     /// `setPickerOpen`.
     bool pickerOpen_ = false;
+    /// **The chips and the palette held as they are, under an open picker.** A set loaded from
+    /// outside — IMPORT, the presets window, a remote `/ctl/preset` — while a color slider was
+    /// being dragged built the chip rows again, emptied the palette or took the swatch away, and
+    /// so destroyed the row that owns the open popup: the shape of the crash of 2026-09-16. While
+    /// a picker is open those two repeaters are neither built again nor shortened; they wait as
+    /// they are until it closes (`setPickerOpen`), and what the held picker asks for is dropped —
+    /// it is about the rows on screen, not the set loaded since.
+    bool rowsHeld_ = false;
+    /// Holds the chips and the palette when a picker is open and the publish about to happen
+    /// `destroys` rows — builds them again, or leaves fewer than are on screen. True when held.
+    bool holdUnderPicker(bool destroys) noexcept;
     /// What a follow-up row's kind dropdown offers past "release", in its own order — only
     /// the kinds on the same side of the OSC/MIDI divide as the rule (`trigger::
     /// followUpFits`). Rebuilt by `publishFollowUps` whenever the rule's send kind changes.

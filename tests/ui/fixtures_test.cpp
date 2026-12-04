@@ -1097,6 +1097,80 @@ TEST_CASE("a channel's dropdown survives the redraws while it is open, and its p
     CHECK(patch.fixtures()[0].channels[0] == picked);
 }
 
+TEST_CASE("a patch loaded under an open role list waits for it to close", "[ui][dmx]") {
+    // A preset loaded from the main window, or by a remote /ctl/preset, rewrote the channel rows
+    // under an open role list — erasing the row that owns it when the fixture showing had fewer
+    // channels — and the entry then picked landed on the loaded patch's fixture.
+    Rig rig;
+    FixturesController patch(rig.runner, {takt4::dmx::fixtureFromMode("par", 2, 0, 1)}); // RGBW
+    patch.show();
+    auto& window = patch.window().window();
+    window.dispatch_scale_factor_change_event(1.0f);
+    window.dispatch_resize_event(slint::LogicalSize({1100.0f, 800.0f}));
+    window.dispatch_window_active_changed_event(true);
+    const auto settle = [&patch] {
+        patch.tick();
+        slint::platform::update_timers_and_animations();
+    };
+    const auto reset = [&patch, &settle] {
+        patch.window().invoke_channel_role_picked(0, roleIndexOf(Role::Red));
+        settle();
+    };
+    settle();
+    REQUIRE(patch.fixtures()[0].channels[0] == Role::Red);
+
+    // The first channel's dropdown and an entry in its list, found as the test above finds them.
+    constexpr float kDoesColumn = 440.0f;
+    float comboY = -1.0f;
+    for (float y = 250.0f; y < 500.0f && comboY < 0.0f; y += 6.0f) {
+        stepDropdown(patch, kDoesColumn, y);
+        if (patch.fixtures()[0].channels[0] != Role::Red) {
+            comboY = y;
+        }
+        reset();
+    }
+    REQUIRE(comboY >= 0.0f);
+    float entryY = -1.0f;
+    for (float dy = -300.0f; dy <= 300.0f && entryY < 0.0f; dy += 6.0f) {
+        if (dy > -14.0f && dy < 14.0f) {
+            continue;
+        }
+        reset();
+        clickAt(window, kDoesColumn, comboY);
+        slint::platform::update_timers_and_animations();
+        clickAt(window, kDoesColumn, comboY + dy);
+        settle();
+        if (patch.fixtures()[0].channels[0] != Role::Red) {
+            entryY = comboY + dy;
+        }
+    }
+    REQUIRE(entryY >= 0.0f);
+    reset();
+
+    // Opened, and a patch of one dimmer loaded under it.
+    const auto channels = patch.window().get_channels();
+    REQUIRE(channels->row_count() == 4);
+    const auto watch = std::make_shared<ModelWatch>();
+    channels->attach_peer(watch);
+    clickAt(window, kDoesColumn, comboY);
+    settle();
+    patch.setFixtures({takt4::dmx::fixtureFromMode("dim", 0, 0, 1)});
+    settle();
+    REQUIRE(patch.fixtures().size() == 1);
+    REQUIRE(patch.fixtures()[0].channels == std::vector<Role>{Role::Dimmer});
+    CHECK(watch->removed == 0);
+    CHECK(watch->resets == 0);
+    CHECK(channels->row_count() == 4);
+    // The entry picked from it was picked over the RGBW's rows: the dimmer keeps its role.
+    clickAt(window, kDoesColumn, entryY);
+    settle();
+    INFO("dropdown at " << kDoesColumn << ", " << comboY << "; entry at " << entryY);
+    CHECK(patch.fixtures()[0].channels == std::vector<Role>{Role::Dimmer});
+    // And closed, the rows are the loaded patch's.
+    CHECK(channels->row_count() == 1);
+    CHECK(channels->row_data(0)->role_index == roleIndexOf(Role::Dimmer));
+}
+
 namespace {
 
 /// The patch editor on the headless platform at a size that shows a twelve-channel map, with

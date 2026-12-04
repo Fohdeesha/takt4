@@ -1415,6 +1415,12 @@ void WindowController::pollRescanAsked() {
     if (!rescanKeep_) {
         return;
     }
+    // **Never under the operator's hand** (`MainWindow.hand-on`): what it found replaces the
+    // input and MIDI lists, and an output row's, outright, under a list open on one of them.
+    // Asked after on the redraw once it is let go of; a scan that has finished is still there.
+    if (window_->get_hand_on()) {
+        return;
+    }
     std::string error;
     const engine::LiveTracker::Progress progress = tracker_.pollRescan(error);
     if (progress == engine::LiveTracker::Progress::Pending) {
@@ -1710,6 +1716,11 @@ void WindowController::toggleRun() {
     if (wantRunning_ || tracker_.running()) {
         wantRunning_ = false;
         outage_.reset();
+        // A restart's reopen is given up with the rest (`LiveTracker::stop`), and one asked for
+        // remotely is told so.
+        if (std::exchange(restarting_, std::nullopt)) {
+            answerRemoteRestart(false, "stopped: STOP was pressed while it was being reopened");
+        }
         outageEndedAt_ = -1.0;
         nothingPlaying_ = false;
         idleDeclared_ = false;
@@ -1801,11 +1812,13 @@ void WindowController::watchOpenedInput() {
     window_->set_input_trouble(shared(""));
 }
 
-bool WindowController::reopenInput(std::string& error) {
+bool WindowController::beginReopenInput(std::string& error) {
     if (!input_) {
         error = "nothing was open";
         return false;
     }
+    // Waited for, as an outage's closing is: `Limits::stop` at most, and a driver that will not
+    // stop is let go of (`LiveTracker::stop`). The open after it is not waited for.
     tracker_.stop();
     // Found again by name: a rescan renumbers every device, and the index the input had when
     // it was opened may now belong to something else.
@@ -1820,14 +1833,46 @@ bool WindowController::reopenInput(std::string& error) {
         return false;
     }
     try {
-        tracker_.start(*device, input_->selection);
+        tracker_.beginStart(*device, input_->selection);
     } catch (const std::exception& e) {
         error = e.what();
         return false;
     }
-    input_ = tracker_.current();
-    watchOpenedInput();
     return true;
+}
+
+bool WindowController::pollRestart(double now) {
+    std::string error;
+    switch (tracker_.pollStart(error)) {
+    case engine::LiveTracker::Progress::Pending:
+        return false;
+    case engine::LiveTracker::Progress::Done: {
+        const std::string why = *std::exchange(restarting_, std::nullopt);
+        input_ = tracker_.current();
+        watchOpenedInput();
+        const audio::InputStream* stream = tracker_.stream();
+        const std::string rate = stream != nullptr ? fixed(stream->sampleRate(), 0) + " Hz" : "";
+        // Not red: it is fixed, and an error colour on a status that asks for nothing stays
+        // there until something else is said.
+        setStatus(why + "; reopened at " + rate + ".\n" + latencyLine(), false);
+        answerRemoteRestart(true, "reopened at " + rate);
+        return true;
+    }
+    default: {
+        const std::string why = *std::exchange(restarting_, std::nullopt);
+        beginOutage(why + ", and it would not open again (" +
+                        (error.empty() ? std::string("nothing was being opened") : error) + ")",
+                    now, now);
+        answerRemoteRestart(false, "it would not open again, and takt4 is trying to bring it back");
+        return true;
+    }
+    }
+}
+
+void WindowController::answerRemoteRestart(bool done, const std::string& note) {
+    if (remoteRestart_) {
+        oscControl_.answer(*std::exchange(remoteRestart_, std::nullopt), done, note);
+    }
 }
 
 void WindowController::beginOutageOn(const engine::LiveTracker::Running& input, double now) {
@@ -1894,13 +1939,9 @@ void WindowController::restartInput(const std::string& why, double now) {
     }
     restarts_.push_back(now);
     std::string error;
-    if (reopenInput(error)) {
-        const audio::InputStream* stream = tracker_.stream();
-        // Not red: it is fixed, and an error colour on a status that asks for nothing stays
-        // there until something else is said.
-        setStatus(why + "; reopened at " + fixed(stream->sampleRate(), 0) + " Hz.\n" +
-                      latencyLine(),
-                  false);
+    if (beginReopenInput(error)) {
+        restarting_ = why;
+        setStatus(why + "; reopening it...", false);
         return;
     }
     beginOutage(why + ", and it would not open again (" + error + ")", now, now);
@@ -1973,6 +2014,12 @@ void WindowController::superviseInput(const audio::InputWatchdog::Reading& readi
     if (!wantRunning_) {
         return;
     }
+    // A restart's reopen with the driver (`restarting_`): asked after, and nothing else
+    // supervised until it has come out — what the driver says meanwhile belongs to that open.
+    if (restarting_) {
+        (void)pollRestart(now);
+        return;
+    }
     const std::string name = input_ ? input_->device.name : std::string("the input");
 
     if (outage_) {
@@ -2034,7 +2081,7 @@ void WindowController::superviseInput(const audio::InputWatchdog::Reading& readi
                 setStatus("Audio is back from " + name + " after " + fixed(lasted, 0) +
                               " s without it; reopened at " + fixed(stream->sampleRate(), 0) +
                               " Hz.\n" + latencyLine(),
-                          false); // fixed, so not red — see `restartInput`
+                          false); // fixed, so not red — see `pollRestart`
                 return;
             }
             if (now < outage_->nextTry) {
@@ -5583,6 +5630,23 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
         note = "stop first: takt4 changes its input and its source only while stopped";
         return Verdict::Refused;
     };
+    // **Not under the operator's hand.** A list open or a slider held on what a change rewrites
+    // (`MainWindow.hand-on`): a preset load rewrites every output row in place and erases the
+    // rows it has no more of, a source switch takes Link's delay away, and a pick then lands on
+    // the row that took the place of the one it was opened on. Or typing in an output row not
+    // yet applied, which an output change would apply half typed. Refused as busy; asked again
+    // once the hand is off, it is carried out.
+    const bool rewritesRows = command.kind == Kind::Preset || command.kind == Kind::Source ||
+                              command.kind == Kind::Device || command.kind == Kind::Channel ||
+                              command.kind == Kind::OutputAdd ||
+                              command.kind == Kind::OutputEnable ||
+                              command.kind == Kind::OutputDelay ||
+                              command.kind == Kind::OutputGlobal;
+    if (rewritesRows && (window_->get_hand_on() || draftsPending_)) {
+        note = "busy: the operator has a list open or a slider held in takt4's window, or is "
+               "typing in an output row; ask again in a moment";
+        return Verdict::Refused;
+    }
     switch (command.kind) {
     case Kind::Preset:
         // The show half only, as the window's own LOAD — never the input, the MIDI controls or
@@ -5625,6 +5689,10 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
             note = "the input is being brought back already";
             return Verdict::Refused;
         }
+        if (restarting_) {
+            note = "busy: it is being reopened already";
+            return Verdict::Refused;
+        }
         if (!tracker_.running()) {
             note = "the input is not running: START it";
             return Verdict::Refused;
@@ -5633,20 +5701,19 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
             note = held;
             return Verdict::Refused;
         }
-        // The path a driver's own reset takes, limit and all.
+        // The path a driver's own reset takes, limit and all — and answered when the driver has
+        // opened it, or not (`answerRemoteRestart`): the window is not held while it does.
         restartInput("Restarted from " + command.from.text(), nowSeconds());
         if (restartsHeld_) {
             note = held;
             return Verdict::Refused;
         }
-        if (outage_ || !tracker_.running()) {
-            note = "it would not open again, and takt4 is trying to bring it back";
-            return Verdict::Refused;
+        if (restarting_) {
+            remoteRestart_ = command;
+            return Verdict::Later;
         }
-        const audio::InputStream* stream = tracker_.stream();
-        note = "reopened" + (stream != nullptr ? " at " + fixed(stream->sampleRate(), 0) + " Hz"
-                                               : std::string());
-        return Verdict::Done;
+        note = "it would not open again, and takt4 is trying to bring it back";
+        return Verdict::Refused;
     }
     case Kind::Device: {
         if (running) {

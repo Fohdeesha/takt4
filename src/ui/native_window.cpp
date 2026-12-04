@@ -356,15 +356,33 @@ void StartupSplash::waitFor(std::thread& worker) {
     }
 }
 
+std::uintptr_t openingMonitor(unsigned long startupFlags, std::uintptr_t startupOutput) noexcept {
+    if ((startupFlags & kStartupUsesMonitor) != 0 && startupOutput != 0) {
+        const auto named = reinterpret_cast<HMONITOR>(startupOutput);
+        MONITORINFO info{};
+        info.cbSize = sizeof info;
+        if (GetMonitorInfoW(named, &info) != 0) {
+            return startupOutput;
+        }
+    }
+    return reinterpret_cast<std::uintptr_t>(
+        MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY));
+}
+
 LogicalExtent fitToScreen(LogicalExtent wanted) noexcept {
     if (!g_fitToScreen.load(std::memory_order_relaxed)) {
         return wanted;
     }
-    // The primary monitor, which is where a window opens when nothing has placed it. Its work
-    // area and the DPI come in the same units whatever this process's DPI awareness: physical
-    // pixels and the real DPI once winit has declared per-monitor awareness, 96-DPI pixels and
-    // 96 before — so the ratio is the logical size either way.
-    const HMONITOR monitor = MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    // The monitor a window opens on when nothing has placed it: the one the launch named, or the
+    // primary (`openingMonitor`). Its work area and the DPI come in the same units whatever this
+    // process's DPI awareness: physical pixels and the real DPI once winit has declared
+    // per-monitor awareness, 96-DPI pixels and 96 before — so the ratio is the logical size
+    // either way.
+    STARTUPINFOW startup{};
+    startup.cb = sizeof startup;
+    GetStartupInfoW(&startup);
+    const auto monitor = reinterpret_cast<HMONITOR>(
+        openingMonitor(startup.dwFlags, reinterpret_cast<std::uintptr_t>(startup.hStdOutput)));
     MONITORINFO info{};
     info.cbSize = sizeof info;
     if (monitor == nullptr || GetMonitorInfoW(monitor, &info) == 0) {
@@ -439,6 +457,10 @@ void StartupSplash::waitFor(std::thread& worker) {
 
 LogicalExtent fitToScreen(LogicalExtent wanted) noexcept {
     return wanted;
+}
+
+std::uintptr_t openingMonitor(unsigned long, std::uintptr_t) noexcept {
+    return 0;
 }
 
 } // namespace takt4::ui
