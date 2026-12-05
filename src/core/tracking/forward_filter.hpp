@@ -233,31 +233,6 @@ public:
         /// that file: the music's peaks rose 0.42 to 0.61 (median 0.51) above the trough
         /// before them, the plateau never more than 0.09.
         double coastContrast = 0.2;
-        /// **Off: what it would take for the activation to fall back between beats.** With
-        /// `betweenSeconds` above zero, a frame counts as a beat heard only while `betweenShare`
-        /// or more of the last `betweenSeconds` sat at `betweenLimit` or under (with a share of a
-        /// tenth, the 10th percentile of max(beat, downbeat) at most the limit), so that loud
-        /// beatless sound — over which the network sits at 0.6 to 0.8 between its peaks, where
-        /// between real beats it falls to 0.00 to 0.03 — is coasted through as silence is,
-        /// rather than decoded as evidence. After a lock, 30 s of pink noise as loud as the
-        /// music holds a wrong tempo locked for 16 of them, and the drop lands under it.
-        ///
-        /// **Measured on 2026-12-04 and left off**, because no setting tried passes the
-        /// electronic-material gate. With 3 s, 0.2 and a tenth, the pink-noise breaks are coasted
-        /// through and the tempo is right the moment the music returns — but the hard eight's
-        /// downbeat F falls 0.008, three tracks lose more than 0.02 of beat F, and the seconds
-        /// locked at a wrong tempo on the agreed fifteen rise from 191 to 210: the test also flags
-        /// passages of music, and a coast there costs more than it saves. It notices a loud break
-        /// only once the window has filled, 4 to 7 s in, by when the sound has moved the tempo; a
-        /// riser was held at the tempo it had drifted to. A held chord settles the network's floor
-        /// under the limit, and decodes as before. Longer windows, a higher limit or a smaller
-        /// share flag less music and miss the loud breaks; the loosest tried (5 s, 0.3, 5 %) costs
-        /// the hard eight 0.0016 of downbeat F and slows the recovery after a quiet break.
-        /// `takt4-cli track --between-seconds S --between-limit L --between-share Q` measures a
-        /// setting; tools/refeval/conditions.py has the breaks.
-        double betweenSeconds = 0.0;
-        double betweenLimit = 0.2;
-        double betweenShare = 0.1;
         /// The meter in force keeps it until another carries this much more posterior
         /// mass, as `ParticleFilter::meterOf` does and for the same reason — and the beat,
         /// the tempo and the phase are read off the chain in force, so the bar that calls
@@ -380,11 +355,6 @@ private:
     std::uint32_t evidenceInterval_ = 0;
     std::vector<double> recentLevel_; ///< max(beat, down), a ring over half the slowest beat
     std::size_t recentAt_ = 0;
-    /// Over the last `Options::betweenSeconds`: 1 where max(beat, down) was at `betweenLimit` or
-    /// under, and how many such frames there are. Empty when the test is off.
-    std::vector<std::uint8_t> betweenLow_;
-    std::size_t betweenAt_ = 0;
-    std::size_t betweenLowCount_ = 0;
     bool everHeard_ = false;
     bool coasting_ = false; ///< the last frame was coasting
     double lastEmitFrame_ = 0.0;

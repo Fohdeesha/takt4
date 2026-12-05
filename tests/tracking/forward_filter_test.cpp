@@ -7,7 +7,6 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
-#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -573,57 +572,6 @@ TEST_CASE("a plateau at the threshold is not a beat", "[tracking][forward]") {
     CHECK(last.bpm == Approx(bpmBefore).margin(0.5));
 }
 
-TEST_CASE("switched on, loud sound whose activation never falls back between peaks is coasted "
-          "through",
-          "[tracking][forward]") {
-    // What the network does over loud beatless sound — a noise sweep, a crowd: it sits at 0.6 to
-    // 0.8 and wanders, and its wanders pass the contrast test. Off (the default), they are beats
-    // heard and decoded; with `betweenSeconds` on, once the last three seconds hold no frame near
-    // the floor between beats, nothing is heard and the filter coasts. Off by default — see the
-    // option for why — and this holds what it does when it is on.
-    constexpr double kPi = 3.14159265358979323846;
-    const std::vector<std::pair<float, float>> music = upsampled("synthetic", 2);
-    std::vector<std::pair<float, float>> activations = music;
-    for (int f = 0; f < 1000; ++f) { // ten seconds at 100 fps
-        // A plateau at 0.65 with a peak to 0.95 every 0.43 s — 0.3 over the trough, a peak by
-        // the contrast test, at a tempo of its own (140) — and never under 0.6.
-        const double phase = std::fmod(static_cast<double>(f), 43.0) / 43.0;
-        const double peak = phase < 0.1 ? 0.3 * std::sin(kPi * phase / 0.1) : 0.0;
-        const double down = 0.65 + peak + 0.02 * std::sin(2.0 * kPi * f / 170.0);
-        activations.emplace_back(0.05F, static_cast<float>(down));
-    }
-    const auto agreementAt = [&](ForwardFilter& filter, std::size_t at) {
-        double agreement = -1.0;
-        for (std::size_t f = 0; f < activations.size(); ++f) {
-            const TrackedFrame frame = filter.process(activations[f].first, activations[f].second);
-            if (f == at) {
-                agreement = frame.tempoAgreement;
-            }
-        }
-        return agreement;
-    };
-    const std::size_t sixSecondsIn = music.size() + 600;
-
-    ForwardFilter asShipped;
-    CHECK(agreementAt(asShipped, sixSecondsIn) > 0.0); // the plateau's peaks, decoded
-
-    ForwardFilter::Options on;
-    on.betweenSeconds = 3.0;
-    ForwardFilter switchedOn(on);
-    CHECK(agreementAt(switchedOn, sixSecondsIn) == 0.0); // coasting
-
-    // And the music alone, which falls back between its beats, is heard as it was.
-    ForwardFilter plain;
-    ForwardFilter plainOn(on);
-    for (std::size_t f = 0; f < music.size(); ++f) {
-        const TrackedFrame a = plain.process(music[f].first, music[f].second);
-        const TrackedFrame b = plainOn.process(music[f].first, music[f].second);
-        INFO("frame " << f);
-        REQUIRE(a.bpm == b.bpm);
-        REQUIRE(a.emitted == b.emitted);
-    }
-}
-
 TEST_CASE("a flat activation is not evidence, so there is no tempo until a beat is heard",
           "[tracking][forward]") {
     // The tracker once read 178.66 BPM, locked, confidence 0.95, with the input
@@ -700,10 +648,7 @@ TEST_CASE("silence stops the flywheel and the next music is heard afresh", "[tra
 
 TEST_CASE("a frame of the forward filter touches no heap", "[tracking][forward][rt]") {
     const std::vector<std::pair<float, float>> activations = upsampled("vic-acid", 2);
-    // With the test between beats on, whose window is the one thing it keeps.
-    ForwardFilter::Options options;
-    options.betweenSeconds = GENERATE(0.0, 3.0);
-    ForwardFilter filter(options);
+    ForwardFilter filter;
     for (std::size_t f = 0; f < 10; ++f) {
         (void)filter.process(activations[f].first, activations[f].second);
     }
@@ -748,14 +693,5 @@ TEST_CASE("nonsensical forward filter options are refused", "[tracking][forward]
     CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
     bad = {};
     bad.coastContrast = -0.1;
-    CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
-    bad = {};
-    bad.betweenSeconds = -1.0;
-    CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
-    bad = {};
-    bad.betweenLimit = 1.5;
-    CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
-    bad = {};
-    bad.betweenShare = -0.1;
     CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
 }

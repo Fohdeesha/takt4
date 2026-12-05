@@ -145,17 +145,13 @@ void printUsage(std::ostream& out) {
         << "                      the waltz back)\n"
         << "      --decoder-fps N forward only: its frame rate, default 100\n"
         << "      --meter-margin M, --meter-change P, --meter-floor S, --floor E,\n"
-        << "      --predict F, --min-beat B, --between-seconds S, --between-limit L,\n"
-        << "      --between-share Q\n"
+        << "      --predict F, --min-beat B\n"
         << "                      forward only, for tuning: the meter's incumbent margin,\n"
         << "                      the probability of a meter change at a bar, the least\n"
         << "                      share a meter's chain is kept at, the share of the\n"
         << "                      posterior spread uniformly each frame, how many\n"
         << "                      frames ahead the mean-phase rule commits a beat, and the\n"
-        << "                      least share of a beat between two beats called; and how\n"
-        << "                      far the activation must fall back between beats for one\n"
-        << "                      to count as heard: Q of the last S seconds at L or under\n"
-        << "                      (off unless S is above 0; measured and left off)\n"
+        << "                      least share of a beat between two beats called\n"
         << "      --hold BPM      pin the decoder to this tempo and track phase only\n"
         << "                      (forward only; the particle filter cannot)\n"
         << "      --no-pulse-wait lock without first hearing a beat: noise, a pad or a\n"
@@ -858,12 +854,6 @@ TrackArgs parseTrackArgs(const std::vector<std::string_view>& args) {
             out.forward.fps = static_cast<std::uint32_t>(fps);
         } else if (arg == "--meter-margin") {
             out.forward.meterMargin = parseDouble(value(), arg);
-        } else if (arg == "--between-seconds") {
-            out.forward.betweenSeconds = parseDouble(value(), arg);
-        } else if (arg == "--between-limit") {
-            out.forward.betweenLimit = parseDouble(value(), arg);
-        } else if (arg == "--between-share") {
-            out.forward.betweenShare = parseDouble(value(), arg);
         } else if (arg == "--meter-change") {
             out.forward.meterChangeProbability = parseDouble(value(), arg);
         } else if (arg == "--floor") {
