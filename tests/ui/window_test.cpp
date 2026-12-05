@@ -1300,9 +1300,10 @@ TEST_CASE("a window closed with the tracker running stops it first", "[ui][hardw
 }
 
 TEST_CASE("the status a show controller is sent carries the audio callbacks' load",
-          "[ui][hardware]") {
+          "[ui][hardware][realtime]") {
     // The worst callback of each second, as a share of its buffer's time, measured by the stream
-    // on the real interface; and nothing once nothing is open.
+    // on the real interface; and nothing once nothing is open. `[realtime]`: the share is a
+    // callback's own milliseconds, which GitHub's Intel Mac stalls (0.56 there once).
     LiveTracker tracker(kWeights, kStateSpace);
     const std::optional<InputDevice> device = bestInputDevice(tracker);
     if (!device) {
