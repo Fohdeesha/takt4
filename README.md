@@ -20,7 +20,7 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 1. Pick your device and input channels at the top (a stereo pair; tick **mono** if you have one input). Click **start**
 2. Give it a few bars. It says **locked** when it's sure, and nothing goes out to the rig until then. Until it hears a beat it says **no beat**, so an intro, a pad, a crowd or someone talking doesn't set anything off. A busy track can keep it there a few seconds longer: **tap** or **downbeat** tells it there is a beat
 3. Under **outputs**, tick **Link**, or click **add output** and pick its **protocol**: OSC, MIDI, MIDI clock or Art-Net (DMX)
-4. In the **triggers** row, click **add a rule**. Pick a ready-made set from **select a preset**, or build your own.
+4. (optional) In the **triggers** row, click **add a rule**. Pick a ready-made set from **select a preset**, or build your own.
 
 ## If the beat is wrong (rare)
 
@@ -34,20 +34,18 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 
 ## Taking the beat from Link, a MIDI clock or the CDJs
 
-If the DJ already has the tempo, takt4 can take it from there instead of listening: an Ableton Link session (rekordbox, Traktor, Serato, Engine DJ, Live), a MIDI clock (a DJ mixer, a DAW), or Pioneer CDJs on a Pro DJ Link network.
+If the DJ already has the tempo, takt4 can just follow it instead of listening.
 
-- Open **inputs**, and in the **timing** row pick **from**: **Ableton Link**, **MIDI clock** (then its **port**) or **CDJs (Pro DJ Link)**. Only while stopped. Click **start**
-- The audio isn't used at all: the top says **timing from Ableton Link** and **audio not in use**, and **01 timing** shows the beats as they come in
-- **Link**: takt4 joins the session as one more peer and never changes its tempo. The **Link** output says **following — not sending**
-- **MIDI clock**: the bar starts on the clock's **Start**. A DJ mixer sends none until its start button is pressed; until then, press **downbeat** (or **D**) on the one
-- **obey start/stop**: tick it for a DAW, so its Stop stops the beats. Leave it off for a mixer, whose stray Stop shouldn't black out the rig
-- A clock that stops and starts again on a Start picks up on its first tick, at the tempo it had
-- **CDJs** (experimental: not yet tried with real CDJs): cable this computer into the DJ's Pro DJ Link network, the mixer's or the switch's. At **start** takt4 joins as player 7 or higher and takes each beat the tempo master plays, with the bar from the DJ's beat grid. While the master is paused, takt4 follows the one other deck that's playing. With a Pioneer mixer that reports which channels are on air, a deck has to be on air to be followed, the master included. Pick a deck under **follow** if the DJ doesn't use the master button. Cue presses aren't beats. rekordbox can't run on the same computer, as it uses the same ports
-- **network card** (CDJs): **automatic** joins on the card a CDJ is heard on, and the list marks it. Pick a card if the computer has more than one that reaches the DJ's network; it's found again if its address changes. Only while stopped; it's joined at **start**. A card picked on another computer (settings beside a copy of takt4 on a shared drive) stays on the list as **not on this computer**, and takt4 joins on the card the CDJs are heard on instead
-- The first time, Windows asks whether takt4 may use the network: allow **Public** networks too. A DJ network with no router counts as Public, and Link and the CDJs can't be heard through a blocked one
-- If the source goes, the beats carry on for 4 seconds, then stop, as they do when the audio goes quiet
-- **÷2**, **×2** and **downbeat** work; **tap** and **lock** are off. **latency** is kept separately for each source
-- Rules on onsets or intensity can't fire without the audio. The rule editor says which
+- Under **inputs**, in the **timing** row, set **from** to **Ableton Link**, **MIDI clock** (then its **port**) or **CDJs (Pro DJ Link)**, and click **start**. Only while stopped
+- **Link**: joins as one more peer, never changes the session's tempo
+- **MIDI clock**: the bar starts on the clock's Start. On a DJ mixer, press **downbeat** (**D**) on the one
+- **obey start/stop**: on for a DAW, off for a mixer
+- **CDJs** (experimental, not tried on real CDJs yet): plug into the DJ's Pro DJ Link network. Follows the tempo master, or the deck you pick under **follow**. rekordbox can't run on the same computer
+- **network card** (CDJs): leave it on **automatic** unless more than one card reaches the DJ's network
+- The first time, Windows asks about network access: allow **Public** networks too
+- If the source drops out, the beats carry on for 4 seconds, then stop
+- **÷2**, **×2** and **downbeat** still work, **tap** and **lock** don't, and **latency** is kept per source
+- Rules on onsets or intensity need the audio
 
 ## Triggering stuff from the tracked audio (Rules)
 
@@ -76,6 +74,37 @@ Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have
 - Your settings here will almost always be negative: audio input, detection, and your destination apps all add latency that needs to be removed
 - Click any underlined number to type a value instead of using the slider
 - Right-clicking any slider puts it back to default
+
+## MIDI control
+
+- Under **inputs**, on the MIDI row: pick your controller and an action, click **learn**, hit the button
+- Actions: tap, downbeat, halve, double, lock, panic, release, fire the manual rules. A pad on lock pins it only while held
+- Each rule learns its own in **E remote control**: enabled, mute, ÷2, ×2 and rate
+
+## Lights / DMX
+
+1. **add output**, set its **protocol** to Art-Net and type the node's IP
+2. Click **patch lights** in the triggers row, then **+** to add a fixture: name, group (optional), universe, **start address** (the one on the fixture), and the nearest **mode** (dimmer, RGB, RGBW, dimmer + RGB, LED par, 8- or 16-bit moving head, Liberation zone). Or click **import** and pick a GDTF (`.gdtf`) or Open Fixture Library (`.json`) file: choose its mode, how many and where, and they arrive with every channel named and set up
+3. **identify** flashes the fixture; a channel's **test** holds it at the **test sends** level for 3 s
+4. In a rule, set **send as** to DMX / Art-Net and pick an effect: level / fade, color, flash, pulse, strobe, hue sweep, position, path, home, blackout, Liberation clip
+
+- Every effect ends with its duration, so nothing is left strobing etc
+- Colors come from a palette (the picker lights the real lamps as you drag)
+- A moving head's **how far it moves** keeps random positions and paths inside the range you set
+- A fixture with several heads moves them all. In a rule, tick which **heads** move, and slide **spread** to stagger them; a second rule can move the others
+- **panic** freezes the lights where they are; **stop** and quitting black them out
+- Muting, switching off or deleting a rule puts the channels it drove back to their parked levels: levels, colors and positions fade back over half a second, the rest switch at once. Channels another rule has driven since stay where it put them
+- Every universe goes to every node 44 times a second, whether anything changed or not
+
+## Lasers ([Liberation](https://liberationlaser.com/))
+
+1. Open the rules (**add a rule** or **edit rules** in the triggers row), then **select a preset** > **Liberation: lasers…**
+2. Fill in the prompt: how many **lasers** (1 to 4), **Liberation's IP** (127.0.0.1 on this computer) and **port** (6454 unless you changed it in Liberation), where the **first zone** is in Liberation's universe numbering, and each laser's **clips from** and **to** as Liberation names them (`21-1`). Every clip between the two, in Liberation's deck order
+3. **add** patches a Liberation zone per laser, adds an Art-Net output to Liberation, switches Link on and adds a trigger per laser: every beat, 2 beats, bar and 2 bars to start. Tick **also move each laser** for a circle, figure 8, sweep or random spots, as far as you set from the center
+4. In Liberation, do what the prompt lists: DMX Input on with Art-Net, one Extended 32ch profile per laser at the addresses it shows, tempo source set to Ableton Link
+
+- A clip arms its zone and sets its intensity. **stop**, quitting, **panic** and **no signal** (the input silent for 4 s) disarm every laser. So does muting or switching off its rule. Muting a laser's movement brings it back to the center. Unticking or deleting an Art-Net output sends it zeros for 3 s, so its lights go dark and its lasers disarm
+- Nothing fires until takt4 has a lock
 
 ## OSC
 
@@ -124,88 +153,88 @@ address                       send           does
 /takt4/ctl/rule/<id>/reset    nothing or 1   back to the count it was written with
 ```
 
-- Send the value as the first argument: an OSC **int** (`i`), **float** (`f`) or **boolean** (`T` is 1, `F` is 0). A string counts as nothing; any other type and the message is ignored
-- **nothing or 1**: a button. Any number but 0 presses it too; a 0 is its release and does nothing, so a push button that sends 1 then 0 presses once. **panic** engages on anything, 0 included
-- **1 or 0**: a switch, never a toggle, so a missed message can't leave one backwards. Anything but 0 is on; with no value it's ignored
+- Send the value as the first argument: int, float or boolean (`T` = 1, `F` = 0). A string counts as nothing
+- **nothing or 1** is a button: 0 does nothing, so a pad that sends 1 then 0 presses once (**panic** fires on anything)
+- **1 or 0** is a switch, never a toggle
 - `<id>` is the rule's id, shown beside its name in the rule editor, or `all`
-- A bundle's messages are each acted on as they arrive; its time tag isn't waited for
-- **tap** and **lock** do nothing while takt4 follows Link, a MIDI clock or the CDJs, and count as ignored
-- From this computer, send to `127.0.0.1`, not `localhost`: takt4 listens on IPv4 only
-- Ticking **allow other machines** makes Windows ask whether takt4 may use the network: allow **Public** networks too if the controller is on a network with no router
+- **tap** and **lock** are ignored while following Link, a MIDI clock or the CDJs
+- From this computer, send to `127.0.0.1`, not `localhost` (IPv4 only)
+- With **allow other machines** ticked, allow **Public** networks when Windows asks
 
-### Status and remote setup, for a show controller
+### Status, for a show controller
 
-Every output ticked for the global messages also gets takt4's status, sent from the thread that sends the beats:
+Every output ticked for the global messages also gets takt4's status:
 
-- **Once a second**, whatever the audio or the window is doing: `/takt4/status/alive` (an int that counts up), in one bundle with the whole status. Each value is its own address, `/takt4/status/<name>`: `running`, `locked`, `hunting`, `state` (the word on the tempo panel), `confidence`, `contrast`, `bpm`, `level` (dBFS), `music_level` (the music's level over about the last 20 s, dBFS RMS: the beat model learned on music at about -17 to -9, and locks slower under it; -120 until 10 s of music has been heard), `load` (the slowest audio callback of the last second, as a share of its buffer's time: 1 leaves no time to spare), `dropouts`, `source` (`audio`, `link`, `midi-clock` or `prolink`), `source_ok` (the source is giving beats: Link peers heard, a MIDI clock ticking, a CDJ followed, or for audio a lock), `source_detail` (what the window says of it; for audio the level, and while `source_ok` is 0 the state after it, such as `-7.7 dB · hunting`: re-finding the tempo after a lock, the beats still coming), `panic`, `loaded_preset` (the preset last loaded or saved, empty for none since takt4 started), `preset_modified` (1 once a show setting has changed since), `audio/host`, `audio/device`, `audio/channel`, `audio/mono`, `audio/rate`, `latency_ms`, `version`, `uptime_s`, and `ui_age_ms` (how long ago the window last updated it)
-- **Within a tenth of a second of a change**: that value again, on its own (not the level, the load, `uptime_s` or `ui_age_ms`, which go once a second); `source_detail` goes again just before any change of `source_ok`, so the reason is there first, and `loaded_preset` just before any change of `preset_modified`
-- **What the status line says**: `/takt4/status/log` with a string level (`info` or `warning`) and the text, 5 lines a second, the rest after them
-
-With **listen** on, a controller can ask for these. The answer goes to the address and port it sent from:
+- Once a second: `/takt4/status/alive` (counts up), bundled with the whole status below
+- Anything that changes goes out again within 0.1 s (the levels, load and timers just once a second)
+- `/takt4/status/log`: whatever the status line says, as a level (`info` or `warning`) and the text
 
 ```
-/takt4/ctl/status          the whole status, as one bundle
-/takt4/ctl/audio/devices   one /takt4/status/audio/device (host, device, inputs) per input, then /takt4/status/audio/devices (how many)
-/takt4/ctl/outputs         one /takt4/status/output (id, name, kind, host, port, on, delay ms, global, problem) per output, then /takt4/status/outputs (how many)
-/takt4/ctl/presets         one /takt4/status/preset (name) per saved preset, then /takt4/status/presets (how many)
+/takt4/status/...
+running, locked, hunting     0 or 1
+state                        the word on the tempo panel
+bpm, confidence, contrast
+level                        input level, dBFS
+music_level                  music level over the last ~20 s, dBFS (-120 until 10 s heard). Locks slower below about -17
+load                         slowest audio callback of the last second, as a share of its buffer (1 = no time to spare)
+dropouts
+source                       audio, link, midi-clock or prolink
+source_ok                    1 while the source is giving beats
+source_detail                what the window says about the source, e.g. -7.7 dB · hunting. Sent just before source_ok changes
+panic                        0 or 1
+loaded_preset                the last preset loaded or saved
+preset_modified              1 once a show setting has changed since
+audio/host, audio/device, audio/channel, audio/mono, audio/rate
+latency_ms, version, uptime_s
+ui_age_ms                    how long since the window last updated the status
 ```
 
-To let a controller *change* takt4, tick **allow remote setup** on the line under the OSC row. It's off by default; for another computer, **allow other machines** has to be ticked too. **only from** takes IPv4 addresses (this computer is always allowed); leave it empty for any. Each change is made the way the window makes it, saved like one made in the window, and shown on the status line with who sent it:
+### Asking takt4 things
+
+With **listen** on, send these. The answer goes back to the address and port they came from:
 
 ```
-address                               send                                does
-/takt4/ctl/audio/start                nothing                             start; "running already" if it is
-/takt4/ctl/audio/stop                 nothing                             stop
-/takt4/ctl/audio/restart              nothing                             reopen the audio input
-/takt4/ctl/audio/device               host, device (strings)              pick the input, by the names audio/devices gives (stopped only)
-/takt4/ctl/audio/channel              input (int, from 1), mono (1 or 0)  pick the input channel, from 1; in stereo a pair starts at an odd input; mono can be left off unless a request number follows (stopped only)
-/takt4/ctl/source                     audio, link, midi-clock or prolink  where the beats come from (stopped only)
-/takt4/ctl/output/add                 name, kind, host (strings), port    kind is osc, artnet, midi or midiclock (a MIDI output's name as host, port 0); the reply's note is the new output's id
-/takt4/ctl/output/<id>/enable         1 or 0                              switch an output on or off
-/takt4/ctl/output/<id>/delay          ms (a number)                       its delay
-/takt4/ctl/output/<id>/global         1 or 0                              send it takt4's global messages (OSC outputs only)
-/takt4/ctl/preset                     name (a string)                     load that preset, running or not: its show, never the input or the controls; any case of the name, unless two presets differ only in case
+ask                        get back
+/takt4/ctl/status          the whole status, one bundle
+/takt4/ctl/audio/devices   /takt4/status/audio/device (host, device, inputs) for each input, then /takt4/status/audio/devices (count)
+/takt4/ctl/outputs         /takt4/status/output (id, name, kind, host, port, on, delay ms, global, problem) for each, then /takt4/status/outputs (count)
+/takt4/ctl/presets         /takt4/status/preset (name) for each, then /takt4/status/presets (count)
 ```
 
-- Add a request number as one more int on any of these, the questions included, and takt4 answers `/takt4/reply` with the number, `ok` or `refused`, and a note. Without one, it only answers a refusal: `/takt4/status/refused` with the address and why
-- A change is refused, with the reason, while a dialog is open in takt4 ("busy"), while a start or stop is under way, and when it can't be done
-- To restart takt4 from another program, end the running one first: a second launch only brings the first one to the front. Set the environment variable `TAKT4_NO_CRASH_DIALOG=1` so that after a crash takt4 writes its report and ends, instead of showing a message that waits for someone to answer it
+### Remote setup
 
-**MIDI control**: on the MIDI row under **inputs**, pick your controller and an action, click **learn**, hit the midi button you want to use. Available actions: tap, downbeat, halve, double, lock, panic, release, fire the manual rules. A pad bound to lock pins it only while held. A rule's own are learned in its **E remote control**: enabled, mute, ÷2, ×2 and its rate as written. A pad holds a rule on, or muted, only while it's down; a CC switch follows its own on and off
+- Tick **allow remote setup** under the OSC row (off by default). From another computer, tick **allow other machines** too
+- **only from** limits it to a list of IPv4 addresses. Empty means anyone
+- Changes are saved like ones made in the window, and the status line says who sent them
 
-## Lights / DMX
+```
+address                         send                                 does
+/takt4/ctl/audio/start          nothing                              start
+/takt4/ctl/audio/stop           nothing                              stop
+/takt4/ctl/audio/restart        nothing                              reopen the audio input
+/takt4/ctl/audio/device         host, device                         pick the input, named as audio/devices lists it *
+/takt4/ctl/audio/channel        input (from 1), mono (1 or 0)        pick the channel. Stereo pairs start on an odd input *
+/takt4/ctl/source               audio, link, midi-clock or prolink   where the beats come from *
+/takt4/ctl/output/add           name, kind, host, port               kind: osc, artnet, midi or midiclock (MIDI: device name as host, port 0)
+/takt4/ctl/output/<id>/enable   1 or 0                               switch an output on or off
+/takt4/ctl/output/<id>/delay    ms                                   set its delay
+/takt4/ctl/output/<id>/global   1 or 0                               send it the global messages (OSC only)
+/takt4/ctl/preset               name                                 load a preset, running or not (any case)
 
-1. **add output**, set its **protocol** to Art-Net and type the node's IP
-2. Click **patch lights** in the triggers row, then **+** to add a fixture: name, group (optional), universe, **start address** (the one on the fixture), and the nearest **mode** (dimmer, RGB, RGBW, dimmer + RGB, LED par, 8- or 16-bit moving head, Liberation zone). Or click **import** and pick a GDTF (`.gdtf`) or Open Fixture Library (`.json`) file: choose its mode, how many and where, and they arrive with every channel named and set up
-3. **identify** flashes the fixture; a channel's **test** holds it at the **test sends** level for 3 s
-4. In a rule, set **send as** to DMX / Art-Net and pick an effect: level / fade, color, flash, pulse, strobe, hue sweep, position, path, home, blackout, Liberation clip
+* only while stopped
+```
 
-- Every effect ends with its duration, so nothing is left strobing etc
-- Colors come from a palette (the picker lights the real lamps as you drag)
-- A moving head's **how far it moves** keeps random positions and paths inside the range you set
-- A fixture with several heads moves them all. In a rule, tick which **heads** move, and slide **spread** to stagger them; a second rule can move the others
-- **panic** freezes the lights where they are; **stop** and quitting black them out
-- Muting, switching off or deleting a rule puts the channels it drove back to their parked levels: levels, colors and positions fade back over half a second, the rest switch at once. Channels another rule has driven since stay where it put them
-- Every universe goes to every node 44 times a second, whether anything changed or not
-
-## Lasers ([Liberation](https://liberationlaser.com/))
-
-1. Open the rules (**add a rule** or **edit rules** in the triggers row), then **select a preset** > **Liberation: lasers…**
-2. Fill in the prompt: how many **lasers** (1 to 4), **Liberation's IP** (127.0.0.1 on this computer) and **port** (6454 unless you changed it in Liberation), where the **first zone** is in Liberation's universe numbering, and each laser's **clips from** and **to** as Liberation names them (`21-1`). Every clip between the two, in Liberation's deck order
-3. **add** patches a Liberation zone per laser, adds an Art-Net output to Liberation, switches Link on and adds a trigger per laser: every beat, 2 beats, bar and 2 bars to start. Tick **also move each laser** for a circle, figure 8, sweep or random spots, as far as you set from the center
-4. In Liberation, do what the prompt lists: DMX Input on with Art-Net, one Extended 32ch profile per laser at the addresses it shows, tempo source set to Ableton Link
-
-- A clip arms its zone and sets its intensity. **stop**, quitting, **panic** and **no signal** (the input silent for 4 s) disarm every laser. So does muting or switching off its rule. Muting a laser's movement brings it back to the center. Unticking or deleting an Art-Net output sends it zeros for 3 s, so its lights go dark and its lasers disarm
-- Nothing fires until takt4 has a lock
+- Add a request number (one more int) to any of these, questions included, and you get `/takt4/reply` back: the number, `ok` or `refused`, and a note. For **output/add** the note is the new output's id. On **audio/channel**, send mono before the number
+- Without a request number you only hear back on a refusal: `/takt4/status/refused`, with the address and why
+- Refused while a dialog is open in takt4, during a start or stop, or when it just can't be done
+- Restarting takt4 from a script: close the running one first, since a second launch only brings it to the front. Set `TAKT4_NO_CRASH_DIALOG=1` so a crash exits instead of waiting on a dialog
 
 ## Saving
 
-- Everything saves by itself to `settings.json` next to `takt4.exe` (next to `takt4.app` on a Mac, or in `~/Library/Application Support/takt4` until the app is moved out of the folder it was downloaded to)
-- **export** / **import** carry everything: rules, outputs, lights, tempo settings, the audio input, MIDI and OSC control with what was learned, and which sections are folded. Import replaces it all. An input that isn't on this machine stays the one saved; **rescan** or the next launch finds it once it's plugged in
-- **presets** saves the show under a name and loads it again, running or stopped: rules, outputs, lights and tempo settings, never the audio input, the MIDI and OSC control or the layout. Each one is a file in the `presets` folder next to `settings.json`, and an export put there loads as one too. **×** deletes one on a second press. A show controller loads them by name over OSC (above)
-- A rule's mute and its ÷2 / ×2 status aren't saved
-- A `settings.json` written by a newer takt4 isn't saved over until you press **save**
-- One takt4 runs per folder: starting it again brings the open one to the front
+- Everything saves by itself to `settings.json`, next to `takt4.exe` (or `takt4.app`)
+- **export** / **import** carry everything, input and controls included. Import replaces it all
+- **presets** saves just the show (rules, outputs, lights, tempo) under a name, and loads it running or stopped
+- A rule's mute and ÷2 / ×2 aren't saved
 
 ## How well it tracks
 
