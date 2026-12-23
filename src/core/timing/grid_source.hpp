@@ -40,13 +40,17 @@ struct GridReading {
     /// Position. Each one takes the bar back from a DOWNBEAT pressed before it, since that is what
     /// they mean. Link places its bar once and for all, and leaves this at zero.
     std::uint32_t placements = 0;
-    /// Where on its own grid the last of them put the song, in beats: 0 for a Start, a Song
+    /// How many times its beats have gone on from somewhere else with **nothing said of the bar** —
+    /// a mixer's, back after a gap or moved between two decks out of step. The numbering starts
+    /// again from there, so a beat of it is not one already sent, and a DOWNBEAT stands.
+    std::uint32_t moves = 0;
+    /// Where on its own grid the last of either put the song, in beats: 0 for a Start, a Song
     /// Position's sixteenths over four. A beat there or after it that the first reading of the
     /// placed grid has only just passed is the placing tick's own, and is sent (`BeatGrid`).
     double placedAt = 0.0;
     /// How many times a source that says nothing of its bars has also lost count of its beats — a
-    /// MIDI clock back from a gap too long to count across. The bar a DOWNBEAT gave it was counted
-    /// from ticks that are gone, so it is the bar no more.
+    /// MIDI clock, or a mixer on the DJ's network, back from a gap too long to count across. The
+    /// bar a DOWNBEAT gave it was counted from beats that are gone, so it is the bar no more.
     std::uint64_t countsLost = 0;
 };
 

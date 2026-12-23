@@ -87,8 +87,8 @@ std::optional<BeatGrid::Grid> BeatGrid::follow(const GridReading& reading) noexc
         state_.locked = true;
         state_.acquired = true;
         state_.noSignal = false;
-        return Grid{reading.bpm,      reading.beat,       reading.anchored, reading.placements,
-                    reading.placedAt, reading.countsLost, reading.onBeats};
+        return Grid{reading.bpm,   reading.beat,     reading.anchored,   reading.placements,
+                    reading.moves, reading.placedAt, reading.countsLost, reading.onBeats};
     }
     if (!state_.locked || !haveGood_) {
         return std::nullopt; // nothing heard since START, or gone quiet since
@@ -101,10 +101,10 @@ std::optional<BeatGrid::Grid> BeatGrid::follow(const GridReading& reading) noexc
     // Gone, and run on at its last tempo and phase: the lock stays, as the tracker's does while
     // it flywheels.
     coasting_ = true;
-    return Grid{good_.bpm,      good_.beat + gone * good_.bpm / 60.0,
-                good_.anchored, good_.placements,
-                good_.placedAt, good_.countsLost,
-                good_.onBeats};
+    return Grid{good_.bpm,        good_.beat + gone * good_.bpm / 60.0,
+                good_.anchored,   good_.placements,
+                good_.moves,      good_.placedAt,
+                good_.countsLost, good_.onBeats};
 }
 
 void BeatGrid::goQuiet() noexcept {
@@ -256,6 +256,7 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
     // A source that has just said where its bars are — a MIDI Start, or another — takes its own
     // bar back, from any DOWNBEAT before it, and is followed from there.
     const bool placedNow = grid->placements != placements_;
+    const bool movedNow = grid->moves != moves_;
     if (grid->anchored && (!wasAnchored_ || placedNow)) {
         // A bar that was somewhere else has moved, which a bridging Link output has to be told
         // at once, as it is told of a DOWNBEAT.
@@ -274,9 +275,15 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         // its song is, went on from the press across ten seconds of a pulled cable.
         barSet_ = false;
     }
+    if (movedNow) {
+        // **Numbered afresh**: a coast had carried the numbers on past where the beats took up
+        // again, and as many of them as it had coasted through were taken for beats already sent.
+        indexKnown_ = false;
+    }
     countsLost_ = grid->countsLost;
     wasAnchored_ = grid->anchored;
     placements_ = grid->placements;
+    moves_ = grid->moves;
     // A tempo that jumped — a DJ halving the session — leaves the gaps before it saying nothing
     // about the beats now: see `kTempoJump`.
     if (lastSourceBpm_ > 0.0 && std::abs(grid->bpm / lastSourceBpm_ - 1.0) > kTempoJump) {
@@ -311,8 +318,8 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
     if (haveLast_ &&
         std::abs((p - lastP_) - static_cast<double>(reading.at - lastAt_) / period) <= kJumpBeats) {
         crossed = std::max<std::int64_t>(now - wholeBelow(lastP_), 0);
-    } else if (placedNow && (grid->anchored || grid->onBeats) &&
-               static_cast<double>(now) >= grid->placedAt * scaled &&
+    } else if ((placedNow || movedNow) && (grid->anchored || grid->onBeats) &&
+               static_cast<double>(now) >= (grid->placedAt - anchor_) * scaled &&
                p - static_cast<double>(now) <= kJumpBeats) {
         // The first reading of a bar the source has just placed has no reading before it on this
         // grid to have crossed a beat since. A beat at or after where the source placed it, only

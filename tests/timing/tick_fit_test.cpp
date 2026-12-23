@@ -1,6 +1,7 @@
 #include "core/timing/tick_fit.hpp"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -212,6 +213,29 @@ TEST_CASE("a MIDI clock moved two percent is followed within a fraction of a sec
             }
         }
     }
+}
+
+TEST_CASE("a MIDI clock that loses a tick or two keeps its tempo", "[timing][midi]") {
+    // The ticks after the lost ones run at the line's own pace, a step along. Averaged into the
+    // line as a buffer's steps are, one lost tick bent 128 BPM to 124 for most of a second, and
+    // four to 114, with Link and the clocks sent on behind them.
+    const double bpm = GENERATE(90.0, 128.0, 174.0);
+    const int lost = GENERATE(1, 2, 4, -1); // or its sender moved it a tick earlier
+    INFO(bpm << " BPM, " << lost << " lost");
+    const double tick = 60e6 / (bpm * 24.0);
+    TickFit fit;
+    double most = 0.0;
+    double at = 0.0;
+    for (int i = 0; i < 600; ++i) {
+        at = i * tick + (i >= 300 ? lost * tick * (lost > 0 ? 1.0 : 0.4) : 0.0);
+        fit.add(i, kOrigin + static_cast<std::int64_t>(std::ceil(at / 1000.0) * 1000.0));
+        if (i >= 60) {
+            most = std::max(most, std::abs(60e6 / (fit.microsPerTick() * 24.0) - bpm));
+        }
+    }
+    CHECK(most <= 0.5);
+    CHECK(std::abs(fit.momentOf(599.0) - static_cast<double>(kOrigin) - at) <= 1200.0);
+    CHECK(fit.tempoChanges() == 0);
 }
 
 TEST_CASE("a MIDI clock that jumps to a new tempo is followed there", "[timing][midi]") {

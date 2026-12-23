@@ -40,6 +40,10 @@ namespace takt4::timing {
 /// a new tempo, each step started the line again from four ticks a buffer's multiple apart: 128 BPM
 /// in 10 ms buffers read 125.0, and stayed there.
 ///
+/// **One such step on its own is no buffer**: a clock that lost a tick or two on the way, or whose
+/// sender moved it along. The line goes along with it and keeps its slope (`Options::stepsWithin`):
+/// taken into the line, one lost tick bent 128 BPM to 124 for most of a second, and four to 114.
+///
 /// The tolerances scale with the sender's own spread: a clock sent on a millisecond grid sits a
 /// third of a millisecond off its line, a jittery one further, and holding back what is only a
 /// sender's own scatter would pull the line early.
@@ -76,6 +80,14 @@ public:
         /// And how near its tempo is to the old one for it to be no new tempo at all but the same
         /// one, a step along: within this share of it.
         double samePace = 0.01;
+        /// A step to the same side as the one before it, no more ticks than this after it, is a
+        /// buffer's; and any step is while the line has yet to fill its window, when a buffer's
+        /// first one comes. Further apart than this, a buffer's steps move the tempo by no more
+        /// than half a percent.
+        std::int64_t stepsWithin = 192;
+        /// And a step is one from its first tick, by this share of a tick at the least. A tempo
+        /// moved by less than `samePace` leaves the line a little at a time, and is taken into it.
+        double leastStep = 0.25;
         /// Ticks in a row off the line on one side that are a new tempo however they look: a beat
         /// of a MIDI clock, half as long again as the longest run of held-up deliveries measured.
         std::size_t giveUpAfter = 24;
@@ -146,6 +158,9 @@ private:
     void startFromRun(std::size_t count) noexcept;
     /// Whether that run is at the line's own pace: a step of the grid the sender sends on.
     bool isSamePace() const noexcept;
+    /// Such a step, dealt with: into the line where it is a buffer's, and the line moved along by
+    /// it where it is not.
+    void takeStep() noexcept;
 
     Options options_;
     audio::HostTimeFit line_;
@@ -154,6 +169,10 @@ private:
     /// The ticks held back in a row on one side, newest last, up to `giveUpAfter`.
     std::vector<Tick> run_;
     int runSide_ = 0;
+    /// The last step of the sender's grid (`takeStep`): its first tick and which side it was to,
+    /// or zero with none since the line started.
+    std::int64_t steppedAt_ = 0;
+    int steppedSide_ = 0;
     /// The line's slope is a tempo known from before until it has ticks to measure its own by.
     bool assumed_ = false;
     /// The tempo the run was started at (`startAgainAt`), in microseconds a tick, or zero — what a

@@ -75,7 +75,9 @@ void ProLinkFollower::reset() noexcept {
     device_ = 0;
     beatInBar_ = 0;
     placements_ = 0;
+    moves_ = 0;
     placedAt_ = 0.0;
+    countsLost_ = 0;
     beats_ = 0;
     repeats_ = 0;
 }
@@ -111,6 +113,12 @@ void ProLinkFollower::end() noexcept {
 void ProLinkFollower::place(std::int64_t index) noexcept {
     index_ = index;
     ++placements_;
+    placedAt_ = static_cast<double>(index);
+}
+
+void ProLinkFollower::move(std::int64_t index) noexcept {
+    index_ = index;
+    ++moves_;
     placedAt_ = static_cast<double>(index);
 }
 
@@ -155,8 +163,16 @@ void ProLinkFollower::take(const prolink::VirtualPlayer::Heard& beat) noexcept {
 
 void ProLinkFollower::takeMixers(const prolink::VirtualPlayer::Heard& beat, double period,
                                  double since) noexcept {
-    if (have_ && beat.device == device_ && since < kRepeat * periodMicros_) {
+    if (have_ && since < kRepeat * periodMicros_) {
         ++repeats_;
+        if (beat.device != device_) {
+            // **The beat the player has just sent, from the mixer taking over from it**: counted as
+            // the next, it put the bar a beat ahead until a player led again. The time is the
+            // mixer's from here.
+            device_ = beat.device;
+            beatAt_ = beat.at;
+            periodMicros_ = period;
+        }
         return;
     }
     // The bar goes on from the last beat while the beats have: by however many of them have gone
@@ -169,10 +185,13 @@ void ProLinkFollower::takeMixers(const prolink::VirtualPlayer::Heard& beat, doub
         index_ = next;
     } else if (carriedOn) {
         // The time has moved, as it does between two decks out of step: the beat after the last one
-        // the old time made.
-        place(std::max(static_cast<std::int64_t>(std::floor(expected)), index_) + 1);
+        // the old time made — or that one itself, come a little after it was expected.
+        const double made = std::floor(expected);
+        move(std::max(static_cast<std::int64_t>(made) + (expected - made < kRepeat ? 0 : 1),
+                      index_ + 1));
     } else {
-        place(have_ ? index_ + 1 : 0);
+        countsLost_ += have_ ? 1 : 0;
+        move(have_ ? index_ + 1 : 0);
     }
     const bool counted = carriedOn && beatInBar_ != 0;
     have_ = true;
@@ -208,6 +227,8 @@ GridReading ProLinkFollower::read() noexcept {
     reading.anchored = beatInBar_ != 0;
     reading.onBeats = true;
     reading.placements = placements_;
+    reading.moves = moves_;
+    reading.countsLost = countsLost_;
     reading.placedAt = placedAt_;
     publish(reading.present);
     return reading;

@@ -803,7 +803,9 @@ private:
     void publishGrid() noexcept;
     /// The rate of the few beats published since the lock, and of those that earned it, before
     /// there are enough for `TempoState::beatsBpm`; zero with fewer than three. Believed only when
-    /// it is `kEarlyRateBand` from the lock's number, which is an octave rather than a wobble.
+    /// it is within `kEarlyRateBand` octaves of a whole one from the lock's number: two gaps, one
+    /// of them over a beat let pass, average to two thirds of the rate, and Link was snapped to
+    /// that.
     double earlyBeatRate() const noexcept;
     static constexpr double kEarlyRateBand = 0.25;
     /// Keeps the last `count` published beats and forgets the ones before.
@@ -922,6 +924,10 @@ private:
     /// one per call, so that a beat the filter drops through a quiet bar does not rotate the
     /// published grid onto the off-beat and leave it there.
     std::uint64_t framesSinceCalled_ = 0;
+    /// The gap before the filter's last beat, in frames, and whether it was one beat of the music:
+    /// see `calledSteps`.
+    double lastGap_ = 0.0;
+    bool lastGapWasOne_ = false;
     std::uint64_t beatsCalled_ = 0;
     /// The evidence `Options::foldSupportFrames` gates the fold's division of the beat grid
     /// on: how many frames in a row the cloud's own tempo has been the published one rather
@@ -956,11 +962,24 @@ private:
     /// The bar the filter calls, published until the operator places one.
     std::uint32_t filterBeatInBar_ = 0; ///< 1 on the filter's downbeat; 0 until it calls one
     /// **The bar the operator placed** (`snapDownbeat`): how many of the filter's beats, sent or
-    /// not, have gone by since its beat 1, within one published bar. In those beats rather than the
+    /// not, have gone by since a beat 1 of it. In those beats rather than the
     /// published ones so that a ÷2 or a ×2 finds the bar where it was: beat 1 is still beat 1, and
     /// the beats sent are the ones that fall on it.
     bool operatorBar_ = false;
     std::uint64_t operatorPlace_ = 0;
+    /// How long ago the operator last placed a bar, in frames, and the rate of the filter's beats
+    /// it was placed on, once there were gaps enough to say: what says whether a lock at another
+    /// tempo is still the record the press was about. See `takeLock`.
+    std::uint64_t framesSincePress_ = 0;
+    double pressedRate_ = 0.0;
+    /// Whether the bar the operator placed is this record's, though the lock is moving: placed
+    /// within `kPressIsNews` of it, or on beats that are going on just as they were.
+    bool operatorBarStands() const noexcept;
+    /// **How long before the lock moves a DOWNBEAT can have been pressed and be about the record it
+    /// is moving to**, in seconds. A lock moves some seconds after the music has, and the press
+    /// that puts the new record's bar right comes as soon as somebody hears it is wrong: it was
+    /// taken for the last record's, and thrown away as the lock caught up.
+    static constexpr double kPressIsNews = 10.0;
     /// Its bars whose beat 1 the filter let pass since the last beat sent: bars of the music all
     /// the same, which the next beat sent counts.
     std::uint64_t operatorBarsPassed_ = 0;

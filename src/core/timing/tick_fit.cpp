@@ -35,6 +35,7 @@ void TickFit::startAgain() noexcept {
     arrived_ = false;
     run_.clear();
     runSide_ = 0;
+    steppedSide_ = 0;
 }
 
 void TickFit::startAgainAt(double microsPerTick) noexcept {
@@ -122,13 +123,30 @@ void TickFit::add(std::int64_t index, std::int64_t atMicros) noexcept {
             startFromRun(needed);
             return;
         }
-        heldBack_ -= run_.size();
-        for (const Tick& held : run_) {
-            take(held);
-        }
-        run_.clear();
-        runSide_ = 0;
+        takeStep();
     }
+}
+
+void TickFit::takeStep() noexcept {
+    const std::int64_t first = run_.front().index;
+    const double by = static_cast<double>(run_.front().at) - line_.at(static_cast<double>(first));
+    if (std::abs(by) >= options_.leastStep * line_.slope()) {
+        const bool buffers =
+            line_.points() < options_.window ||
+            (steppedSide_ == runSide_ && first - steppedAt_ <= options_.stepsWithin);
+        steppedAt_ = first;
+        steppedSide_ = runSide_;
+        if (!buffers) {
+            const double newest = static_cast<double>(run_.back().index);
+            line_.shift(runLine_.at(newest) - line_.at(newest));
+        }
+    }
+    heldBack_ -= run_.size();
+    for (const Tick& held : run_) {
+        take(held);
+    }
+    run_.clear();
+    runSide_ = 0;
 }
 
 bool TickFit::isSamePace() const noexcept {
@@ -161,6 +179,7 @@ void TickFit::startFromRun(std::size_t count) noexcept {
     ++tempoChanges_;
     run_.clear();
     runSide_ = 0;
+    steppedSide_ = 0;
 }
 
 } // namespace takt4::timing

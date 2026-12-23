@@ -7,6 +7,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -586,4 +587,111 @@ TEST_CASE("beats back on the very grid they left, after the rig was let go of, s
     CHECK(d.sent[before].hostMicros == back);
     CHECK(d.sent[before].event.beatInBar == barPosition(28));
     CHECK(d.grid.state().locked);
+}
+
+TEST_CASE("a mixer's beats back after a gap all go out", "[prolink][follow]") {
+    // The gap was coasted through, and the beats after it were numbered from before it: as many as
+    // had been coasted were taken for beats already sent, four seconds of dark for four of cable.
+    const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));
+    const int gone = GENERATE(2, 3, 5, 7);
+    const int moved =
+        GENERATE(0, 200); // back on the beat it left, or somewhere else, in thousandths
+    const bool pressed = GENERATE(false, true);
+    INFO(gone << " beats lost, back " << moved / 1000.0 << " of a beat on"
+              << (pressed ? ", with a DOWNBEAT before" : ""));
+    std::int64_t at = 1'000'000;
+    Drive d;
+    for (int i = 0; i < 8; ++i, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    if (pressed) {
+        d.to(at - period + 20 * kMs);
+        d.grid.snapDownbeat();
+    }
+    at += gone * period + moved * period / 1000;
+    d.to(at - 5 * kMs);
+    REQUIRE(d.grid.state().locked); // coasting
+    const std::size_t before = d.sent.size();
+    const std::int64_t back = at;
+    for (int i = 0; i < 8; ++i, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    d.to(at - 10 * kMs);
+    // Every one, but that the first may be the one the coast had just sent.
+    REQUIRE(d.sent.size() >= before + 7);
+    CHECK(d.sent.size() <= before + 8);
+    for (std::size_t i = d.sent.size() - 7; i < d.sent.size(); ++i) {
+        const std::int64_t off = (d.sent[i].hostMicros - back) % period;
+        CHECK(std::min(off, period - off) <= 2);
+    }
+    if (pressed && gone >= 3) {
+        // Nobody counted across it, so the bar the DOWNBEAT gave is not known any more.
+        CHECK(d.places().back() == 0);
+    }
+}
+
+TEST_CASE("a mixer's time moving neither undoes a DOWNBEAT nor loses the beat that moved",
+          "[prolink][follow]") {
+    const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));
+    std::int64_t at = 1'000'000;
+    Drive d;
+    const bool player = GENERATE(false, true);
+    INFO((player ? "after a player had led" : "the mixer alone"));
+    int i = 0;
+    for (; i < 5; ++i, at += period) {
+        if (player) {
+            d.beatAt(at, 2, 126.0, barPosition(i));
+        } else {
+            d.mixerBeatAt(at, 126.0, barPosition(i));
+        }
+    }
+    for (; i < 8; ++i, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    d.to(at - period + 20 * kMs);
+    d.grid.snapDownbeat(); // the beat just sent is beat 1
+    const int moved = GENERATE(300, 500, 700);
+    INFO("moved by " << moved / 1000.0 << " of a beat");
+    const std::size_t before = d.sent.size();
+    at += moved * period / 1000;
+    const std::int64_t back = at;
+    for (int k = 0; k < 8; ++k, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(k, 2));
+    }
+    d.to(at - 10 * kMs);
+    const std::vector<std::uint32_t> places = d.places();
+    // The beat after the pressed one is 2 and the bar goes on from there: never the bar from before
+    // the press.
+    REQUIRE(places.size() >= before + 8);
+    CHECK(places[before] == 2);
+    for (std::size_t k = before + 1; k < places.size(); ++k) {
+        CHECK(places[k] == places[k - 1] % 4 + 1);
+    }
+    // And each of the mixer's own beats has gone out on its moment — but for one that came a little
+    // after the old time had it, and had gone out then.
+    for (int k = moved == 300 ? 1 : 0; k < 8; ++k) {
+        const std::int64_t due = back + k * period;
+        CHECK(std::any_of(d.sent.begin(), d.sent.end(), [&](const EngineBeat& beat) {
+            return std::abs(beat.hostMicros - due) <= 2 * kMs;
+        }));
+    }
+}
+
+TEST_CASE("the mixer taking over between a player's packet for a beat and its own is one beat",
+          "[prolink][follow]") {
+    const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));
+    const std::int64_t later = GENERATE(5, 20, 40, 90) * kMs;
+    INFO("the mixer's " << later / kMs << " ms after");
+    std::int64_t at = 1'000'000;
+    Drive d;
+    for (int i = 0; i < 5; ++i, at += period) {
+        d.beatAt(at, 2, 126.0, barPosition(i)); // 1 2 3 4 1
+    }
+    d.mixerBeatAt(at - period + later, 126.0, 3); // the last of them, the mixer's
+    for (int i = 0; i < 7; ++i, at += period) {
+        d.mixerBeatAt(at + later, 126.0, barPosition(i, 3));
+    }
+    d.to(at + later - 10 * kMs);
+    CHECK(d.places() == std::vector<std::uint32_t>{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4});
+    CHECK(d.follower.status().beats == 12);
 }

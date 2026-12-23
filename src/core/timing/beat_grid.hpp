@@ -130,6 +130,7 @@ private:
         double beat = 0.0;
         bool anchored = false;
         std::uint32_t placements = 0;
+        std::uint32_t moves = 0;
         double placedAt = 0.0;
         std::uint64_t countsLost = 0;
         bool onBeats = false;
@@ -173,6 +174,8 @@ private:
     bool wasAnchored_ = false;
     /// And how many times it had placed its bar (`GridReading::placements`).
     std::uint32_t placements_ = 0;
+    /// And moved its beats with nothing said of the bar (`GridReading::moves`).
+    std::uint32_t moves_ = 0;
     /// And lost count of its beats (`GridReading::countsLost`).
     std::uint64_t countsLost_ = 0;
     /// The source has placed its bar and no whole beat of it has been crossed since: the first

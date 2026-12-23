@@ -69,6 +69,15 @@ public:
         return anchorHost_ + offset_ + slope_ * (sampleTime - anchorSample_);
     }
 
+    /// The same line, `by` later in host time: every observation it goes through moved, and its
+    /// slope as it was.
+    void shift(double by) noexcept {
+        for (std::size_t i = 0; i < count_; ++i) {
+            points_[i].host += by;
+        }
+        anchorHost_ += by;
+    }
+
     /// Forgets every observation — a stream that starts again counts its samples from zero.
     void reset() noexcept {
         count_ = 0;

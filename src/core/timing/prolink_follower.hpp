@@ -111,6 +111,8 @@ private:
                     double since) noexcept;
     /// The beat is somewhere the grid did not carry on to: it is `index` on a grid placed afresh.
     void place(std::int64_t index) noexcept;
+    /// The same for a mixer's, which says nothing of the bar (`GridReading::moves`).
+    void move(std::int64_t index) noexcept;
     /// How long without a beat before the source is gone, at `periodMicros`.
     static double absentAfter(double periodMicros) noexcept;
     void reset() noexcept;
@@ -129,7 +131,10 @@ private:
     std::uint8_t device_ = 0;
     std::uint8_t beatInBar_ = 0;
     std::uint32_t placements_ = 0;
+    std::uint32_t moves_ = 0;
     double placedAt_ = 0.0;
+    /// See `GridReading::countsLost`: a mixer's beats, back from a gap nobody counted across.
+    std::uint64_t countsLost_ = 0;
     std::uint64_t beats_ = 0;
     std::uint64_t repeats_ = 0;
 };
