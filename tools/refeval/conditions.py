@@ -1,8 +1,8 @@
 """The tracker under the rig's conditions rather than the mastered file's: a few tracks quieter,
-under noise, and a loud beatless break between two halves of a track.
+under noise, a loud beatless break between two halves of a track, and a beat or two cut out.
 
     python tools/refeval/conditions.py                  # every condition, the build under test
-    python tools/refeval/conditions.py --only break     # the break kit alone
+    python tools/refeval/conditions.py --only break     # the break kit alone (or cut, level, noise)
     python tools/refeval/conditions.py --json conditions.json
 
 gate.py runs the 23 tracks as mastered. The rig hears them quieter (a feed 8 dB or more under
@@ -19,13 +19,18 @@ check that a change aimed elsewhere did not move it.
   break      Pirates 0-40 s, then 30 s of beatless sound, then Pirates 40-80 s: pink noise as
              loud as the music, pink noise 20 dB under it, a held chord 12 dB under it, and a
              riser (a band of noise sweeping up) 12 dB under it.
+  cut        the seven tracks it follows best, with one beat and with two beats taken out after two
+             minutes: the beat carries on and the bar is somewhere else, as after a cue jump, a
+             loop let go of, or a record mixed in off the bar.
 
 **What each reports**: beat F and downbeat F against Beat This! as score.py scores them; the
 first lock, the first lock at the right tempo and the seconds locked at a wrong one, as lock.py
 judges them (4 % of the reference's tempo, the window off). For a break, also the seconds of the
 break spent locked at a wrong tempo, the beats that reached the rig in it (nothing before a lock
 has been earned: `acquired`) and their rate, and how long after the drop the tempo was locked and
-right again.
+right again. For a cut, how long after it the beats and the bars were right again for good: the
+start of the first four bars whose beats (F 0.9), and whose downbeats (all four, one more at the
+most), are the reference's.
 
 The audio is decoded by decode_all.py; each condition's WAV is written to the work tree's
 `conditions/`, tracked and deleted, and the trace and beat file kept beside it. One run at a time
@@ -37,6 +42,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 
+import mir_eval
 import numpy as np
 import soundfile as sf
 
@@ -51,6 +57,11 @@ BREAK_AT, BREAK_LEN, AFTER = 40.0, 30.0, 40.0
 #: (name, kind, level against the music in dB)
 BREAKS = (("break-pink0", "pink", 0.0), ("break-pink-20", "pink", -20.0),
           ("break-pad-12", "pad", -12.0), ("break-riser-12", "riser", -12.0))
+#: Beat F 0.95 and downbeat F 0.9 or more on the tracks as mastered, when the kit was made.
+CUT_TRACKS = ("01_Hell_of_A_Ride", "01_Pirates", "02_Jamie_Lidell_Your_Sweet_Boom", "03_Fake_Sweat",
+              "09_Squarepusher_Vic_Acid", "111_autechre_rale", "Pogo_Quantum_Field_08_Moonlake")
+CUT_AT, CUT_AFTER = 120.0, 60.0
+CUTS = (("cut-1", 1), ("cut-2", 2))
 TOL = 0.04
 IDLE = 0x00000040  # IDLE_PRIORITY_CLASS: Windows only, ignored elsewhere
 
@@ -132,7 +143,35 @@ def jobs(only):
                 ref_t = np.where(ref_t >= BREAK_AT, ref_t + BREAK_LEN, ref_t)
                 return y, sr, ref_t, ref_l, (BREAK_AT, BREAK_AT + BREAK_LEN)
             out.append((name, BREAK_TRACK, build))
+    if only in (None, "cut"):
+        for stem in CUT_TRACKS:
+            for name, beats in CUTS:
+                def build(stem=stem, beats=beats):
+                    x, sr = sf.read(AUDIO / f"{stem}.wav", dtype="float64")
+                    ref_t, ref_l, _ = load_beats(REFS / "ref_beatthis" / f"{stem}.beats")
+                    out = beats * float(np.median(np.diff(ref_t)))
+                    a, b = int(CUT_AT * sr), int((CUT_AT + out) * sr)
+                    fade = int(0.005 * sr)
+                    ramp = np.linspace(0.0, 1.0, fade)
+                    joint = x[a: a + fade] * (1.0 - ramp) + x[b: b + fade] * ramp
+                    y = np.concatenate([x[:a], joint, x[b + fade: b + int(CUT_AFTER * sr)]])
+                    late = ref_t >= CUT_AT + out
+                    keep = (ref_t < CUT_AT) | (late & (ref_t < CUT_AT + out + CUT_AFTER))
+                    ref_t = np.where(late, ref_t - out, ref_t)[keep]
+                    return y, sr, ref_t, ref_l[keep], CUT_AT
+                out.append((name, stem, build))
     return out
+
+
+def right_again(ref, heard, since, width, need):
+    """Seconds from `since` to the first `width` of `ref` that `heard` agrees with, or None."""
+    after = ref[ref >= since]
+    for k in range(len(after) - width + 1):
+        want = after[k: k + width]
+        got = heard[(heard >= want[0] - 0.1) & (heard <= want[-1] + 0.1)]
+        if len(got) and mir_eval.beat.f_measure(want, got) >= need:
+            return round(float(want[0] - since), 2)
+    return None
 
 
 def track_one(cli, job, extra=()):
@@ -173,7 +212,10 @@ def measure(trace, beats_path, ref_t, ref_l, gap):
            "first_lock": round(float(t[on[0]]), 2) if len(on) else None,
            "first_right": round(float(t[good[0]]), 2) if len(good) else None,
            "wrong_s": round(float(np.sum(locked & ~right) * dt), 2)}
-    if gap is not None:
+    if isinstance(gap, float):
+        out["beats_after_s"] = right_again(ref_t, sys_t, gap, 16, 0.9)
+        out["bars_after_s"] = right_again(ref_t[ref_l == 1], sys_t[sys_l == 1], gap, 4, 0.85)
+    elif gap is not None:
         lo, hi = gap
         inside = (t >= lo) & (t < hi)
         out["break_wrong_s"] = round(float(np.sum(inside & locked & ~right) * dt), 2)
@@ -191,7 +233,7 @@ def measure(trace, beats_path, ref_t, ref_l, gap):
 
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--only", choices=("level", "noise", "break"))
+    ap.add_argument("--only", choices=("level", "noise", "break", "cut"))
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--extra", default="", help="more takt4-cli options, for an experiment")
     ap.add_argument("--json")
@@ -218,7 +260,16 @@ def main(argv):
                          f"{' at ' + str(m['break_beat_bpm']) + ' BPM' if m['break_beat_bpm'] else ''}; "
                          f"right again {m['recovered_after_s'] if m['recovered_after_s'] is not None else 'never'}"
                          f"{' s' if m['recovered_after_s'] is not None else ''} after the drop")
+            if "bars_after_s" in m:
+                said = ["never" if m[k] is None else f"{m[k]:.1f} s" for k in ("beats_after_s", "bars_after_s")]
+                line += f"  | after the cut: beats right in {said[0]}, bars in {said[1]}"
             print(line)
+    for name, _ in CUTS:
+        took = [conds[name]["bars_after_s"] for conds in results.values() if name in conds]
+        if took:
+            known = sorted(t if t is not None else np.inf for t in took)
+            print(f"{name}: bars right again after {np.median(known):.1f} s (median of {len(took)}), "
+                  f"never on {sum(t is None for t in took)}")
     if a.json:
         with open(a.json, "w", encoding="utf-8", newline="\n") as f:
             json.dump({"cli": made, "results": results}, f, indent=2, sort_keys=True)

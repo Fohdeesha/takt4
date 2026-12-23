@@ -99,6 +99,9 @@ class BeatScheduler:
         self.fired_beats = 0
         self.fired_bars = 0
         self.fired_count = 0
+        self.fired_place = 0
+        self.running_on = False
+        self.repeats = 0
         self.bar_lag = 0
         self.predicted = self.heard_fired = self.matched = self.stale = 0
 
@@ -118,18 +121,45 @@ class BeatScheduler:
         nxt.moment = self.anchor.moment + steps * self.period
         return nxt
 
+    def passed_downbeat(self, beat):
+        period = max(self.period, self.fired_period)
+        if self.repeats > 0 or self.fired_place == 0 or beat.meter == 0 or not period > 0.0:
+            return False
+        gap = (beat.moment - self.fired_moment) / period
+        if not gap >= 1.5 or gap > 1e6:
+            return False
+        at = self.fired_place - 1 + int(np.floor(gap + 0.5))
+        return at >= beat.meter and at % beat.meter + 1 == beat.beat_in_bar
+
     def fire(self, beat):
+        # The operator's presses (`declare`, a beat `snapped`) are not in a trace, nor here.
         beat.bars = beat.bars - self.bar_lag if beat.bars > self.bar_lag else 0
+        place, meter = beat.beat_in_bar, beat.meter
+        repeats_place = False
         if self.fired_any:
             beat.beats = max(beat.beats, self.fired_beats + 1)
-            beat.bars = max(beat.bars, self.fired_bars)
-            if self.fired_downbeat and beat.downbeat and beat.meter > 1:
-                beat.downbeat = False
-                beat.beat_in_bar = 0
-                beat.repeats_place = True
+            one_beat_bar = self.fired_downbeat and beat.downbeat and meter > 1
+            unsaid = (place > 1 and self.fired_place > 0 and beat.bars > self.fired_bars and
+                      not self.passed_downbeat(beat))
+            if one_beat_bar or unsaid:
                 if beat.bars > self.fired_bars:
                     self.bar_lag += beat.bars - self.fired_bars
-                    beat.bars = self.fired_bars
+                beat.bars = self.fired_bars
+                self.running_on = True
+                self.repeats = 0
+            beat.bars = max(beat.bars, self.fired_bars)
+            had = (place > 0 and beat.bars == self.fired_bars and place <= self.fired_place and
+                   (self.running_on or self.fired_predicted or place == self.fired_place))
+            repeats_place = one_beat_bar or (had and meter > 1 and self.repeats + 1 < meter)
+        beat.repeats_place = repeats_place
+        if repeats_place:
+            beat.downbeat = False
+            beat.beat_in_bar = 0
+            self.repeats += 1
+        else:
+            self.fired_place = place
+            self.repeats = 0
+            self.running_on = self.running_on and not beat.downbeat
         self.fired_any = True
         self.fired_predicted = beat.predicted
         self.fired_downbeat = beat.downbeat
@@ -469,6 +499,39 @@ def self_test():
         sched.heard(beat, state, moment, moment + 0.06, 0.35)
     b = sched.due(1.0 + 4 * period, 0.0, 0.35)
     check(b is not None and b.beat_in_bar == 2, "one-beat bar: the next predicted is beat 2")
+
+    # "the bar runs on to the tracker's next downbeat, place by place" (tests/output/moved_bar_test.cpp)
+    def said(places, lead):
+        sched = BeatScheduler()
+        now, bars, out = 0.5, 0, []
+
+        def rounds(now, until):
+            while now < until:
+                while (b := sched.due(now, lead, 0.35)) is not None:
+                    out.append(b)
+                now += 0.001
+            return now
+
+        for k, at in enumerate(places):
+            moment = 1.0 + k * period
+            now = rounds(now, moment + 0.060)
+            bars += at == 1
+            beat = Beat(bpm=128.0, locked=True, meter=4, beat_in_bar=at, downbeat=at == 1, beats=k + 1,
+                        bars=bars, moment=moment)
+            b = sched.heard(beat, State(128.0, 128.0, True, False, 4, at, k + 1, bars), moment,
+                            moment + 0.060, 0.35)
+            if b is not None:
+                out.append(b)
+        rounds(now, 1.0 + (len(places) - 0.5) * period)
+        return " ".join(f"{b.bars}.{b.beat_in_bar or '-'}" for b in out)
+
+    for what, places, lead, want in (
+            ("one", (3, 4, 1, 1, 2, 3, 4, 1, 2), 0.0, "0.3 0.4 1.1 1.2 1.- 1.3 1.4 2.1 2.2"),
+            ("two", (3, 4, 1, 2, 1, 2, 3, 4, 1, 2), 0.0, "0.3 0.4 1.1 1.2 1.3 1.- 1.- 1.4 2.1 2.2"),
+            ("two, fired as heard", (3, 4, 1, 2, 1, 2, 3, 4, 1, 2), 0.2,
+             "0.3 0.4 1.1 1.2 2.1 2.2 2.3 2.4 3.1 3.2")):
+        got = said(places, lead)
+        check(got == want, f"a bar of {what}: {got}")
 
     # "the grid moved by less than a third of a beat while locked is not a second beat"
     moved = [1.0 + k * period + (0.2 * period if k >= 16 else 0.0) for k in range(32)]
