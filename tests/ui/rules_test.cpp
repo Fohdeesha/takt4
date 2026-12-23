@@ -6949,6 +6949,23 @@ TEST_CASE("a kind, a trigger or an effect just picked starts on something that w
         window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Fixed));
         CHECK(rule().numberChosen);
     }
+    SECTION("nor does trying its sources, or its range, on the way through") {
+        fresh(Message::Kind::MidiCc);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Live));
+        window.invoke_slot_live_picked(0, 1);
+        window.invoke_slot_normalise_edited(0, "60 - 180");
+        CHECK(rule().numberChosen);
+        // Nor doing the same on another rule meanwhile.
+        editor.add();
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiCc));
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Live));
+        window.invoke_rule_picked(0);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Shuffle));
+        CHECK_FALSE(editor.rules()[0].numberChosen);
+        window.invoke_rule_picked(1);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Shuffle));
+        CHECK_FALSE(editor.rules()[1].numberChosen);
+    }
     SECTION("weights start from what the slot had") {
         const auto weights = [&window](std::size_t slot) {
             return std::string(window.get_slots()->row_data(slot)->weights);

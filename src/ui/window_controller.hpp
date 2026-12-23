@@ -889,10 +889,12 @@ private:
     /// START, following the source picked rather than the audio: the follower begun on its
     /// own thread. False, with the status line saying why, when it could not be — no MIDI port
     /// picked, or one that would not open.
-    bool startFollowing();
-    /// Why it could not, on the status line: once, where takt4 is trying by itself
-    /// (`startWhenFound_`), until there is another reason.
-    void sayCannotFollow(const std::string& why);
+    bool startFollowing(bool pressed = true);
+    /// Everything after it, once it could.
+    void followingBegan(const std::string& importSaid);
+    /// Why it could not, on the status line: whenever START was `pressed`, and otherwise — takt4
+    /// trying by itself (`startWhenFound_`) — once, until there is another reason.
+    void sayCannotFollow(const std::string& why, bool pressed);
     /// STOP of the same.
     void stopFollowing() noexcept;
     /// The source's readings, its strip and its note: each round, running or not.
@@ -991,10 +993,17 @@ private:
     bool startAfterLook_ = false;
     /// START, for whatever waited for the look now over: the press, when there was one, and never
     /// anything that is running already or follows a source. A START and STOP are one button, and
-    /// this one pressed STOP on a show that had been started on the CDJs meanwhile.
+    /// this one pressed STOP on a show that had been started on the CDJs meanwhile. In the button's
+    /// own moment after a press, when it takes none, it is the redraw's to carry out.
     void startAfterLook(bool wanted);
-    /// **A START nobody pressed, waiting for its driver** (`lookForMissingInput`): opened without
-    /// holding this thread, which a driver can do for ten seconds, every half a minute.
+    /// Nothing is waited for any more, a press or a START of takt4's own: a STOP from a show
+    /// controller while nothing runs yet.
+    void stopWaiting();
+    /// START as takt4 presses it for itself, on the audio input it has: `beginQuietStart`, or, with
+    /// none to open, the button's own way of saying so.
+    void startUnasked();
+    /// **A START nobody pressed, waiting for its driver**: opened without holding this thread,
+    /// which a driver can do for ten seconds, every half a minute.
     bool quietStart_ = false;
     void beginQuietStart();
     void pollQuietStart(double now);

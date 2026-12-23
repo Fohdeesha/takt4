@@ -57,6 +57,7 @@ void InputSession::enter(Phase phase, double now) {
         asking_ = Asking::Nothing;
         openFailed_ = false;
         if (wasLost && phase == Phase::Running) {
+            held_ = false; // what was said of it went with the outage: said again if it asks again
             endedAt_ = now;
             endedTries_ = tries_;
         }

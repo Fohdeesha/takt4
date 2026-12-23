@@ -231,6 +231,16 @@ TEST_CASE("an input left as it is after too many reopens is taken up again once 
         rig.session.supervise(healthy(), reset, 1000.0);
         CHECK(rig.desk.letGo == opens + 1);
     }
+    SECTION("and said again if it goes on asking after the audio has been gone and come back") {
+        // What was said went with the outage, and the asking after it was ignored without a word.
+        rig.session.supervise(silentFor(3.0), {}, 108.0);
+        REQUIRE(rig.session.lost());
+        running(110.0);
+        REQUIRE(rig.desk.trouble.empty());
+        rig.session.supervise(healthy(), reset, 112.0);
+        CHECK(rig.session.held());
+        CHECK(rig.desk.trouble.find("keeps asking to be reopened") != std::string::npos);
+    }
     SECTION("asking again starts the wait again") {
         rig.session.supervise(healthy(), reset, 105.0 + InputSession::kHoldSeconds - 1.0);
         rig.session.supervise(healthy(), {}, 105.0 + InputSession::kHoldSeconds + 100.0);

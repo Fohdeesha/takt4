@@ -713,7 +713,10 @@ void RulesController::choseSlot(int slot) noexcept {
     const auto index = static_cast<std::size_t>(slot);
     if (index < layout.size() && layout[index].role == trigger::SlotRole::Number) {
         rule->numberChosen = true;
-        numberByLive_.clear();
+        // Typed or picked — but another live source, or its range, is still the source's number.
+        if (trigger::slotGenerator(*rule, layout[index]).kind != GeneratorKind::Live) {
+            numberByLive_.erase(rule->id);
+        }
     }
 }
 
@@ -805,6 +808,7 @@ void RulesController::setRules(std::vector<trigger::Rule::Config> rules) {
     mutedSeen_.clear();
     rateSeen_.clear();
     rules_ = std::move(rules);
+    numberByLive_.clear();
     resettle(selected_ < 0 ? 0 : selected_);
     // Not under an open picker: the chips and the palette wait for it to close (`rowsHeld_`).
     if (pickerOpen_) {

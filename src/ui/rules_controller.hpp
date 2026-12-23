@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -614,10 +615,10 @@ private:
     /// The rule picking "MIDI note" gave a release, by id: taken off again, untouched, when it is
     /// switched to something that is not held.
     std::string releaseGivenTo_;
-    /// The rule whose number was taken as chosen because "live value" was picked for it: not one
-    /// any more once something else is, or stepping through the kinds armed a rule on a number
-    /// nobody had chosen.
-    std::string numberByLive_;
+    /// The rules, by id, whose number was taken as chosen because "live value" was picked for it:
+    /// not one any more once something else is, or stepping through the kinds armed a rule on a
+    /// number nobody had chosen.
+    std::set<std::string, std::less<>> numberByLive_;
     /// The live values' lists, one for each set of them a slot can be offered.
     std::map<std::vector<trigger::LiveSource>,
              std::shared_ptr<slint::VectorModel<slint::SharedString>>>

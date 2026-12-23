@@ -94,11 +94,14 @@ bool replaceFile(const std::filesystem::path& path, std::string_view bytes) noex
 namespace {
 
 /// Whether a path that is "not found" is on a server or a share that is, rather than a file missing
-/// from a folder that answered. The standard library reports the two as one.
+/// from a folder that answered. The standard library reports the two as one. `back` when it is
+/// there after all: a server that came up between the two questions, whose file is to be asked for
+/// again rather than called missing.
 bool serverGone([[maybe_unused]] const std::filesystem::path& path,
-                [[maybe_unused]] std::string& why) {
+                [[maybe_unused]] std::string& why, [[maybe_unused]] bool& back) {
 #if defined(_WIN32)
     if (::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        back = true;
         return false;
     }
     const DWORD error = ::GetLastError();
@@ -127,7 +130,17 @@ bool serverGone([[maybe_unused]] const std::filesystem::path& path,
 std::optional<std::string> readFile(const std::filesystem::path& path, std::string& problem) {
     problem.clear();
     std::error_code code;
-    const std::filesystem::file_status status = std::filesystem::status(path, code);
+    std::filesystem::file_status status = std::filesystem::status(path, code);
+    bool back = false;
+    if (status.type() == std::filesystem::file_type::not_found) {
+        // Not there, which is not a problem — unless it is the whole folder that is not: a share
+        // whose server was off read as a fresh install, an empty show on the way in and a save over
+        // the real one once it was back.
+        if (serverGone(path, problem, back) || !back) {
+            return std::nullopt;
+        }
+        status = std::filesystem::status(path, code);
+    }
     if (code && status.type() != std::filesystem::file_type::not_found) {
         // The file system would not even say whether it is there — a folder that cannot be
         // listed, a share that has gone away. That is a file that could not be read, not a
@@ -136,10 +149,7 @@ std::optional<std::string> readFile(const std::filesystem::path& path, std::stri
         return std::nullopt;
     }
     if (!std::filesystem::exists(status)) {
-        // Not there, which is not a problem — unless it is the whole folder that is not: a share
-        // whose server was off read as a fresh install, an empty show on the way in and a save over
-        // the real one once it was back.
-        (void)serverGone(path, problem);
+        problem = "it comes and goes"; // there a moment ago, by one question of the three
         return std::nullopt;
     }
     if (std::filesystem::is_directory(status)) {

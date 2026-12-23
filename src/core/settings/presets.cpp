@@ -113,22 +113,25 @@ std::string presetNameProblem(std::string_view name) {
 struct PresetLook::State {
     std::mutex mutex;
     bool looking = false;
+    std::uint64_t generation = 0; ///< moved on by `forget`
     std::optional<std::vector<std::string>> found;
 };
 
 PresetLook::PresetLook() : state_(std::make_shared<State>()) {}
 
 void PresetLook::ask(std::filesystem::path folder) {
+    std::uint64_t generation = 0;
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
         if (std::exchange(state_->looking, true)) {
             return;
         }
+        generation = state_->generation;
     }
     try {
         // Let go of: it keeps its own share of the state, and one a dead share is holding is left
         // to it.
-        std::thread([state = state_, folder = std::move(folder)] {
+        std::thread([state = state_, folder = std::move(folder), generation] {
             std::optional<std::vector<std::string>> found;
             try {
                 found = listPresets(folder);
@@ -136,13 +139,21 @@ void PresetLook::ask(std::filesystem::path folder) {
                 found.reset(); // out of memory: the next look has another go
             }
             const std::lock_guard<std::mutex> lock(state->mutex);
-            state->found = std::move(found);
+            if (generation == state->generation) {
+                state->found = std::move(found);
+            }
             state->looking = false;
         }).detach();
     } catch (const std::exception&) {
         const std::lock_guard<std::mutex> lock(state_->mutex);
         state_->looking = false;
     }
+}
+
+void PresetLook::forget() {
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    ++state_->generation;
+    state_->found.reset();
 }
 
 std::optional<std::vector<std::string>> PresetLook::take() {

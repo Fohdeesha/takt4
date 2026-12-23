@@ -220,5 +220,16 @@ TEST_CASE("the presets asked for and not waited for are the ones listed", "[sett
     CHECK(found() == std::vector<std::string>{"Friday"});
     look.ask(dir.path() / "no such folder");
     CHECK(found().empty());
+    // One asked for before the folder was listed again is not the news it looks like.
+    look.ask(dir.path());
+    look.forget();
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK_FALSE(look.take());
+    look.ask(dir.path());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    look.forget(); // nor one that had come back already
+    CHECK_FALSE(look.take());
+    look.ask(dir.path());
+    CHECK(found() == std::vector<std::string>{"Friday"});
     look.ask(dir.path()); // and gone while it looks
 }

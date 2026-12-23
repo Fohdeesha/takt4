@@ -54,6 +54,9 @@ public:
     void ask(std::filesystem::path folder);
     /// What the last look found, once.
     std::optional<std::vector<std::string>> take();
+    /// Whatever a look asked for before now finds is not taken: the folder has been listed since,
+    /// and an older list took a preset just saved off the screen again, or put back one deleted.
+    void forget();
 
 private:
     struct State;

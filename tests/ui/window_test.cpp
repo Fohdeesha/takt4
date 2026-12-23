@@ -15093,12 +15093,108 @@ TEST_CASE("takt4 asked to press START when it opens does, on the input saved and
             CHECK_FALSE(controller.followed().running()); // STOP is STOP
         }
         SECTION("unless something else has been picked") {
-            controller.window().invoke_timing_picked(0);
+            SECTION("another source") {
+                controller.window().invoke_timing_picked(0);
+            }
+            SECTION("another port for the clock") {
+                // It said to press START, and started by itself a few seconds later.
+                ports.inputs = {"Desk"};
+                waitUntil(controller, [&] {
+                    return controller.window().get_clock_in_ports()->row_count() > 2;
+                });
+                controller.window().invoke_clock_in_picked(1);
+                CHECK(std::string(controller.window().get_status()) ==
+                      "press Start to follow MIDI clock.");
+            }
             CHECK_FALSE(controller.startWaiting());
             settled(controller);
             CHECK_FALSE(controller.followed().running());
         }
         controller.followForTests(nullptr);
+    }
+    SECTION("a clock that is there and cannot be had is tried without a word") {
+        // Every few seconds it said how to start, over the news on the line and in the event log.
+        saved.machine.timingSource = "midi-clock";
+        saved.machine.midiClockInPort = "Mixer";
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        WindowController::MidiPorts ports;
+        ports.inputs = {"Mixer"};
+        controller.setMidiPortLister([&ports] { return ports; });
+        controller.setControlRetrySeconds(0.02);
+        controller.startAtLaunch();
+        waitUntil(controller, [&] { return status(controller).find("Cannot follow") == 0; });
+        waitUntil(controller, [&] { return !controller.window().get_run_busy(); });
+        controller.showNotice("quiet");
+        int pressed = 0;
+        for (int i = 0; i < 60; ++i) {
+            controller.tick();
+            slint::platform::update_timers_and_animations();
+            pressed += controller.window().get_run_busy() ? 1 : 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+        CHECK(status(controller) == "quiet");
+        CHECK(pressed == 0); // nor the button greyed each time
+        CHECK(controller.startWaiting());
+        // A hand on START is always told why.
+        controller.window().invoke_toggle_run();
+        waitUntil(controller, [&] { return status(controller) != "quiet"; });
+        CHECK(status(controller).find("Cannot follow the MIDI clock") == 0);
+        CHECK(controller.startWaiting());
+    }
+    SECTION("nobody waits for its driver, at the start or when the input turns up") {
+        // Only the tries after the first were made off the window's thread: PANIC waited for a slow
+        // driver as takt4 opened, and as the interface was switched on.
+        const bool late = GENERATE(false, true);
+        INFO((late ? "switched on later" : "there from the start"));
+        if (!late) {
+            machine = {webcam, motuAt(1)};
+        }
+        std::atomic<int> opens{0};
+        tracker.setAudioJobHook([&opens](const char* what) {
+            if (std::string_view(what) == "open") {
+                ++opens;
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            }
+        });
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        auto longest = std::chrono::steady_clock::duration::zero();
+        const auto timed = [&longest](const auto& what) {
+            const auto began = std::chrono::steady_clock::now();
+            what();
+            longest = std::max(longest, std::chrono::steady_clock::now() - began);
+        };
+        timed([&] { controller.startAtLaunch(); });
+        if (late) {
+            machine = {webcam, motuAt(1)};
+            controller.lookForMissingInput(100.0);
+            controller.lookForMissingInput(140.0);
+        }
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (opens == 0 && std::chrono::steady_clock::now() < until) {
+            timed([&] {
+                controller.tick();
+                slint::platform::update_timers_and_animations();
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        REQUIRE(opens == 1);
+        CHECK(controller.window().get_run_busy());
+        // Nor does anything that asks what inputs there are, while it opens.
+        timed([&] { (void)tracker.devices(); });
+        while (status(controller).find("Cannot open") != 0 &&
+               std::chrono::steady_clock::now() < until) {
+            timed([&] {
+                controller.tick();
+                slint::platform::update_timers_and_animations();
+            });
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(status(controller).find("Cannot open MOTU Pro Audio") == 0);
+        CHECK(longest < std::chrono::milliseconds(200));
+        CHECK(controller.startWaiting());
+        tracker.setAudioJobHook({});
     }
     SECTION("a source followed is followed") {
         saved.machine.timingSource = "link";
@@ -15113,6 +15209,142 @@ TEST_CASE("takt4 asked to press START when it opens does, on the input saved and
         controller.toggleRun();
         controller.followForTests(nullptr);
     }
+}
+
+TEST_CASE("a START pressed as a look for the input ends is carried out", "[ui]") {
+    // The button takes no press for a third of a second after one, and the look ending in it let go
+    // of the START it had been told to carry out.
+    LiveTracker tracker(kWeights, kStateSpace);
+    std::vector<InputDevice> machine;
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    WindowController controller(tracker, saved);
+    MainWindow& window = controller.window();
+    const auto status = [&window] { return std::string(window.get_status()); };
+    std::atomic<bool> listed{false};
+    tracker.setAudioJobHook(
+        [&listed](const char* what) { listed = listed || std::string_view(what) == "list"; });
+    controller.lookForMissingInput(100.0);
+    controller.lookForMissingInput(140.0);
+    REQUIRE(controller.rescanning());
+    machine = {motuAt(0)};
+    // The drivers answer, and the window does not take it in while a list is open in it.
+    (void)takt4::tests::render(window, 1000, 934);
+    window.window().dispatch_window_active_changed_event(true);
+    clickAt(window.window(), 100.0f, 58.0f); // the audio-in box
+    REQUIRE(window.get_hand_on());
+    REQUIRE(waitFor([&] {
+        (void)tracker.devices(); // the last list, until the look is over
+        return listed.load();
+    }));
+    window.invoke_toggle_run();
+    waitUntil(controller, [&] { return status().find("Looking for devices first") == 0; });
+    REQUIRE(controller.rescanning());
+    clickAt(window.window(), 500.0f, 700.0f); // away
+    controller.tick();
+    REQUIRE_FALSE(controller.rescanning());
+    REQUIRE(window.get_run_busy()); // still the press's own moment
+    CHECK(status() == "MOTU Pro Audio is here now.");
+    waitUntil(controller, [&] { return status().find("Cannot open") == 0; });
+    CHECK(status().find("Cannot open MOTU Pro Audio") == 0);
+    tracker.setAudioJobHook({});
+}
+
+TEST_CASE("a STOP from the network ends the waiting to start too", "[ui][remote]") {
+    // It was answered "stopped already", and takt4 started minutes later, when the interface was
+    // switched on.
+    LiveTracker tracker(kWeights, kStateSpace);
+    std::vector<InputDevice> machine;
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    saved.machine.startListening = true;
+    std::atomic<int> opens{0};
+    const auto slowly = [&](const char* job) {
+        tracker.setAudioJobHook([&opens, job = std::string(job)](const char* what) {
+            opens += std::string_view(what) == "open" ? 1 : 0;
+            if (what == job) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+        });
+    };
+    const auto made = std::make_unique<WindowController>(tracker, saved);
+    WindowController& controller = *made;
+    listenForRemote(controller);
+    takt4::testing::LoopbackReceiver showController;
+    const auto stop = [&] {
+        takt4::output::OscMessage message("/takt4/ctl/audio/stop");
+        message.addInt(1);
+        return replyIn(ask(controller, showController, message));
+    };
+    SECTION("for an input that is not there") {
+        controller.startAtLaunch();
+        REQUIRE(controller.startWaiting());
+    }
+    SECTION("for a look, which a START was pressed during") {
+        slowly("rescan");
+        controller.lookForMissingInput(100.0);
+        controller.lookForMissingInput(140.0);
+        REQUIRE(controller.rescanning());
+        controller.toggleRun();
+        REQUIRE(std::string(controller.window().get_status()).find("Looking for devices first") ==
+                0);
+    }
+    SECTION("for a driver that is opening it") {
+        machine = {motuAt(0)};
+        controller.rescanDevices();
+        rescanned(controller);
+        slowly("open");
+        controller.startAtLaunch();
+        REQUIRE(controller.window().get_run_busy());
+        REQUIRE(waitFor([&] { return opens == 1; }));
+        opens = 0;
+    }
+    const Reply answer = stop();
+    INFO(answer.note);
+    CHECK(answer.verdict == "ok");
+    CHECK(answer.note == "stopped already, and not waiting to start any more");
+    CHECK_FALSE(controller.startWaiting());
+    CHECK(std::string(controller.window().get_status()).find("Looking for") == std::string::npos);
+    CHECK(std::string(controller.window().get_status()).find("as soon as it is") ==
+          std::string::npos);
+    waitUntil(controller,
+              [&] { return !controller.rescanning() && !controller.window().get_run_busy(); });
+    machine = {motuAt(0)};
+    for (int i = 0; i < 4; ++i) {
+        controller.lookForMissingInput(200.0 + 40.0 * i);
+        severalRedraws(controller);
+    }
+    CHECK(opens == 0);
+    CHECK_FALSE(controller.wantsRunning());
+    CHECK(stop().note == "stopped already");
+    tracker.setAudioJobHook({});
+}
+
+TEST_CASE("an input picked from a list opened before takt4 started changes nothing", "[ui]") {
+    // A START it makes for itself comes up under an open list; the pick was then shown, and saved,
+    // over the input being listened to.
+    LiveTracker tracker(kWeights, kStateSpace);
+    InputDevice webcam = motuAt(1);
+    webcam.name = "Webcam Mic";
+    tracker.setDeviceListHook(
+        [webcam](std::vector<InputDevice>& list) { list = {motuAt(0), webcam}; });
+    WindowController controller(tracker);
+    MainWindow& window = controller.window();
+    REQUIRE(controller.deviceIndex() == 0);
+    controller.assumeRunningOn({motuAt(0), takt4::audio::ChannelSelection::pair(0, 1)}, 100.0);
+    const auto before = controller.currentSettings().machine;
+    window.invoke_device_picked(1);
+    window.invoke_channel_picked(2);
+    window.invoke_input_mono_toggled(!before.mono);
+    CHECK(controller.deviceIndex() == 0);
+    CHECK(window.get_device_index() == 0);
+    CHECK(window.get_input_mono() == before.mono);
+    CHECK(controller.currentSettings().machine == before);
+    CHECK(std::string(window.get_status()).find("Stop first") == 0);
 }
 
 TEST_CASE("STOP while a reopen hangs in its driver leaves a window that goes on", "[ui]") {
@@ -15640,6 +15872,12 @@ TEST_CASE("changes that could not be kept are kept again once they are taken bac
     REQUIRE(controller.window().get_not_saved());
     controller.setPhraseBars(bars);
     full = false;
+    // By then the file may be another computer's: this one has nothing to put in its place.
+    const bool newer = GENERATE(false, true);
+    INFO((newer ? "written by another since" : "as this one left it"));
+    if (newer) {
+        std::ofstream(file, std::ios::binary | std::ios::trunc) << "the other computer's evening";
+    }
     // It is tried again every ten seconds.
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (controller.window().get_not_saved() && std::chrono::steady_clock::now() < until) {
@@ -15649,6 +15887,14 @@ TEST_CASE("changes that could not be kept are kept again once they are taken bac
     CHECK_FALSE(controller.window().get_not_saved());
     CHECK(std::string(controller.window().get_status()).find("not being kept") ==
           std::string::npos);
+    std::ifstream in(file, std::ios::binary);
+    const std::string held(std::istreambuf_iterator<char>(in), {});
+    CHECK((held == "the other computer's evening") == newer);
+    int files = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir.path())) {
+        files += entry.is_regular_file() ? 1 : 0;
+    }
+    CHECK(files == 1); // and nothing moved aside
 }
 
 TEST_CASE("a SAVE still waiting for its folder is waited for on the way out", "[ui][settings]") {

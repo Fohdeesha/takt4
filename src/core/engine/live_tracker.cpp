@@ -148,8 +148,8 @@ std::vector<audio::InputDevice> LiveTracker::devices() const {
     auto found = std::make_shared<std::vector<audio::InputDevice>>();
     bool answered = false;
     bool none = false;
-    // A rescan going on has the thread, and the question would wait behind it.
-    const bool rescanning = (rescanning_ && !rescanning_.done()) || busy();
+    // A rescan going on has the thread, or an open does, and the question would wait behind it.
+    const bool rescanning = (rescanning_ && !rescanning_.done()) || opening_ || busy();
     if (!thread_.stuck() && !rescanning) {
         try {
             answered = thread_.run(

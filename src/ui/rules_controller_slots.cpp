@@ -193,10 +193,10 @@ void RulesController::pickSlotKind(int slot, int kind) {
     const GeneratorKind before = config->kind;
     config->kind = picked;
     if (before == GeneratorKind::Live && picked != GeneratorKind::Live) {
-        if (Rule::Config* const was = current(); was != nullptr && was->id == numberByLive_ &&
-                                                 slotRoleOf(slot) == trigger::SlotRole::Number) {
+        if (Rule::Config* const was = current(); was != nullptr &&
+                                                 slotRoleOf(slot) == trigger::SlotRole::Number &&
+                                                 numberByLive_.erase(was->id) != 0) {
             was->numberChosen = false;
-            numberByLive_.clear();
         }
     }
     // **One clip, picked: the first of the range**, not the zero a fixed generator holds by
@@ -283,12 +283,12 @@ void RulesController::pickSlotKind(int slot, int kind) {
     // 100 before a range was typed — a number nobody chose, going out through another door. The
     // number is chosen when its numbers are entered; a live value's are its source's.
     if (picked == GeneratorKind::Live) {
-        const bool byLive =
-            rule != nullptr && role == trigger::SlotRole::Number &&
-            (before == GeneratorKind::Live ? numberByLive_ == rule->id : !rule->numberChosen);
+        const bool byLive = rule != nullptr && role == trigger::SlotRole::Number &&
+                            (before == GeneratorKind::Live ? numberByLive_.contains(rule->id)
+                                                           : !rule->numberChosen);
         choseSlot(slot);
         if (byLive) {
-            numberByLive_ = rule->id;
+            numberByLive_.insert(rule->id);
         }
     }
     commit();

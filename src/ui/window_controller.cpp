@@ -631,18 +631,33 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
 
     // A pick from the pickers is the operator's choice, which is what makes it the one saved
     // rather than the remembered interface a launch without it fell back from.
-    window_->on_device_picked([this](int index) {
+    // **Not once it runs**, though the list was opened before: a START takt4 makes for itself can
+    // come up under it, and the pick was then shown, and saved, over the input being listened to.
+    const auto stopFirst = [this] {
+        if (!running()) {
+            return false;
+        }
+        setStatus("Stop first: the input can only be changed while stopped.", true);
+        return true;
+    };
+    window_->on_device_picked([this, stopFirst](int index) {
+        if (stopFirst()) {
+            return;
+        }
         inputChosen();
         pickDevice(index);
     });
-    window_->on_channel_picked([this](int index) {
-        if (device_ < 0) {
+    window_->on_channel_picked([this, stopFirst](int index) {
+        if (device_ < 0 || stopFirst()) {
             return; // the missing input's own, the only one listed
         }
         inputChosen();
         pickChannel(index);
     });
-    window_->on_input_mono_toggled([this](bool mono) {
+    window_->on_input_mono_toggled([this, stopFirst](bool mono) {
+        if (stopFirst()) {
+            return;
+        }
         if (device_ >= 0) {
             inputChosen();
         }
@@ -1318,9 +1333,35 @@ void WindowController::inputChosen() {
 }
 
 void WindowController::startAfterLook(bool wanted) {
-    if (wanted && !running() && !following()) {
-        requestToggleRun();
+    if (!wanted || running() || following()) {
+        return;
     }
+    if (runPending_ || window_->get_run_busy()) {
+        // The press itself is what the button is still busy with: a look that ended within the
+        // third of a second after it lost it, over "Looking for devices first, then starting".
+        startAfterLook_ = true;
+        return;
+    }
+    requestToggleRun();
+}
+
+void WindowController::stopWaiting() {
+    const bool pressed = std::exchange(startAfterLook_, false);
+    const bool waiting = std::exchange(startWhenFound_, false);
+    if ((pressed || waiting) && !running()) {
+        sayHowToStart();
+    }
+}
+
+void WindowController::startUnasked() {
+    if (runPending_) {
+        return; // somebody has just pressed it
+    }
+    if (device_ < 0 || static_cast<std::size_t>(device_) >= devices_.size()) {
+        requestToggleRun();
+        return;
+    }
+    beginQuietStart();
 }
 
 void WindowController::beginQuietStart() {
@@ -1429,13 +1470,17 @@ void WindowController::finishQuietLook(const settings::MachineSettings& keep) {
         sayHowToStart();
     }
     publishMissingReason();
-    const bool start = pressed || startWhenFound_;
     if (device_ >= 0 && static_cast<std::size_t>(device_) < devices_.size() && !deviceChosen_) {
         setStatus(devices_[static_cast<std::size_t>(device_)].name +
-                      (start ? " is here now." : " is here now: press Start to listen to it."),
+                      (pressed || startWhenFound_ ? " is here now."
+                                                  : " is here now: press Start to listen to it."),
                   false);
     }
-    startAfterLook(start);
+    if (pressed) {
+        startAfterLook(true);
+    } else if (startWhenFound_) {
+        startUnasked();
+    }
 }
 
 void WindowController::startAtLaunch() {
@@ -1444,7 +1489,7 @@ void WindowController::startAtLaunch() {
     }
     if (following()) {
         // What it needs and has not got is on the status line already (`sayHowToStart`). Kept up
-        // until it is following (`checkMidiInputs`): a clock's interface switched on after the PC
+        // until it is following (`retryControls`): a clock's interface switched on after the PC
         // was tried once, and then left for somebody to find.
         if (window_->get_timing_ready()) {
             startWhenFound_ = true;
@@ -1462,7 +1507,7 @@ void WindowController::startAtLaunch() {
         sayInputMissing();
         return;
     }
-    requestToggleRun();
+    startUnasked();
 }
 
 void WindowController::setStartListening(bool on) {
@@ -2162,14 +2207,7 @@ void WindowController::toggleRun() {
             publishStopped();
             return;
         }
-        std::fill(trace_.begin(), trace_.end(), TracePoint{});
-        publishTrace();
-        // After the follower, so nothing ticks for a run that would not start.
-        setListening(true);
-        window_->set_running(true);
-        startWhenFound_ = false;
-        startRefusal_.clear();
-        setStatus(importSaid.empty() ? "following " + timingName() + "." : importSaid, false);
+        followingBegan(importSaid);
         return;
     }
     // By what was asked for, not by whether a stream is open: during an outage the tracker is
@@ -2250,6 +2288,17 @@ void WindowController::toggleRun() {
         return;
     }
     runBegan(importSaid);
+}
+
+void WindowController::followingBegan(const std::string& importSaid) {
+    std::fill(trace_.begin(), trace_.end(), TracePoint{});
+    publishTrace();
+    // After the follower, so nothing ticks for a run that would not start.
+    setListening(true);
+    window_->set_running(true);
+    startWhenFound_ = false;
+    startRefusal_.clear();
+    setStatus(importSaid.empty() ? "following " + timingName() + "." : importSaid, false);
 }
 
 void WindowController::runBegan(const std::string& importSaid) {
@@ -4240,7 +4289,10 @@ void WindowController::autosave(double now) {
     if (autosaveFailedAt_ >= 0.0 && now - autosaveFailedAt_ < kRetrySeconds) {
         return;
     }
-    savingTicket_ = keeper_.save(pendingText_);
+    // A change taken back leaves nothing of this window's to write, and only the failure to be over
+    // with: by now the file may be another computer's newer show, which is left where it is.
+    savingTicket_ = pendingText_ == savedText_ ? keeper_.saveIfMissing(pendingText_)
+                                               : keeper_.save(pendingText_);
     savingSince_ = now;
 }
 
@@ -4594,7 +4646,12 @@ void WindowController::publishPresets(std::optional<std::vector<std::string>> na
     if (!presetsWindow_) {
         return;
     }
-    presetList_ = names ? *std::move(names) : presetNames();
+    if (names) {
+        presetList_ = *std::move(names);
+    } else {
+        presetList_ = presetNames();
+        presetLook_.forget(); // asked before whatever has just been saved or deleted
+    }
     std::vector<PresetRow> rows;
     rows.reserve(presetList_.size());
     for (const std::string& name : presetList_) {
@@ -4757,11 +4814,14 @@ void WindowController::retryControls(double now) {
         relistMidi(listed);
         // **And a START of its own that a source was not there for** (`startAtLaunch`), as an
         // input's is waited for: a MIDI clock once its device is on the list, and the others as
-        // often. Not under a picker the operator has open.
-        if (startWhenFound_ && following() && !running() && !window_->get_hand_on() &&
-            window_->get_timing_ready() &&
-            (timing_ != Timing::MidiClock || output::findMidiPort(listed.inputs, clockPort_))) {
-            requestToggleRun();
+        // often. Not under a picker the operator has open, nor while START is being carried out.
+        // **Without a word until it works or fails another way**: as a press of the button it said
+        // how to start over whatever was on the line, every few seconds, and in the event log.
+        if (startWhenFound_ && following() && !running() && !runPending_ &&
+            !window_->get_hand_on() && window_->get_timing_ready() &&
+            (timing_ != Timing::MidiClock || output::findMidiPort(listed.inputs, clockPort_)) &&
+            startFollowing(false)) {
+            followingBegan({});
         }
     }
     // The card the CDJs were joined on, looked for on the machine: gone — a cable plugged back
@@ -5187,6 +5247,9 @@ void WindowController::redraw() {
     if (!runPending_ && window_->get_run_busy() &&
         nowSeconds() - runSettledAt_ >= kRunGraceSeconds) {
         window_->set_run_busy(false);
+        if (!rescanKeep_) {
+            startAfterLook(std::exchange(startAfterLook_, false)); // the look ended meanwhile
+        }
     }
     if (!tickProbe_.empty()) {
         writeTickProbe();
@@ -5580,6 +5643,7 @@ void WindowController::setClockPort(const std::string& name) {
     }
     clockPort_ = name;
     if (timing_ == Timing::MidiClock) {
+        startWhenFound_ = false; // it was for the port before this one, as an input's is
         runner_.post(output::OutputCommand::clockInput(clockPort_));
     }
     publishClockPortList();
@@ -5691,7 +5755,7 @@ void WindowController::publishClockPortList() {
     publishClockPorts(*window_, midiInputPorts_, clockPort_);
 }
 
-bool WindowController::startFollowing() {
+bool WindowController::startFollowing(bool pressed) {
     timing::GridSource* source = testSource_;
     if (source == nullptr && timing_ == Timing::Link) {
         // Built the first time it is wanted, on the outputs' own session: two Link instances in
@@ -5703,7 +5767,7 @@ bool WindowController::startFollowing() {
     } else if (source == nullptr && timing_ == Timing::ProLink) {
         std::string problem;
         if (!cdjs_->open(problem)) {
-            sayCannotFollow("Cannot follow the CDJs: " + problem);
+            sayCannotFollow("Cannot follow the CDJs: " + problem, pressed);
             return false;
         }
         source = cdjFollower_.get();
@@ -5715,7 +5779,7 @@ bool WindowController::startFollowing() {
         try {
             (void)clockFollower_.listen(clockPort_);
         } catch (const std::exception& e) {
-            sayCannotFollow(std::string("Cannot follow the MIDI clock: ") + e.what());
+            sayCannotFollow(std::string("Cannot follow the MIDI clock: ") + e.what(), pressed);
             return false;
         }
         clockFollower_.setObeyStartStop(clockObey_);
@@ -5730,8 +5794,8 @@ bool WindowController::startFollowing() {
     return true;
 }
 
-void WindowController::sayCannotFollow(const std::string& why) {
-    if (startWhenFound_ && startRefusal_ == why) {
+void WindowController::sayCannotFollow(const std::string& why, bool pressed) {
+    if (!pressed && startRefusal_ == why) {
         return;
     }
     startRefusal_ = why;
@@ -6266,6 +6330,15 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
     case Kind::Stop: {
         // Switches, never toggles: one already in the state asked for is answered, and done.
         const bool wanted = command.kind == Kind::Start;
+        if (!wanted && !running && !remoteRun_ && (!runPending_ || quietStart_)) {
+            // **Nor started later**: a START waiting for its input, or for a look to end, was left
+            // to come minutes after the controller had been told it was stopped.
+            note = startWhenFound_ || startAfterLook_
+                       ? "stopped already, and not waiting to start any more"
+                       : "stopped already";
+            stopWaiting();
+            return Verdict::Done;
+        }
         if (runPending_ || remoteRun_) {
             note = "busy: START or STOP is being carried out";
             return Verdict::Refused;
