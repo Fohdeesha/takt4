@@ -151,8 +151,8 @@ public:
     void onBarDeclared(const Context& context);
 
     /// The *on manual hotkey* trigger — fires every rule whose trigger is `Manual`, conditions
-    /// and all.
-    void manual(const Context& context);
+    /// and all. `pressed` is told each one that fired and was not muted.
+    void manual(const Context& context, const std::function<void(std::string_view)>& pressed = {});
 
     /// The rule editor's per-rule `[test]` button: fires one rule **whatever its trigger says and
     /// whatever its conditions say**, so that an operator building a rule can see where the

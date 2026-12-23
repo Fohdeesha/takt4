@@ -189,14 +189,17 @@ public:
     /// Those shutters back where they are parked, unless a rule has driven one since — PANIC let go
     /// of. One parked open has no rule that would open it again. **Only the ones `closeShutters`
     /// closed**: one a rule had shut before PANIC stays shut, or letting go of PANIC opened a laser
-    /// that was dark when it was pressed.
+    /// that was dark when it was pressed — and it is that rule's again, so muting the rule opens
+    /// it.
     void parkShutters() noexcept;
 
     /// Every effect stopped and every light-emitting channel of every fixture taken to zero, with
     /// every laser zone disarmed and every shutter that is a fixture's only way to go dark closed —
     /// the whole patch at once, and nothing that configures a fixture: any other shutter, or a
     /// head's position, stays where it is. **Stop and quit**; PANIC is `cancelAll`, which freezes.
-    /// Every channel it darkens is nobody's afterwards; see `parkUnowned`.
+    /// Every channel it darkens is nobody's afterwards; see `parkUnowned`. **And the rig rests dark
+    /// from here until that**: a fixture edited, or a lamp a TEST lets go of, goes to dark rather
+    /// than to where it is parked, or a lamp parked lit came on with takt4 stopped.
     void blackout() noexcept;
 
     /// **Every channel no rule holds, back where its fixture is parked** — what START does, after a
@@ -205,11 +208,12 @@ public:
     /// again. A channel an effect is moving is left to it.
     void parkUnowned() noexcept;
 
-    /// **The colours of the fixtures in `fixtures` that have a dimmer of their own, back where they
-    /// are parked**, where no rule holds them: what a TEST pressed while takt4 is stopped needs
-    /// first. `blackout` took them to zero with the rest, and a dimmer rule's TEST then raised the
-    /// dimmer over no colour at all. Dark either way until the dimmer comes up.
-    void parkColors(const FixtureSet& fixtures) noexcept;
+    /// **The dimmers and colours of the fixtures in `fixtures` back where they are parked**, where
+    /// no rule holds them: what a TEST pressed while takt4 is stopped needs first. `blackout` took
+    /// them to zero with the rest, and a dimmer rule's TEST then raised the dimmer over no colour,
+    /// and a colour rule's set a colour under no dimmer. Dark again once the TEST is let go of
+    /// (`handBack`). Never a shutter: a TEST of a laser's pattern does not open its beam.
+    void parkForTest(const FixtureSet& fixtures) noexcept;
 
     /// Every level back to its fixture's parked value, and every effect stopped. **Only the
     /// tests call it**, to start a case from the rig as patched: a preset load goes through
@@ -338,6 +342,9 @@ private:
         double tilt = 0.0;
     };
     static Aim aimAt(const Running& running, const Move& move, double now) noexcept;
+    /// How much of `running` has gone by `now`: 0 to 1, and 1 exactly from the moment `tick` ends
+    /// it.
+    static double progressAt(const Running& running, double now) noexcept;
 
     /// One universe's channels, a bit each.
     using ChannelSet = std::bitset<kChannelsPerUniverse>;
@@ -364,6 +371,9 @@ private:
         std::array<std::uint16_t, kChannelsPerUniverse> owner{};
         /// The shutters `closeShutters` found open and closed: the ones `parkShutters` opens.
         ChannelSet shut;
+        /// And whose each one it found shut already was, 0 for nobody's: `parkShutters` gives it
+        /// back. Not left in `owner`, or that rule muted under PANIC opened the laser.
+        std::array<std::uint16_t, kChannelsPerUniverse> shutBy{};
         std::uint64_t revision = 0;
     };
 
@@ -400,6 +410,13 @@ private:
     };
     /// Fills `state.channels` from `fixture`.
     static void layOut(Virtual& state, const Fixture& fixture);
+
+    /// Whether the rig rests dark: `blackout` has gone and `parkUnowned` has not come since.
+    bool dark_ = false;
+    /// Where the channel at `position` of `fixture`, one of `patch`, rests when no rule holds it:
+    /// parked — or, in a rig resting dark, dark, if it is one of those that light the fixture.
+    std::uint8_t restingAt(const std::vector<Fixture>& patch, const Fixture& fixture,
+                           std::size_t position) const noexcept;
 
     /// The index of `universe` in `buffers_`, or `npos`.
     std::size_t bufferOf(PortAddress universe) const noexcept;

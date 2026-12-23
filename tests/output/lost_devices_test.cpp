@@ -344,6 +344,53 @@ TEST_CASE("a Note Off a device refuses once is sent again, though nothing was un
     runner.stop();
 }
 
+TEST_CASE("a note is let go of only on the device that refused it",
+          "[output][midi][release][lost]") {
+    // Two devices held one note between them. One was unplugged and its output tidied away, and the
+    // note stopped on the other, where the show was still playing.
+    auto here = std::make_shared<Synth>();
+    auto gone = std::make_shared<Synth>();
+    Transports::Config config = rigWith(here, OutputTarget::Kind::Midi);
+    OutputTarget second = config.outputs.front();
+    second.id = "o-stage";
+    second.name = "stage";
+    second.device = "Stage";
+    config.outputs.push_back(second);
+    config.openMidi = [here, gone](const std::string& name) {
+        return std::make_unique<takt4::output::MidiOutput>(
+            name, std::make_unique<SynthPort>(name == "Stage" ? gone : here));
+    };
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.post(OutputCommand::rules({noteRule(64, 0.0)})); // to every output, and held
+    runner.start();
+    REQUIRE(runner.sync());
+    runner.post(OutputCommand::manual());
+    REQUIRE(within(1.0, [&] { return here->notes().contains(64) && gone->notes().contains(64); }));
+    gone->unplug();
+    std::vector<OutputTarget> outputs = config.outputs;
+    SECTION("its output deleted") {
+        outputs.pop_back();
+    }
+    SECTION("its output deleted, and it was the first of the two") {
+        std::swap(outputs[0], outputs[1]);
+        runner.post(OutputCommand::outputs(outputs));
+        REQUIRE(runner.sync());
+        outputs.erase(outputs.begin());
+    }
+    SECTION("its output switched off") {
+        outputs.back().enabled = false;
+    }
+    runner.post(OutputCommand::outputs(outputs));
+    REQUIRE(runner.sync());
+    CHECK_FALSE(within(0.4, [&] { return !here->notes().contains(64); }));
+    CHECK(runner.holds().notes == 1);
+    // And the one still holding it is let go of as ever.
+    runner.post(OutputCommand::ruleMuted("note", true));
+    CHECK(within(0.5, [&] { return here->notes().empty(); }));
+    runner.stop();
+}
+
 TEST_CASE("a MIDI device sent little is opened again after one message fails, not three",
           "[output][midi][lost]") {
     // One cue every eight bars: unplugged and back, it took three of them — a minute of music — to

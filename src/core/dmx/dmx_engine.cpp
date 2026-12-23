@@ -52,6 +52,12 @@ bool isEmitter(Role role) noexcept {
     return std::find(kEmitters.begin(), kEmitters.end(), role) != kEmitters.end();
 }
 
+/// Whether a channel of this role at zero is what makes a fixture dark: its dimmer, its colours,
+/// and a laser zone's arm and clip. What `DmxEngine::blackout` takes to zero.
+bool lights(Role role) noexcept {
+    return role == Role::Dimmer || role == Role::ColorBlend || isEmitter(role) || zoneSwitch(role);
+}
+
 /// The part of its travel a fixture allows `role`, low to high, whichever way round the operator
 /// set the two ends — all of it for a channel that is not pan or tilt.
 struct Window {
@@ -204,6 +210,7 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
             buffer.meaning = buffers_[old].meaning;
             buffer.owner = buffers_[old].owner;
             buffer.shut = buffers_[old].shut;
+            buffer.shutBy = buffers_[old].shutBy;
             buffer.revision = buffers_[old].revision;
         }
         rebuilt.push_back(buffer);
@@ -251,12 +258,16 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
                 // Newly patched, patched to mean something else, or another fixture's now: parked,
                 // and nobody's.
                 reparked[b].set(at);
-                if (buffer.levels[at] != now.parked) {
-                    buffer.levels[at] = now.parked;
+                const std::uint8_t rests = now.fixture < patch.size()
+                                               ? restingAt(patch, patch[now.fixture], now.position)
+                                               : now.parked;
+                if (buffer.levels[at] != rests) {
+                    buffer.levels[at] = rests;
                     ++buffer.revision;
                 }
                 buffer.owner[at] = 0;
                 buffer.shut.reset(at);
+                buffer.shutBy[at] = 0;
             } else if (!now.covered && was.covered) {
                 // Nobody's any more: released, which is zero.
                 if (buffer.levels[at] != 0) {
@@ -265,6 +276,7 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
                 }
                 buffer.owner[at] = 0;
                 buffer.shut.reset(at);
+                buffer.shutBy[at] = 0;
             }
             buffer.meaning[at] = now;
         }
@@ -321,8 +333,8 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
             const std::uint16_t channel = channelOf(fixture, kEmitters[e]);
             if (channel != 0 && reparked[in].test(std::size_t{channel} - 1) &&
                 virtuals[j].owner[virtuals[j].white ? kIntensity : e + 1] == 0) {
-                virtuals[j].color[e] = unitOfByte(
-                    parkedAt(fixture, std::size_t{channel} - std::size_t{fixture.address}));
+                virtuals[j].color[e] = unitOfByte(restingAt(
+                    patch_, fixture, std::size_t{channel} - std::size_t{fixture.address}));
             }
         }
     }
@@ -687,6 +699,20 @@ void DmxEngine::disarm(double now) {
     launch(none, now, 0, true);
 }
 
+std::uint8_t DmxEngine::restingAt(const std::vector<Fixture>& patch, const Fixture& fixture,
+                                  std::size_t position) const noexcept {
+    if (dark_ && position < fixture.channels.size()) {
+        const Role role = fixture.channels[position];
+        if (lights(role)) {
+            return 0;
+        }
+        if (role == Role::Strobe && darkByShutter(patch, fixture)) {
+            return closedAt(fixture, position);
+        }
+    }
+    return parkedAt(fixture, position);
+}
+
 template <typename Act>
 void DmxEngine::forLoneShutters(Act&& act) noexcept {
     for (const Fixture& fixture : patch_) {
@@ -715,8 +741,15 @@ void DmxEngine::closeShutters() noexcept {
             });
         }
         const std::uint8_t closed = closedAt(fixture, position);
-        if (buffers_[buffer].levels[at] != closed) {
+        const std::uint8_t level = buffers_[buffer].levels[at];
+        // Shut already at its closed level, or past it: `closed` is the middle of the band that
+        // shuts it, and a rule may have written the band's end, zero.
+        const bool wasShut =
+            parkedAt(fixture, position) >= closed ? level <= closed : level >= closed;
+        if (!wasShut) {
             buffers_[buffer].shut.set(at); // open until now: see `parkShutters`
+        } else if (buffers_[buffer].owner[at] != 0) {
+            buffers_[buffer].shutBy[at] = buffers_[buffer].owner[at];
         }
         writeChannel(buffer, at, kNoChannel, unitOfByte(closed));
         buffers_[buffer].owner[at] = 0;
@@ -727,12 +760,19 @@ void DmxEngine::closeShutters() noexcept {
 void DmxEngine::parkShutters() noexcept {
     forLoneShutters([this](std::uint32_t buffer, std::uint16_t at, const Fixture& fixture,
                            std::size_t position) {
-        if (buffers_[buffer].owner[at] == 0 && buffers_[buffer].shut.test(at)) {
+        Buffer& in = buffers_[buffer];
+        if (in.owner[at] != 0) {
+            return;
+        }
+        if (in.shut.test(at)) {
             writeChannel(buffer, at, kNoChannel, unitOfByte(parkedAt(fixture, position)));
+        } else {
+            in.owner[at] = in.shutBy[at];
         }
     });
     for (Buffer& buffer : buffers_) {
         buffer.shut.reset();
+        buffer.shutBy.fill(0);
     }
 }
 
@@ -756,9 +796,7 @@ void DmxEngine::blackout() noexcept {
         for (std::size_t position = 0; position < fixture.channels.size(); ++position) {
             const Role role = fixture.channels[position];
             const std::size_t dmx = std::size_t{fixture.address} + position;
-            if (dmx < 1 || dmx > kChannelsPerUniverse ||
-                (role != Role::Dimmer && role != Role::ColorBlend && !isEmitter(role) &&
-                 !zoneSwitch(role))) {
+            if (dmx < 1 || dmx > kChannelsPerUniverse || !lights(role)) {
                 continue;
             }
             writeChannel(static_cast<std::uint32_t>(found), static_cast<std::uint16_t>(dmx - 1),
@@ -781,9 +819,54 @@ void DmxEngine::blackout() noexcept {
     }
     composeVirtuals(kPastEveryHold); // every hold was let go of above
     closeShutters();
+    for (Buffer& buffer : buffers_) {
+        buffer.shutBy.fill(0); // nobody's, as every channel here
+    }
+    dark_ = true;
 }
 
 void DmxEngine::parkUnowned() noexcept {
+    if (dark_) {
+        dark_ = false;
+        // What is on its way to dark is on its way to where it is parked now: a lamp a TEST has
+        // just let go of is parked with the rest below, and what a TEST or an IDENTIFY is holding
+        // comes back to there. Left as they were, a lamp parked lit stayed dark through the START.
+        for (Running& running : running_) {
+            if (!running.passing) {
+                continue;
+            }
+            const bool handedBack = running.payload.kind == EffectKind::Level;
+            std::erase_if(running.tracks, [&](Track& track) {
+                std::size_t fixture = track.fixture;
+                std::size_t position = 0;
+                if (track.isVirtual) {
+                    if (track.component == kIntensity) {
+                        return handedBack;
+                    }
+                    const std::uint16_t channel =
+                        channelOf(patch_[fixture], kEmitters[track.component - 1u]);
+                    if (channel == 0) {
+                        return handedBack;
+                    }
+                    position = std::size_t{channel} - std::size_t{patch_[fixture].address};
+                } else {
+                    const Meaning& meaning = buffers_[track.buffer].meaning[track.channel];
+                    if (!meaning.covered || meaning.fixture >= patch_.size() ||
+                        (!lights(meaning.role) && meaning.role != Role::Strobe)) {
+                        return false;
+                    }
+                    fixture = meaning.fixture;
+                    position = meaning.position;
+                }
+                if (!handedBack) {
+                    endOf(running, track) = unitOfByte(parkedAt(patch_[fixture], position));
+                }
+                return handedBack;
+            });
+        }
+        std::erase_if(running_,
+                      [](const Running& r) { return r.tracks.empty() && r.moves.empty(); });
+    }
     // What is on its way somewhere is left to get there: a TEST, an IDENTIFY, a lamp handed back.
     const auto moving = [this](std::uint32_t buffer, std::uint16_t channel) {
         return std::any_of(running_.begin(), running_.end(), [&](const Running& running) {
@@ -818,7 +901,9 @@ void DmxEngine::parkUnowned() noexcept {
                 continue; // a virtual fixture's emitters are its colour, below
             }
             const auto at = static_cast<std::uint16_t>(dmx - 1);
-            if (buffers_[found].owner[at] == 0 && !moving(buffer, at)) {
+            // One PANIC found shut by a rule is that rule's still: see `Buffer::shutBy`.
+            if (buffers_[found].owner[at] == 0 && buffers_[found].shutBy[at] == 0 &&
+                !moving(buffer, at)) {
                 writeChannel(buffer, at, kNoChannel, unitOfByte(parkedAt(fixture, position)));
             }
         }
@@ -852,34 +937,54 @@ void DmxEngine::parkUnowned() noexcept {
     composeVirtuals(kPastEveryHold);
 }
 
-void DmxEngine::parkColors(const FixtureSet& fixtures) noexcept {
+void DmxEngine::parkForTest(const FixtureSet& fixtures) noexcept {
+    // Left to whatever is moving it, a lamp an earlier TEST is letting go of among them: `lights`
+    // is what `handBack` takes to dark again.
+    const auto moving = [this](const auto& matches) {
+        return std::any_of(running_.begin(), running_.end(), [&](const Running& running) {
+            return std::any_of(running.tracks.begin(), running.tracks.end(), matches);
+        });
+    };
     for (std::size_t i = 0; i < std::min(patch_.size(), kMaxRoutableFixtures); ++i) {
         const Fixture& fixture = patch_[i];
         const std::size_t found = bufferOf(fixture.universe);
-        if (!fixtures.test(i) || !fixture.enabled || found == static_cast<std::size_t>(-1) ||
-            !has(fixture, Role::Dimmer)) {
+        if (!fixtures.test(i) || !fixture.enabled || found == static_cast<std::size_t>(-1)) {
             continue;
         }
+        const bool isVirtualFixture = i < virtuals_.size() && virtuals_[i].active;
         for (std::size_t position = 0; position < fixture.channels.size(); ++position) {
+            const Role role = fixture.channels[position];
             const std::size_t dmx = std::size_t{fixture.address} + position;
-            if (!isEmitter(fixture.channels[position]) || dmx < 1 || dmx > kChannelsPerUniverse ||
-                buffers_[found].owner[dmx - 1] != 0) {
+            if (!lights(role) || zoneSwitch(role) || (isVirtualFixture && isEmitter(role)) ||
+                dmx < 1 || dmx > kChannelsPerUniverse || buffers_[found].owner[dmx - 1] != 0) {
                 continue;
             }
             const auto at = static_cast<std::uint16_t>(dmx - 1);
-            const bool moving =
-                std::any_of(running_.begin(), running_.end(), [&](const Running& running) {
-                    return std::any_of(
-                        running.tracks.begin(), running.tracks.end(), [&](const Track& track) {
-                            return !track.isVirtual && track.buffer == found && track.channel == at;
-                        });
-                });
-            if (!moving) {
+            if (!moving([&](const Track& track) {
+                    return !track.isVirtual && track.buffer == found && track.channel == at;
+                })) {
                 writeChannel(static_cast<std::uint32_t>(found), at, kNoChannel,
                              unitOfByte(parkedAt(fixture, position)));
             }
         }
+        if (!isVirtualFixture) {
+            continue;
+        }
+        Virtual& state = virtuals_[i];
+        const bool held =
+            state.white ||
+            std::any_of(state.owner.begin(), state.owner.end(),
+                        [](std::uint16_t owner) { return owner != 0; }) ||
+            moving([i](const Track& track) { return track.isVirtual && track.fixture == i; });
+        for (std::size_t e = 0; e < kEmitters.size() && !held; ++e) {
+            if (const std::uint16_t channel = channelOf(fixture, kEmitters[e]); channel != 0) {
+                state.color[e] = unitOfByte(
+                    parkedAt(fixture, std::size_t{channel} - std::size_t{fixture.address}));
+                state.dirty = true;
+            }
+        }
     }
+    composeVirtuals(kPastEveryHold);
 }
 
 void DmxEngine::reset() {
@@ -889,8 +994,10 @@ void DmxEngine::reset() {
         buffer.meaning.fill(Meaning{});
         buffer.owner.fill(0);
         buffer.shut.reset();
+        buffer.shutBy.fill(0);
         ++buffer.revision;
     }
+    dark_ = false;
     // Nothing carried over: a reset is the rig from nothing.
     for (Virtual& state : virtuals_) {
         state.active = false;
@@ -1602,6 +1709,30 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
         }
         const auto b = static_cast<std::uint32_t>(found);
         Buffer& buffer = buffers_[b];
+        const bool isVirtualFixture = i < virtuals_.size() && virtuals_[i].active;
+        // **In a rig resting dark, everything that lights the fixture goes with the last of what
+        // is let go of**: a TEST lights a lamp by where it is parked too (`parkForTest`), and that
+        // part is nobody's. Not while another TEST has any of it.
+        bool goesDark = false;
+        if (dark_) {
+            bool going = false;
+            bool stays = false;
+            const auto count = [&](std::uint16_t owner) {
+                (goes(owner, i) ? going : stays) |= owner != 0;
+            };
+            for (std::size_t position = 0; position < fixture.channels.size(); ++position) {
+                const std::size_t dmx = std::size_t{fixture.address} + position;
+                if (dmx >= 1 && dmx <= kChannelsPerUniverse) {
+                    count(buffer.owner[dmx - 1]);
+                }
+            }
+            if (isVirtualFixture) {
+                for (const std::uint16_t owner : virtuals_[i].owner) {
+                    count(owner);
+                }
+            }
+            goesDark = going && !stays;
+        }
         std::array<std::uint16_t, kRoles.size()> seen{}; // how many of each role so far
         for (std::size_t position = 0; position < fixture.channels.size(); ++position) {
             const Role role = fixture.channels[position];
@@ -1611,7 +1742,15 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
                 continue;
             }
             const auto at = static_cast<std::uint16_t>(dmx - 1);
-            if (!goes(buffer.owner[at], i)) {
+            if (goes(buffer.shutBy[at], i)) {
+                // A laser PANIC found this rule had shut, and the rule has let go of it: nothing
+                // keeps it shut now but PANIC, so letting go of that parks it.
+                buffer.shutBy[at] = 0;
+                buffer.shut.set(at);
+            }
+            const bool unlit = goesDark && lights(role) && !(isVirtualFixture && isEmitter(role)) &&
+                               buffer.levels[at] != 0;
+            if (!goes(buffer.owner[at], i) && !unlit) {
                 continue;
             }
             buffer.owner[at] = 0;
@@ -1624,7 +1763,7 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
             track.fixture = static_cast<std::uint16_t>(i);
             track.source = role;
             track.nth = nth;
-            double parked = unitOfByte(parkedAt(fixture, position));
+            double parked = unitOfByte(restingAt(patch_, fixture, position));
             const Role partner = role == Role::Pan    ? Role::PanFine
                                  : role == Role::Tilt ? Role::TiltFine
                                                       : Role::Unused;
@@ -1645,7 +1784,7 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
         }
         // A fixture whose brightness is its colour: its colour and intensity, as parked — the
         // colour its emitters are parked at, at full intensity, which is how it starts.
-        if (i < virtuals_.size() && virtuals_[i].active) {
+        if (isVirtualFixture) {
             Virtual& state = virtuals_[i];
             // Which parts go back. The white a dimmer gave it goes with the intensity, whoever has
             // flashed it since (IDENTIFY puts back what it found); any other colour goes with
@@ -1655,6 +1794,8 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
             parts[kIntensity] = intensityGoing;
             for (std::size_t component = 1; component < parts.size(); ++component) {
                 parts[component] = state.white ? intensityGoing : goes(state.owner[component], i);
+                parts[component] =
+                    parts[component] || (goesDark && state.color[component - 1] > 0.0);
             }
             // **The two as one level, when both go.** Faded apart — the colour down from the
             // white, the intensity up from a flash's dark — the par glowed a quarter white half
@@ -1695,11 +1836,11 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
                     track.source = emitter;
                     track.from = state.color[component - 1];
                     const std::uint16_t channel = channelOf(fixture, emitter);
-                    track.to =
-                        channel == 0
-                            ? 0.0
-                            : unitOfByte(parkedAt(fixture, std::size_t{channel} -
-                                                               std::size_t{fixture.address}));
+                    track.to = channel == 0
+                                   ? 0.0
+                                   : unitOfByte(restingAt(patch_, fixture,
+                                                          std::size_t{channel} -
+                                                              std::size_t{fixture.address}));
                 }
                 staging_.tracks.push_back(track);
             }
@@ -1758,6 +1899,16 @@ void DmxEngine::launch(const Payload& payload, double now, const FixtureSet& fix
     composeVirtuals(now);
 }
 
+double DmxEngine::progressAt(const Running& running, double now) noexcept {
+    // Over is all of it, by the same sum that ends the effect: `(start + duration) - start` can
+    // come a hair short of `duration`, and a square path a hair short of its end is at another
+    // corner.
+    if (running.duration <= 0.0 || now >= running.start + running.duration) {
+        return 1.0;
+    }
+    return std::clamp((now - running.start) / running.duration, 0.0, 1.0);
+}
+
 DmxEngine::Aim DmxEngine::aimAt(const Running& running, const Move& move, double now) noexcept {
     const Payload& payload = running.payload;
     if (payload.kind != EffectKind::Path) {
@@ -1766,14 +1917,14 @@ DmxEngine::Aim DmxEngine::aimAt(const Running& running, const Move& move, double
         const double each =
             payload.durationSeconds > 0.0f ? static_cast<double>(payload.durationSeconds) : 0.0;
         const double mine =
-            each > 0.0 ? std::clamp((now - running.start - move.lag * each) / each, 0.0, 1.0) : 1.0;
+            each > 0.0 && now < running.start + running.duration
+                ? std::clamp((now - running.start - move.lag * each) / each, 0.0, 1.0)
+                : 1.0;
         const double shaped = curveAt(payload.curve, mine);
         return {move.fromPan + (move.toPan - move.fromPan) * shaped,
                 move.fromTilt + (move.toTilt - move.fromTilt) * shaped};
     }
-    const double progress = running.duration > 0.0
-                                ? std::clamp((now - running.start) / running.duration, 0.0, 1.0)
-                                : 1.0;
+    const double progress = progressAt(running, now);
     const double turns =
         progress * static_cast<double>(payload.cycles > 0.0f ? payload.cycles : 1.0f);
     const double size = std::clamp(static_cast<double>(payload.size), 0.0, 1.0);
@@ -1814,9 +1965,7 @@ DmxEngine::Aim DmxEngine::aimAt(const Running& running, const Move& move, double
 
 void DmxEngine::evaluate(const Running& running, double now) {
     const Payload& payload = running.payload;
-    const double progress = running.duration > 0.0
-                                ? std::clamp((now - running.start) / running.duration, 0.0, 1.0)
-                                : 1.0;
+    const double progress = progressAt(running, now);
 
     switch (payload.kind) {
     case EffectKind::Pulse: {

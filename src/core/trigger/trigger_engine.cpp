@@ -700,7 +700,8 @@ void TriggerEngine::onBarDeclared(const Context& context) {
     }
 }
 
-void TriggerEngine::manual(const Context& context) {
+void TriggerEngine::manual(const Context& context,
+                           const std::function<void(std::string_view)>& pressed) {
     if (panicked_) {
         return;
     }
@@ -711,7 +712,9 @@ void TriggerEngine::manual(const Context& context) {
         if (!rule.conditionsHold(context)) {
             continue;
         }
-        dispatch(rule, context);
+        if (dispatch(rule, context) && !rule.muted() && pressed) {
+            pressed(rule.id());
+        }
     }
 }
 

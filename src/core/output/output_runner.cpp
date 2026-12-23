@@ -450,10 +450,12 @@ void OutputRunner::noteHolds(std::string_view ruleId, const trigger::Message& me
     if (message.kind == Kind::MidiNote && message.value > 0) {
         // Struck again, so a Note Off an earlier one of it is still owed would cut this one.
         std::erase_if(heldNotes_, [&message](HeldNote& held) {
-            if (!held.refused || held.channel != message.channel || held.number != message.number) {
+            if (held.refused == 0 || held.channel != message.channel ||
+                held.number != message.number) {
                 return false;
             }
-            held.outputs &= ~message.outputs;
+            held.outputs &= ~(held.refused & message.outputs);
+            held.refused &= ~message.outputs;
             return held.outputs == 0;
         });
         for (HeldNote& held : heldNotes_) {
@@ -465,16 +467,15 @@ void OutputRunner::noteHolds(std::string_view ruleId, const trigger::Message& me
             }
         }
         heldNotes_.push_back(HeldNote{std::string(ruleId), message.outputs, message.channel,
-                                      message.number, message.moment, false});
+                                      message.number, message.moment, 0});
         return;
     }
     if (message.kind == Kind::MidiNoteOff || message.kind == Kind::MidiNote) {
         if (!taken) {
             // Still on, and its release spent: `retryRefused` has another go.
             for (HeldNote& held : heldNotes_) {
-                if (held.channel == message.channel && held.number == message.number &&
-                    (held.outputs & message.outputs) != 0) {
-                    held.refused = true;
+                if (held.channel == message.channel && held.number == message.number) {
+                    held.refused |= held.outputs & message.outputs;
                 }
             }
             return;
@@ -485,6 +486,7 @@ void OutputRunner::noteHolds(std::string_view ruleId, const trigger::Message& me
                 return false;
             }
             held.outputs &= ~message.outputs;
+            held.refused &= ~message.outputs;
             return held.outputs == 0;
         });
         return;
@@ -711,7 +713,7 @@ void OutputRunner::holdUnsent() {
             });
         if (!held) {
             // Nobody's now: the rule that had it let go of it.
-            heldNotes_.push_back(HeldNote{{}, bit, off.channel, off.number, off.moment, true});
+            heldNotes_.push_back(HeldNote{{}, bit, off.channel, off.number, off.moment, bit});
         }
     }
 }
@@ -719,7 +721,7 @@ void OutputRunner::holdUnsent() {
 void OutputRunner::retryRefused(double now) {
     std::vector<HeldNote> going;
     for (const HeldNote& held : heldNotes_) {
-        if (!held.refused) {
+        if (held.refused == 0) {
             continue;
         }
         std::uint64_t taking = 0;
@@ -727,7 +729,7 @@ void OutputRunner::retryRefused(double now) {
         for (std::size_t i = 0; i < transports_.outputs().size() && i < kMaxRoutableTargets; ++i) {
             const std::uint64_t bit = std::uint64_t{1} << i;
             if (const MidiOutput* const port = transports_.midiTarget(i);
-                port != nullptr && (held.outputs & bit) != 0) {
+                port != nullptr && (held.refused & bit) != 0) {
                 (port->failing() ? failing : taking) |= bit;
             }
         }
@@ -735,7 +737,7 @@ void OutputRunner::retryRefused(double now) {
             going.push_back(held);
             // A rule sending everywhere names outputs there are none of: with no device still to
             // come back holding the note, nothing is.
-            going.back().outputs = failing != 0 ? taking : held.outputs;
+            going.back().outputs = failing != 0 ? taking : held.refused;
         }
     }
     for (const HeldNote& held : going) {
@@ -1358,7 +1360,10 @@ void OutputRunner::apply(const OutputCommand& command) {
             overRun_ = static_cast<std::uint64_t>(command.count);
             break;
         case OutputCommand::Kind::Manual:
-            triggers_.manual(contextAt(now));
+            triggers_.manual(contextAt(now), [this](std::string_view id) {
+                // Pressed for the show: what it lit is not the TEST's to let go of any more.
+                std::erase_if(tested_, [id](const TestedLights& one) { return one.ruleId == id; });
+            });
             break;
         case OutputCommand::Kind::Bar: {
             // "This bar is bar n": the bar of the last beat fired — or, before a downbeat has
@@ -1379,7 +1384,7 @@ void OutputRunner::apply(const OutputCommand& command) {
                 rule != nullptr && quiet_ && !panicked_.load(std::memory_order_relaxed) &&
                 rule->config().sendKind == trigger::Message::Kind::Dmx) {
                 // The lamps as START would have them, or STOP's dark hides what the rule does.
-                transports_.dmx().parkColors(rule->fixtureMask());
+                transports_.dmx().parkForTest(rule->fixtureMask());
             }
             if (triggers_.test(command.ruleId, contextAt(now))) {
                 noteTested(command.ruleId);
@@ -1482,6 +1487,7 @@ void OutputRunner::setTargets(const std::vector<OutputTarget>& targets) {
         // A held note follows its outputs too, and is forgotten where they have all gone.
         std::erase_if(heldNotes_, [&moved](HeldNote& held) {
             held.outputs = trigger::remapBits(held.outputs, moved);
+            held.refused = trigger::remapBits(held.refused, moved);
             return held.outputs == 0;
         });
         resolveRouting();
@@ -1577,8 +1583,9 @@ trigger::Context OutputRunner::contextAt(double now) const {
     context.beatSeconds = state.gridBpm > 0.0 ? 60.0 / state.gridBpm : 0.0;
     context.confidence = state.confidence;
     context.locked = state.locked;
-    // Nothing a rule watches fires before a lock has been earned — see `Context::acquired`.
-    context.acquired = state.acquired;
+    // Nothing a rule watches fires before a lock has been earned — see `Context::acquired` — and
+    // a run whose input has gone has none: see `overRun_`.
+    context.acquired = state.acquired && !overRun();
     context.locksEarned = state.locksEarned;
     context.meter = state.beatsPerBar;
     context.beatInBar = state.beatInBar;
@@ -1766,7 +1773,7 @@ void OutputRunner::drainOnce(double now) {
         const tracking::TempoState state = source_.state();
         // Seen whether or not it fires, and fired only once a lock has been earned, as a beat is.
         const bool late = countMoved(state.barsDeclared, barsDeclaredSeen_);
-        if (quiet_ || !state.acquired) {
+        if (quiet_ || !state.acquired || overRun()) {
             return;
         }
         if (pressed) {
@@ -1820,8 +1827,7 @@ void OutputRunner::drainOnce(double now) {
     // be one hit as far as anything downstream is concerned, and the classifier's own
     // minimum gap is sixty.
     // Not from a run whose input has gone, as its beats are not: see `overRun_`.
-    if (countMoved(source_.intensity().onsets, onsetsSeen_) && !quiet_ &&
-        source_.runNumber() != overRun_) {
+    if (countMoved(source_.intensity().onsets, onsetsSeen_) && !quiet_ && !overRun()) {
         guarded("the onset rules", [&] { triggers_.onOnset(context); });
     }
     // **The input gone quiet disarms the lasers.** Nothing fires until

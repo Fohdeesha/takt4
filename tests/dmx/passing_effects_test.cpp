@@ -764,4 +764,30 @@ TEST_CASE("a TEST of a head's pan while it is on its way leaves it where it was 
         CHECK(at(engine, 1) == at(alone, 1));
         CHECK(at(engine, 3) == at(alone, 3));
     }
+    SECTION("a square, whenever it was started") {
+        // Its end was worked out as (start + length) - start, which now and then comes a hair short
+        // of the length: another corner, the far end of the tilt. As it does at these starts.
+        move.kind = EffectKind::Path;
+        move.shape = takt4::dmx::PathShape::Square;
+        move.size = 1.0f;
+        move.cycles = 1.0f;
+        move.durationSeconds = 0.7f;
+        int wrong = 0;
+        for (const int ms : {27301, 27306, 27313, 27318, 27325}) {
+            const double start = 100.0 + ms * 0.001;
+            DmxEngine one;
+            one.setPatch(engine.patch());
+            one.start(0b1, move, start, "round");
+            one.tick(start + 0.1);
+            one.holdChannel(0, 3, 10, 0.1, start + 0.1);
+            run(one, start + 0.1, start + 1.0);
+            DmxEngine alone;
+            alone.setPatch(engine.patch());
+            alone.start(0b1, move, start, "round");
+            alone.tick(start + 0.1);
+            alone.tick(start + 1.0);
+            wrong += at(one, 3) == at(alone, 3) ? 0 : 1;
+        }
+        CHECK(wrong == 0);
+    }
 }

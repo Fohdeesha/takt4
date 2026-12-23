@@ -534,6 +534,201 @@ TEST_CASE("a laser with a shutter and no dimmer is shut by STOP, PANIC and a bla
     runner.stop();
 }
 
+TEST_CASE("a laser a rule had shut before PANIC is still that rule's after it",
+          "[output][dmx][release]") {
+    // PANIC made it nobody's: muting the rule, which gives a laser back to where it is parked, then
+    // did nothing, and it stayed dark until STOP and START.
+    Transports::Config config;
+    config.patch = {shutterLaser("laser", 1, true)}; // parked open at 200, shut at 3
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    // The level a rule shuts it with need not be the one the fixture's file gives.
+    const int level = GENERATE(3, 0);
+    INFO("shut with " << level);
+    runner.post(OutputCommand::rules({lighting("shut", {"laser"}, Role::Strobe, level)}));
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 2, level, 0.5));
+    runner.panic(true);
+    REQUIRE(runner.sync());
+    CHECK(at(runner, 2) == 3);
+    SECTION("PANIC let go of, and then the rule muted") {
+        SECTION("pressed once") {}
+        SECTION("pressed twice") {
+            runner.panic(true);
+        }
+        SECTION("and takt4 started again meanwhile") {
+            runner.setTracking(true); // as the PC waking up does
+        }
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 3);
+        rest(0.05);
+        CHECK(at(runner, 2) == 3);
+        runner.post(OutputCommand::ruleMuted("shut", true));
+        CHECK(comesTo(runner, 2, 200, kHandedBack));
+    }
+    SECTION("the rule muted under PANIC, which it does not open, and letting go of it does") {
+        runner.post(OutputCommand::ruleMuted("shut", true));
+        REQUIRE(runner.sync());
+        rest(kHandedBack);
+        CHECK(at(runner, 2) == 3);
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 200);
+    }
+    SECTION("STOP and START, which are a new run") {
+        runner.setTracking(false);
+        runner.setTracking(true);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 3);
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 200);
+    }
+    runner.stop();
+}
+
+TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[output][dmx][release]") {
+    // STOP puts the lights out, and out they stay until START: a lamp parked lit came on when its
+    // address was typed again, and stayed on once a TEST of it was over.
+    Transports::Config config;
+    // An RGB par parked red, a par with a dimmer parked up in white, and a laser parked open.
+    config.patch = {made("bare", 1, 1), made("par", 3, 10), shutterLaser("laser", 20, true)};
+    config.patch[0].parked = {200, 0, 0};
+    config.patch[1].parked = {255, 255, 255, 255};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config red = lighting("red", {"par"}, Role::Dimmer, 0);
+    red.dmx.effect = EffectKind::Color;
+    red.dmx.color.kind = takt4::trigger::GeneratorKind::Fixed;
+    red.dmx.color.fixed = takt4::trigger::Value::ofText("#ff0000");
+    Rule::Config half = lighting("half", {"bare"}, Role::Dimmer, 128);
+    Rule::Config open = lighting("open", {"laser"}, Role::Strobe, 220);
+    for (Rule::Config* const rule : {&red, &half, &open}) {
+        rule->trigger = takt4::trigger::Trigger::Bar;
+    }
+    runner.post(OutputCommand::rules({red, half, open}));
+    REQUIRE(runner.sync());
+    REQUIRE(at(runner, 1) == 200);
+    REQUIRE(at(runner, 10) == 255);
+    REQUIRE(at(runner, 21) == 200);
+    runner.setTracking(false);
+    REQUIRE(runner.sync());
+    const auto dark = [&](std::uint16_t bare, std::uint16_t par, std::uint16_t laser) {
+        return at(runner, bare) == 0 && at(runner, par) == 0 && at(runner, laser + 1) == 3;
+    };
+    REQUIRE(dark(1, 10, 20));
+    const double tested = 3.0 + kHandedBack;
+
+    SECTION("edited") {
+        std::vector<Fixture> patch = config.patch;
+        SECTION("where they are parked") {
+            patch[0].parked = {0, 90, 0};
+            patch[1].parked = {200, 255, 255, 255};
+            patch[2].parked = {7, 190};
+            runner.post(OutputCommand::patch(patch));
+            REQUIRE(runner.sync());
+            CHECK(dark(1, 10, 20));
+            CHECK(at(runner, 2) == 0);
+            CHECK(at(runner, 20) == 7); // the pattern wheel lights nothing
+        }
+        SECTION("where they are") {
+            patch[0].address = 101;
+            patch[1].address = 110;
+            patch[2].address = 120;
+            runner.post(OutputCommand::patch(patch));
+            REQUIRE(runner.sync());
+            CHECK(dark(101, 110, 120));
+        }
+        runner.setTracking(true);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, patch[0].address + (patch[0].parked[1] != 0 ? 1 : 0)) != 0);
+        CHECK(at(runner, patch[1].address) == patch[1].parked[0]);
+        CHECK(at(runner, patch[2].address + 1) == patch[2].parked[1]);
+    }
+    SECTION("a colour tested on a lamp whose dimmer is parked up is seen, and then dark") {
+        runner.post(OutputCommand::testRule("red"));
+        REQUIRE(comesTo(runner, 10, 255, 0.5));
+        CHECK(comesTo(runner, 12, 0, 0.5));
+        CHECK(at(runner, 11) == 255);
+        CHECK(comesTo(runner, 10, 0, tested));
+        rest(0.05);
+        CHECK(at(runner, 10) == 0);
+        runner.setTracking(true);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 10) == 255);
+        CHECK(at(runner, 12) == 255);
+    }
+    SECTION("a par with no dimmer, in the colour it is parked in") {
+        runner.post(OutputCommand::testRule("half"));
+        CHECK(comesTo(runner, 1, 100, 0.5));
+        CHECK(at(runner, 2) == 0);
+        CHECK(comesTo(runner, 1, 0, tested));
+        rest(0.05);
+        CHECK(at(runner, 1) == 0);
+    }
+    SECTION("a laser opened, and shut again after it") {
+        runner.post(OutputCommand::testRule("open"));
+        REQUIRE(comesTo(runner, 21, 220, 0.5));
+        CHECK(comesTo(runner, 21, 3, tested));
+        rest(0.05);
+        CHECK(at(runner, 21) == 3);
+    }
+    SECTION("START while they are going dark parks them") {
+        runner.post(OutputCommand::testRule("red"));
+        runner.post(OutputCommand::testRule("half"));
+        runner.post(OutputCommand::testRule("open"));
+        REQUIRE(comesTo(runner, 21, 220, 0.5));
+        SECTION("as the TESTs end") {
+            REQUIRE(comesTo(runner, 21, 3, tested));
+        }
+        SECTION("the TESTs still on") {}
+        SECTION("and a channel under TEST with them") {
+            runner.post(OutputCommand::channelTest(0, 10, 40, 0.2));
+        }
+        runner.setTracking(true);
+        CHECK(comesTo(runner, 1, 200, kHandedBack));
+        CHECK(comesTo(runner, 10, 255, kHandedBack));
+        CHECK(comesTo(runner, 12, 255, kHandedBack));
+        CHECK(comesTo(runner, 21, 200, kHandedBack));
+    }
+    runner.stop();
+}
+
+TEST_CASE("a lamp MANUAL lit is the show's, though its rule was tested just before",
+          "[output][dmx][release]") {
+    // Before the first START, and after a STOP, a TEST's lights are let go of when it is over: the
+    // TEST's clock put out what MANUAL had lit since.
+    Transports::Config config;
+    config.patch = {made("a", 0, 1)};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.post(OutputCommand::rules({lighting("full", {"a"}, Role::Dimmer, 255)}));
+    runner.post(OutputCommand::testRule("full"));
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 1, 255, 0.5));
+    const int then = GENERATE(0, 1, 2);
+    INFO((then == 0 ? "left alone" : then == 1 ? "MANUAL pressed" : "MANUAL pressed, and muted"));
+    if (then == 2) {
+        runner.post(OutputCommand::ruleMuted("full", true));
+        runner.post(OutputCommand::testRule("full")); // which a mute does not stop
+        REQUIRE(runner.sync());
+        REQUIRE(comesTo(runner, 1, 255, 0.5));
+    }
+    if (then != 0) {
+        runner.post(OutputCommand::manual());
+    }
+    rest(3.0 + kHandedBack);
+    CHECK(at(runner, 1) == (then == 1 ? 255 : 0));
+    runner.stop();
+}
+
 TEST_CASE("a crash lets go of the rig as PANIC does, and that is the last thing sent",
           "[output][dmx][liberation][release]") {
     // A crash ended the process and told nobody: Liberation went on playing the last clip and a
@@ -770,5 +965,54 @@ TEST_CASE("a hit heard as the input was lost fires nothing", "[output][trigger][
     source.publish(lockedBeat(1, 1, 1).state);
     source.hit();
     CHECK(comesTo(runner, 1, 200, 0.5));
+    runner.stop();
+}
+
+TEST_CASE("nothing said by a run whose input has gone fires a rule", "[output][trigger][lost]") {
+    // Its last locked state stays published until the input is open again, a second at the least: a
+    // tempo that moved in it, or a DOWNBEAT pressed on it, put a light back on after the rig had
+    // been let go of.
+    Transports::Config config;
+    config.patch = {made("a", 0, 1)};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config rule = lighting("rule", {"a"}, Role::Dimmer, 200);
+    const bool declared = GENERATE(false, true);
+    rule.trigger = declared ? takt4::trigger::Trigger::Bar : takt4::trigger::Trigger::TempoChange;
+    INFO((declared ? "a DOWNBEAT" : "the tempo"));
+    takt4::tracking::TempoState state = lockedBeat(2, 2, 1).state;
+    source.publish(state);
+    runner.post(OutputCommand::rules({rule}));
+    REQUIRE(runner.sync());
+    rest(0.05);
+    (void)runner.takeFired(); // the lock itself, which is a tempo rule's first change
+    const auto says = [&] {
+        if (declared) {
+            ++state.barsDeclared;
+            state.declaredBar = ++state.bars;
+            state.beatInBar = 1;
+        } else {
+            state.bpm += 4.0;
+            state.gridBpm = state.bpm;
+        }
+        source.publish(state);
+        rest(0.1);
+        return runner.takeFired().size();
+    };
+    const bool lost = GENERATE(false, true);
+    INFO((lost ? "lost" : "still there"));
+    if (lost) {
+        runner.post(OutputCommand::inputLost());
+        REQUIRE(runner.sync());
+    }
+    CHECK(says() == (lost ? 0u : 1u));
+    CHECK(at(runner, 1) == (lost ? 0 : 200));
+    source.start(); // open again, and locked
+    source.publish(state);
+    rest(0.05);
+    (void)runner.takeFired();
+    CHECK(says() == 1u);
     runner.stop();
 }
