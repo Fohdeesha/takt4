@@ -5263,6 +5263,16 @@ TEST_CASE("saved outputs that cannot open do not stop the window opening", "[ui]
     // And the device left at home is still said beside it rather than written over.
     CHECK(status.find("lights") != std::string::npos);
     CHECK(controller->statusIsError());
+
+    // **For as long as it is so**, whatever is said in between: both were news, and gone after
+    // eight seconds — or never seen, when the look-up had failed before the window was up.
+    const takt4::test::TempDir dir;
+    controller->exportTo(dir.path() / "elsewhere.json");
+    controller->showStatusAt(controller->secondsNow() + 60.0);
+    status = std::string(controller->window().get_status());
+    INFO("a minute on: " << status);
+    CHECK(status.find("hall") != std::string::npos);
+    CHECK(status.find("lights") != std::string::npos);
 }
 
 TEST_CASE("a saved OSC prefix that is not an address does not stop the window opening", "[ui]") {

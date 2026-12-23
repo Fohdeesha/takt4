@@ -2922,20 +2922,21 @@ void WindowController::applyTargets() {
     if (answer) {
         outputErrorShown_ = error;
     }
-    std::string complaint;
+    outputComplaint_.clear();
     if (!bad.empty()) {
-        complaint = "outputs: " + bad + ".";
+        outputComplaint_ = "outputs: " + bad + ".";
     } else if (!duplicate.empty()) {
-        complaint = "outputs: two are called \"" + duplicate +
-                    "\". Rename one so the rule editor can tell them apart.";
-    } else if (!error.empty()) {
-        // A MIDI device that is not on this machine. The rest of the rig is still sending;
-        // what failed is one output, and the whole point is that they are separate.
-        complaint = "outputs: " + error;
+        outputComplaint_ = "outputs: two are called \"" + duplicate +
+                           "\". Rename one so the rule editor can tell them apart.";
     }
-    if (!complaint.empty()) {
-        raiseTrouble(StatusLine::Trouble::Outputs, complaint);
-    } else if (clearTrouble(StatusLine::Trouble::Outputs) && !line_.lastWasError()) {
+    // And what could not be opened: a MIDI device that is not on this machine. The rest of the rig
+    // is still sending; what failed is one output, and the whole point is that they are separate.
+    outputProblemsShown_.clear();
+    for (const output::Transports::Problem& problem : runner_.snapshot().outputProblems) {
+        outputProblemsShown_.push_back(problem.text);
+    }
+    const bool hadTrouble = !line_.troubleText(StatusLine::Trouble::Outputs).empty();
+    if (!sayOutputTrouble(error) && hadTrouble && !line_.lastWasError()) {
         // **Only the outputs' own complaint is taken down**: anything else the line says is about
         // something else, and stays.
         if (running()) {
@@ -4705,6 +4706,29 @@ void WindowController::publishRowProblems(const output::OutputRunner::Snapshot& 
     publishTargetRows();
 }
 
+bool WindowController::sayOutputTrouble(const std::string& error) {
+    // **Every output that cannot be reached, not only the one just found out.** One status line,
+    // and a MIDI device left at home and a host that will not resolve are both things the operator
+    // has to hear about — the second used to write the first away.
+    std::string found;
+    for (const std::string& problem : outputProblemsShown_) {
+        found += (found.empty() ? "outputs: " : "; ") + problem;
+    }
+    if (!found.empty()) {
+        found += ".";
+    } else if (!error.empty()) {
+        found = "outputs: " + error;
+    }
+    std::string text = outputComplaint_;
+    text += (text.empty() || found.empty() ? "" : " ") + found;
+    if (text.empty()) {
+        (void)clearTrouble(StatusLine::Trouble::Outputs);
+        return false;
+    }
+    raiseTrouble(StatusLine::Trouble::Outputs, text);
+    return true;
+}
+
 void WindowController::publishOutputProblems(
     const std::vector<output::Transports::Problem>& found) {
     std::vector<std::string> problems;
@@ -4714,24 +4738,13 @@ void WindowController::publishOutputProblems(
     if (problems == outputProblemsShown_) {
         return;
     }
-    const bool arrived = std::any_of(problems.begin(), problems.end(), [this](const auto& p) {
-        return std::find(outputProblemsShown_.begin(), outputProblemsShown_.end(), p) ==
-               outputProblemsShown_.end();
-    });
-    if (arrived) {
-        // **Every output that cannot be reached, not only the one just found out.** One status
-        // line, and a MIDI device left at home and a host that will not resolve are both things
-        // the operator has to hear about — the second used to write the first away.
-        std::string text;
-        for (const std::string& problem : problems) {
-            text += text.empty() ? "" : "; ";
-            text += problem;
-        }
-        report("outputs: " + text + ".", true);
-    } else if (problems.empty() && !outputProblemsShown_.empty()) {
+    // **For as long as it is so.** Said as news it was gone after eight seconds, and one found out
+    // while the window was still being made — a name with no network to look it up on fails at
+    // once — was behind what the window said of its start, and never seen at all.
+    outputProblemsShown_ = problems;
+    if (!sayOutputTrouble({})) {
         report("outputs: every output can be reached again.", false);
     }
-    outputProblemsShown_ = problems;
 }
 
 void WindowController::publishLostMidi(const std::vector<std::string>& lost,

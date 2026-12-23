@@ -256,6 +256,8 @@ public:
     void superviseThroughModalLoops();
     /// The clock every `now` here is on: seconds since the window was made.
     double secondsNow() const { return nowSeconds(); }
+    /// The status line as it reads at `now`, for the tests: what is news goes, what is wrong stays.
+    void showStatusAt(double now) { refreshStatus(now); }
 
     /// The manual controls. Each one posts on the engine's control queue and returns;
     /// the inference thread applies it before the next frame it tracks, so none of them
@@ -792,6 +794,10 @@ private:
     /// The same for outputs that cannot be sent to — a host name that will not resolve, found
     /// out on a thread of its own long after the edit that typed it was applied.
     void publishOutputProblems(const std::vector<output::Transports::Problem>& problems);
+    /// The outputs' trouble on the status line, made of what is wrong with the rows as typed and
+    /// every output that cannot be reached — or `error`, before the output thread has listed any.
+    /// False when nothing is wrong, and none is said.
+    bool sayOutputTrouble(const std::string& error);
     /// Each row's own reason, under the row, for as long as it holds — see `rowProblems_`.
     void publishRowProblems(const output::OutputRunner::Snapshot& live);
     /// A control input that was asked for and would not open, tried again when it is due — see
@@ -1076,6 +1082,9 @@ private:
     std::uint16_t newTargetPort_ = 9000;
     /// The output problems the status line last reported. See `publishOutputProblems`.
     std::vector<std::string> outputProblemsShown_;
+    /// What is wrong with the rows as they were last applied: an address that is none, two names
+    /// the same. Empty when they are fine.
+    std::string outputComplaint_;
     /// The output thread's counters as the window last showed them. See `publishOutputTrouble`.
     output::OutputRunner::Snapshot::Trouble outputTroubleShown_;
     /// The runner's snapshot as `publishOutputs` last copied it, and which one that was.
