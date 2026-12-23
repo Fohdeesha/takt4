@@ -2,6 +2,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <cstdint>
@@ -897,12 +898,42 @@ TEST_CASE("a rule on the first beat 1 after a lock fires once a lock, on that be
         beat(1);
         CHECK(sink.sent.size() == 2);
     }
-    SECTION("a DOWNBEAT pressed on a beat gone out already is that beat 1") {
+    SECTION("a DOWNBEAT pressed after its beat has gone out is not it: the next beat 1 is") {
+        // Sent on the press it started the other end's bar over up to half a beat late, with
+        // nothing to put that right until the next lock.
         lock();
         beat(3);
         engine.onBarDeclared(context(1));
+        CHECK(sink.sent.size() == 1);
+        beat(2);
+        beat(3);
         beat(4);
+        CHECK(sink.sent.size() == 1);
         beat(1);
+        CHECK(sink.sent.size() == 2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("held for the rule's own wait, and dropped by PANIC: it is owed the next beat 1") {
+        Rule::Config late = simple("resync", Trigger::LockDownbeat);
+        late.delayOn = true;
+        late.delayUnit = takt4::trigger::DelayUnit::Milliseconds;
+        late.delaySeconds = 0.3;
+        engine.setRules({late});
+        lock();
+        beat(3);
+        beat(1);
+        REQUIRE(engine.heldFires() == 1);
+        engine.panic(context(1));
+        engine.release();
+        beat(2);
+        beat(1);
+        beat(2);
+        beat(3); // the wait over
+        CHECK(sink.sent.size() == 2);
+        beat(1);
+        beat(2);
+        beat(3);
         CHECK(sink.sent.size() == 2);
     }
     SECTION("switched off over a lock, it is not owed that one when it is switched on") {
@@ -1627,6 +1658,124 @@ TEST_CASE("a rule's wait holds its fire, and its follow-ups after it", "[trigger
     SECTION("a test does not wait") {
         CHECK(engine.test("late", beatAt(1, 1, 1, 30.0)));
         CHECK(sink.sent.size() == 3);
+    }
+}
+
+TEST_CASE("a tempo held for its rule's wait and dropped is told later",
+          "[trigger][engine][delay]") {
+    // Taken as told when the rule fired, it was not a change again: a tempo rule with a wait whose
+    // one message PANIC had dropped left the other end at the last record's tempo.
+    Recorder sink;
+    TriggerEngine engine(sink);
+    Rule::Config rule = simple("tempo", Trigger::TempoChange);
+    rule.delayOn = true;
+    rule.delayUnit = takt4::trigger::DelayUnit::Milliseconds;
+    rule.delaySeconds = 0.2;
+    engine.setRules({rule});
+    Context hunting = beatAt(1, 1, 1, 0.0);
+    hunting.acquired = false;
+    engine.advance(hunting);
+    engine.advance(beatAt(1, 1, 1, 1.0)); // locked: the first tempo, waiting
+    REQUIRE(engine.heldFires() == 1);
+    REQUIRE(sink.sent.empty());
+
+    const auto toldAfter = [&](double from) {
+        const std::size_t before = sink.sent.size();
+        for (double now = from; now < from + 1.0; now += 0.01) {
+            engine.advance(beatAt(1, 1, 1, now));
+        }
+        return sink.sent.size() - before;
+    };
+    SECTION("PANIC, once it is let go of") {
+        engine.panic(beatAt(1, 1, 1, 1.1));
+        CHECK(toldAfter(1.1) == 0);
+        engine.release();
+        CHECK(toldAfter(3.0) == 1);
+    }
+    SECTION("muted while it waited, once it is unmuted") {
+        engine.find("tempo")->setMuted(true);
+        engine.releaseRule("tempo", 1.1);
+        CHECK(toldAfter(1.1) == 0);
+        const std::uint64_t mutedOnce = engine.muted();
+        CHECK(toldAfter(3.0) == 0);
+        CHECK(engine.muted() == mutedOnce); // and once is how often a muted fire is counted
+        engine.find("tempo")->setMuted(false);
+        CHECK(toldAfter(5.0) == 1);
+    }
+    SECTION("the input lost, once there is another lock and not before") {
+        engine.dropHeldFires();
+        CHECK(toldAfter(1.1) == 0); // the last lock's state stays published through an outage
+        engine.advance(hunting);
+        CHECK(toldAfter(3.0) == 1);
+    }
+    SECTION("switched off while it waited, it is owed nothing") {
+        engine.find("tempo")->setEnabled(false);
+        engine.releaseRule("tempo", 1.1);
+        CHECK(toldAfter(1.1) == 0);
+        engine.find("tempo")->setEnabled(true);
+        CHECK(toldAfter(3.0) == 0);
+    }
+}
+
+TEST_CASE("an edit to a muted tempo rule is no change of tempo", "[trigger][engine]") {
+    // What a muted fire was about was not carried across, so every edit fired it again, unheard,
+    // and counted it.
+    Recorder sink;
+    TriggerEngine engine(sink);
+    Rule::Config rule = simple("tempo", Trigger::TempoChange);
+    engine.setRules({rule});
+    engine.advance(beatAt(1, 1, 1, 0.0));
+    engine.find("tempo")->setMuted(true);
+    Context faster = beatAt(2, 2, 1, 1.0);
+    faster.bpm = 140.0;
+    engine.advance(faster);
+    REQUIRE(engine.muted() == 1);
+    for (const char* const name : {"one", "two", "three"}) {
+        rule.name = name;
+        engine.setRules({rule});
+        engine.advance(faster);
+    }
+    CHECK(engine.muted() == 1);
+    CHECK(engine.find("tempo")->fires() == 1);
+    CHECK(sink.sent.empty());
+}
+
+TEST_CASE("a rule that waits longer than the gap between its fires cuts none of them",
+          "[trigger][engine][release][delay]") {
+    // The next press was queued before the release of the one before, so in the round that both
+    // came due the release went second: every note cut as it started.
+    Recorder sink;
+    TriggerEngine engine(sink);
+    Rule::Config rule = simple("note", Trigger::Beat);
+    rule.sendKind = Message::Kind::MidiNote;
+    rule.number = fixedAt(60);
+    rule.value = fixedAt(100);
+    rule.delayOn = true;
+    rule.delayUnit = takt4::trigger::DelayUnit::Milliseconds;
+    rule.delaySeconds = GENERATE(0.6, 0.75, 1.3);
+    const double early = GENERATE(0.0, 0.004, -0.004);
+    INFO("a wait of " << rule.delaySeconds << " s, a release " << early << " s off the next press");
+    rule.followUps = {releaseAfterMs(0, 500.0 + early * 1000.0)};
+    engine.setRules({rule});
+    const double round = GENERATE(0.001, 0.02); // and one held up, so both are in the same round
+    double next = 0.0;
+    std::uint64_t beats = 0;
+    for (double now = 0.0; now < 6.0; now += round) {
+        if (now >= next) {
+            ++beats;
+            engine.onBeat(beatAt(beats, (beats - 1) % 4 + 1, (beats - 1) / 4 + 1, now));
+            next += 0.5;
+        }
+        engine.advance(beatAt(beats, (beats - 1) % 4 + 1, (beats - 1) / 4 + 1, now));
+    }
+    REQUIRE(sink.sent.size() > 12);
+    for (std::size_t i = 0; i < sink.sent.size(); ++i) {
+        INFO("message " << i);
+        CHECK(sink.sent[i].kind ==
+              (i % 2 == 0 ? Message::Kind::MidiNote : Message::Kind::MidiNoteOff));
+        if (i > 0) {
+            CHECK(sink.sent[i].moment >= sink.sent[i - 1].moment - 0.0045);
+        }
     }
 }
 

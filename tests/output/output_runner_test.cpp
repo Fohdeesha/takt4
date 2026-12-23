@@ -2653,6 +2653,7 @@ TEST_CASE("PANIC leaves a lamp where it is, whatever its release would have done
         auto engine = std::make_unique<BeatEngine>(weights(), stateSpace(), particleOptions());
         OutputRunner runner(*engine, config); // stopped, so every post applies at once
         runner.setLatencySeconds(c.offset);
+        runner.setTracking(true); // or the lamp is only a TEST's, which PANIC puts out
 
         Rule::Config lamp;
         lamp.id = "lamp";

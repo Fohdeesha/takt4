@@ -353,6 +353,10 @@ private:
     /// Opens `device` if it is not already open, and hands back the shared port. Null when
     /// the name is empty; throws when the device is not on the machine.
     MidiOutput* openDevice(const std::string& device);
+    /// What every device opened again since the last look had missed, put right, whichever way it
+    /// came back: its clocks' receivers started again on the next downbeat, and its outputs' bits
+    /// set for `takeMidiBack`.
+    void noteReopened() noexcept;
     /// Closes every device nothing names any more — the clock's or a target's.
     void closeUnusedDevices() noexcept;
     /// A MIDI clock output to the device the clock is followed from (`setClockInput`).
@@ -379,6 +383,8 @@ private:
     double midiMaintainedAt_ = -1.0;
     /// See `takeMidiBack`.
     std::uint64_t midiBack_ = 0;
+    /// The devices `openDevice` has reopened since `noteReopened` last looked.
+    std::vector<std::string> reopened_;
 
     std::atomic<std::int64_t> latencyMicros_;
     /// Never null, and never replaced: the audio thread holds a pointer to the session.

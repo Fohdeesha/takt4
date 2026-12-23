@@ -292,6 +292,8 @@ private:
         /// same hold first (`supersedeTests`): a rule that fired it again has it then, and the
         /// test's release would cut what that rule just started.
         bool testRelease = false;
+        /// Gone already, in the round's own list (`releaseBefore`).
+        bool sent = false;
     };
 
     /// **Sends first what the rule still owes on the hold `press` is about to strike**, due by the
@@ -300,7 +302,14 @@ private:
     /// with beats a few milliseconds uneven, half the presses were followed by the release of the
     /// one before — a laser dark for the beat, a note cut as it started. One handed over already,
     /// and waiting out an output's delay, goes ahead there (`output::kReleaseFirstSeconds`).
-    void releaseBefore(const Message& press, const std::string& ruleId, double now);
+    ///
+    /// `round` is the rest of what this round is sending, in the order it was queued: a release
+    /// queued after the press — the press before's, when the rule's wait is longer than the gap
+    /// between its fires — is in there, and is marked as gone.
+    void releaseBefore(const Message& press, const std::string& ruleId, double now,
+                       std::span<Pending> round);
+    /// A fire held for its rule's wait is not going: the rule is told, for what it was about.
+    void dropHeld(const Pending& waiting) noexcept;
 
     /// Every TEST release owed for the hold `message` strikes or lets go of — the same note, on
     /// the outputs it reaches; a clip, on the fixtures it reaches — narrowed to what `message`
@@ -327,7 +336,10 @@ public:
     /// Whether a beat satisfies `rule`'s trigger — the WHEN stage, for the four that
     /// count beats and bars. Public for the tests, which state the bar grid with it.
     static bool beatSatisfies(const Rule& rule, const Context& context) noexcept;
-    /// `Trigger::LockDownbeat` at a beat, or at a bar a DOWNBEAT press declares.
+    /// `Trigger::LockDownbeat` at a beat. **Not at a bar a DOWNBEAT press declares**: that press
+    /// comes up to half a beat after the beat it names, and what this rule is for — starting
+    /// something else's bar over — would start it that much late, with nothing to put it right
+    /// until the next lock. It goes on the beat 1 after, on time.
     void onBeatAfterLock(Rule& rule, const Context& context);
 
 private:

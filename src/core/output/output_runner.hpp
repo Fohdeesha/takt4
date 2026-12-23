@@ -88,7 +88,8 @@ struct OutputCommand {
         /// reopened senders and flushed what was held.
         OutputDelay,
         /// The input has stopped delivering audio at all — an interface unplugged, a driver
-        /// gone. See `OutputRunner::letGoOfTheRig`.
+        /// gone. See `OutputRunner::letGoOfTheRig`. The run it ended is in `count`, put there as
+        /// it is posted: by the time it is applied the input may be open again, on the next.
         InputLost,
         /// The beats come from Link itself, or no longer do: the outputs stop leading Link, or
         /// lead it again. See `Transports::setLinkFollowing`.
@@ -857,6 +858,10 @@ private:
     /// full queue — let go of again and sent at once. For PANIC,
     /// Stop and quit, which promise to leave nothing on.
     void releaseRefused();
+    /// Every Note Off a port refused, again, as soon as that port is taking messages: one failed
+    /// send is not always a cable pulled, and a device that took the next message was never opened
+    /// again, which is the other thing that lets go of them (`releaseReturned`).
+    void retryRefused(double now);
     /// The lighting of the rules `stale` names back to parked: what they still owe dropped, and
     /// every channel one of them drove last faded back (`RuleSink::letGoOfLighting`). For a rule
     /// muted, switched off or deleted, and for every rule when a show is loaded.
@@ -939,6 +944,8 @@ private:
     /// The run whose input has been closed under it (`OutputCommand::inputLost`), or none: nothing
     /// more it calls is fired. An input being reopened goes on calling beats until its stream has
     /// stopped, which waits on the driver — and one of them put back on the laser just let go of.
+    /// None again at every START: each source numbers its own runs, and a followed clock's third
+    /// was taken for the tracker's third, which had died an hour before.
     std::uint64_t overRun_ = kNoRun;
     static constexpr std::uint64_t kNoRun = ~std::uint64_t{0};
     /// `crashing` and `crashHandled`.
@@ -988,6 +995,9 @@ private:
         int channel = 1;
         int number = 0;
         double moment = 0.0;
+        /// Its Note Off has gone and was refused by the port: nobody's, and owed another try
+        /// (`retryRefused`).
+        bool refused = false;
     };
     struct HeldZone {
         std::string fixture;

@@ -940,6 +940,10 @@ public:
     /// The change `seesChange` told of has been dealt with: this tempo is what the next is measured
     /// against — or, for a muted rule, what the next muted fire is, the host having heard nothing.
     void takeChange(const Context& context) noexcept;
+    /// The fire a change had made never went: held for the rule's own wait, and dropped with it by
+    /// PANIC, a STOP or the rule going quiet. The tempo is one still to be told, and the lock
+    /// one still wanting its beat 1 — taken as sent, neither was ever said.
+    void changeNotSent() noexcept;
 
     /// `Trigger::LockDownbeat`: keeps up with the locks earned. Called every round and at every
     /// beat, whether or not the rule is enabled. One already held when the rule first looks — a

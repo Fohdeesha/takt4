@@ -761,6 +761,7 @@ void Rule::carryFrom(const Rule& previous) {
     // as where things are.
     if (config_.trigger == previous.config_.trigger) {
         lastBpmSeen_ = previous.lastBpmSeen_;
+        lastBpmMuted_ = previous.lastBpmMuted_;
         lastLockedSeen_ = previous.lastLockedSeen_;
         locksSeen_ = previous.locksSeen_;
         lockWaiting_ = previous.lockWaiting_;
@@ -881,6 +882,14 @@ void Rule::takeChange(const Context& context) noexcept {
         (muted_ ? lastBpmMuted_ : lastBpmSeen_) = context.bpm;
     }
     lockWaiting_ = false;
+}
+
+void Rule::changeNotSent() noexcept {
+    if (config_.trigger == Trigger::TempoChange) {
+        lastBpmSeen_ = 0.0;
+    } else if (config_.trigger == Trigger::LockDownbeat && !muted_) {
+        lockWaiting_ = true;
+    }
 }
 
 void Rule::watchLock(const Context& context) noexcept {

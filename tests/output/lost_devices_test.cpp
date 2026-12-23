@@ -49,8 +49,18 @@ struct Synth {
     int opens = 0;
     std::set<int> sounding;
     std::vector<int> heard; ///< every note on, in order
+    int refuse = 0;         ///< how many messages from here on it takes no notice of, and says so
     std::size_t clocks = 0;
+    int starts = 0; ///< how often a clock told it to play
 
+    void refuseNext(int messages) {
+        const std::lock_guard<std::mutex> lock(mutex);
+        refuse = messages;
+    }
+    int refusing() {
+        const std::lock_guard<std::mutex> lock(mutex);
+        return refuse;
+    }
     void unplug() {
         const std::lock_guard<std::mutex> lock(mutex);
         plugged = false;
@@ -93,8 +103,13 @@ public:
             throw std::runtime_error("the device has gone");
         }
         if (message.size() == 1) {
+            synth_->starts += message[0] == 0xFA ? 1 : 0;
             ++synth_->clocks;
             return;
+        }
+        if (synth_->refuse > 0) {
+            --synth_->refuse;
+            throw std::runtime_error("the driver is busy");
         }
         if (message.size() != 3) {
             return;
@@ -228,6 +243,104 @@ TEST_CASE("a note held on by its rule is let go of when its device comes back",
     runner.post(OutputCommand::rules({noteRule(65, 0.05)}));
     runner.post(OutputCommand::manual());
     CHECK(within(2.5, [&] { return !synth->notes().contains(64); }));
+    runner.stop();
+}
+
+TEST_CASE("RESCAN brings a MIDI device back as the look for it does",
+          "[output][midi][release][lost]") {
+    // It opened the device again itself, a moment before the once-a-second look would have — which
+    // then found nothing wrong with it, and did none of what a device coming back needs.
+    auto synth = std::make_shared<Synth>();
+    SECTION("the note still on over there is let go of") {
+        takt4::testing::FakeBeatSource source;
+        const Transports::Config config = rigWith(synth, OutputTarget::Kind::Midi);
+        OutputRunner runner(source, config);
+        Rule::Config other = noteRule(65, 0.05);
+        other.id = "other";
+        other.trigger = takt4::trigger::Trigger::Bar; // so MANUAL is not its
+        runner.post(OutputCommand::rules({noteRule(64, 0.0), other}));
+        runner.start();
+        REQUIRE(runner.sync());
+        runner.post(OutputCommand::testRule("other")); // so the look has just been
+        runner.post(OutputCommand::manual());
+        REQUIRE(within(1.0, [&] { return synth->notes().contains(64); }));
+        synth->unplug();
+        synth->plug();
+        runner.post(OutputCommand::testRule("other")); // finds the handle dead
+        runner.post(OutputCommand::outputs(config.outputs));
+        REQUIRE(runner.sync());
+        CHECK(within(0.3, [&] { return !synth->notes().contains(64); }));
+        CHECK(within(0.3, [&] { return runner.holds().notes == 0; }));
+        runner.stop();
+    }
+    SECTION("a clock's receiver is started again") {
+        Transports transports(rigWith(synth, OutputTarget::Kind::MidiClock));
+        const std::vector<OutputTarget> outputs = transports.outputs();
+        transports.startOutputs(0.0);
+        transports.startClock(0.0);
+        const TempoState state;
+        takt4::tracking::BeatEvent beat;
+        beat.bpm = 120.0;
+        beat.confidence = 0.9;
+        beat.locked = true;
+        beat.acquired = true;
+        beat.beatsPerBar = 4;
+        double now = 0.0;
+        double rescanAt = -1.0;
+        const auto play = [&](int beats) {
+            for (int i = 0; i < beats; ++i) {
+                beat.beatInBar = beat.beatInBar % 4 + 1;
+                beat.downbeat = beat.beatInBar == 1;
+                transports.publishClocks(beat, 0, now);
+                for (int ms = 0; ms < 500; ++ms, now += 0.001) {
+                    transports.advance(now, state);
+                    if (rescanAt > 0.0 && now >= rescanAt) {
+                        rescanAt = -1.0;
+                        transports.setOutputs(outputs);
+                    }
+                }
+            }
+        };
+        play(9);
+        REQUIRE(synth->starts == 1);
+        synth->unplug();
+        synth->plug();
+        rescanAt = now + 0.05; // a tick or two after the first that finds it dead
+        play(9);
+        CHECK(synth->starts == 2);
+    }
+}
+
+TEST_CASE("a Note Off a device refuses once is sent again, though nothing was unplugged",
+          "[output][midi][release][lost]") {
+    // The next message went through, so the device was never opened again — and that was the only
+    // thing that had the note let go of.
+    auto synth = std::make_shared<Synth>();
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, rigWith(synth, OutputTarget::Kind::Midi));
+    Rule::Config other = noteRule(65, 0.05);
+    other.id = "other";
+    other.trigger = takt4::trigger::Trigger::Bar; // so MANUAL is not its
+    Rule::Config held = noteRule(64, 0.6);
+    runner.post(OutputCommand::rules({held, other}));
+    runner.start();
+    REQUIRE(runner.sync());
+    runner.post(OutputCommand::manual());
+    REQUIRE(within(0.4, [&] { return synth->notes().contains(64); }));
+    synth->refuseNext(1);
+    REQUIRE(within(1.0, [&] { return synth->refusing() == 0; }));
+    CHECK(synth->notes().contains(64));
+    SECTION("the next message goes through") {
+        runner.post(OutputCommand::testRule("other"));
+        CHECK(within(0.5, [&] { return synth->notes().empty(); }));
+        CHECK(within(0.5, [&] { return runner.holds().notes == 0; }));
+    }
+    SECTION("the next is the same note struck again, which it does not cut") {
+        runner.post(OutputCommand::manual());
+        std::this_thread::sleep_for(std::chrono::milliseconds{250});
+        CHECK(synth->notes().contains(64));
+        CHECK(within(1.5, [&] { return synth->notes().empty(); }));
+    }
     runner.stop();
 }
 
@@ -408,6 +521,16 @@ TEST_CASE("STOP forgets the beats still waiting out the latency, and PANIC leave
         CHECK_FALSE(has(after, "beat"));
         CHECK_FALSE(has(after, "bar"));
         CHECK(has(after, "unlocked"));
+    }
+    SECTION("STOP just after the lock has gone, before that has been said either") {
+        // `/locked 0` was waiting out the same delay, went with the beats, and was never said
+        // again: the receiver read "locked" from a takt4 that had stopped.
+        CHECK(has(heard(0.8), "locked"));
+        source.publish(TempoState{});
+        REQUIRE(runner.sync());
+        runner.setTracking(false);
+        const std::vector<std::string> after = heard(0.9);
+        CHECK(after == std::vector<std::string>{"unlocked"});
     }
     SECTION("quitting") {
         runner.stop();

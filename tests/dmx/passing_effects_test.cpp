@@ -632,3 +632,136 @@ TEST_CASE("how far a head may move holds every effect aimed at it", "[dmx][engin
         CHECK(at(engine, 1) == 128);
     }
 }
+
+TEST_CASE("a dimmer's white under another rule's colour goes out with the dimmer",
+          "[dmx][engine][passing]") {
+    // One colour chosen on a par a dimmer had lit white left the other two nobody's: lit, and with
+    // nothing that would ever put them out.
+    DmxEngine engine;
+    engine.setPatch({rgbPar("a")});
+    engine.start(0b1, level(Role::Dimmer, 255), 0.0, "full");
+    REQUIRE(first(engine, 3) == std::vector<int>{255, 255, 255});
+    engine.start(0b1, level(Role::Red, 128), 1.0, "red");
+    REQUIRE(first(engine, 3) == std::vector<int>{128, 255, 255});
+    SECTION("the dimmer rule muted, and then the other") {
+        engine.release(only("full"), 2.0);
+        run(engine, 2.0, 4.0);
+        CHECK(first(engine, 3) == std::vector<int>{128, 0, 0});
+        engine.release(only("red"), 4.0);
+        run(engine, 4.0, 6.0);
+        CHECK(first(engine, 3) == std::vector<int>{0, 0, 0});
+    }
+    SECTION("the other way round") {
+        engine.release(only("red"), 2.0);
+        run(engine, 2.0, 4.0);
+        engine.release(only("full"), 4.0);
+        run(engine, 4.0, 6.0);
+        CHECK(first(engine, 3) == std::vector<int>{0, 0, 0});
+    }
+    SECTION("both at once") {
+        engine.release([](std::string_view) { return true; }, 2.0);
+        run(engine, 2.0, 4.0);
+        CHECK(first(engine, 3) == std::vector<int>{0, 0, 0});
+    }
+}
+
+TEST_CASE("a parked colour edited on a par with no dimmer shows at once",
+          "[dmx][engine][passing]") {
+    // Its colour is kept apart from its channels, and was carried across the edit: nothing changed
+    // on the lamp until a STOP and a START.
+    Fixture par = rgbPar("a");
+    par.parked = {10, 20, 30};
+    Fixture edited = par;
+    edited.parked = {40, 50, 60};
+    const std::vector<int> now{40, 50, 60};
+    DmxEngine engine;
+    engine.setPatch({par});
+    REQUIRE(first(engine, 3) == std::vector<int>{10, 20, 30});
+    SECTION("with nothing on it") {
+        engine.setPatch({edited});
+        engine.tick(1.0);
+        CHECK(first(engine, 3) == now);
+    }
+    SECTION("under a rule's colour, once that is let go of") {
+        engine.start(0b1, coloured({255, 0, 0}), 0.0, "red");
+        engine.setPatch({edited});
+        engine.tick(1.0);
+        CHECK(first(engine, 3) == std::vector<int>{255, 0, 0});
+        engine.release(only("red"), 1.0);
+        run(engine, 1.0, 3.0);
+        CHECK(first(engine, 3) == now);
+    }
+    SECTION("while a rule's colour is on its way back") {
+        engine.start(0b1, coloured({255, 0, 0}), 0.0, "red");
+        engine.release(only("red"), 1.0);
+        run(engine, 1.0, 1.2);
+        engine.setPatch({edited});
+        run(engine, 1.2, 3.0);
+        CHECK(first(engine, 3) == now);
+    }
+    SECTION("at a rule's brightness, which stays the rule's") {
+        engine.start(0b1, level(Role::Dimmer, 128), 0.0, "half");
+        engine.setPatch({edited});
+        engine.tick(1.0);
+        CHECK(first(engine, 3) == std::vector<int>{20, 25, 30});
+    }
+}
+
+TEST_CASE("a TEST of a head's pan while it is on its way leaves it where it was going",
+          "[dmx][engine][passing]") {
+    // It put the pan back where the TEST had caught it, half way there, and stopped the tilt with
+    // it: a head left pointing between two positions until something moved it again.
+    DmxEngine engine;
+    engine.setPatch({made("head", 6, 1), lamp("b", 40)}); // pan 1 and 2, tilt 3 and 4
+    Payload move;
+    move.kind = EffectKind::Position;
+    move.pan = 1.0f;
+    move.tilt = 1.0f;
+    move.durationSeconds = 4.0f;
+    move.curve = Curve::Linear;
+    SECTION("a move to a position") {
+        engine.start(0b1, move, 0.0, "aim");
+        run(engine, 0.0, 1.0);
+        const int panned = at(engine, 1);
+        const int tilted = at(engine, 3);
+        REQUIRE(panned > 130);
+        REQUIRE(panned < 200);
+        engine.holdChannel(0, 1, 10, 1.0, 1.0);
+        run(engine, 1.0, 1.5);
+        CHECK(at(engine, 1) == 10);
+        CHECK(at(engine, 3) > tilted); // still on its way
+        SECTION("left alone") {}
+        SECTION("with the patch edited meanwhile") {
+            engine.setPatch({made("head", 6, 1), lamp("b", 41)});
+        }
+        run(engine, 1.5, 6.0);
+        CHECK(at(engine, 1) == 255);
+        CHECK(at(engine, 3) == 255);
+    }
+    SECTION("a move whose pan another rule takes, which keeps it through an edit of the patch") {
+        engine.start(0b1, move, 0.0, "aim");
+        run(engine, 0.0, 1.0);
+        engine.start(0b1, level(Role::Pan, 40), 1.0, "pan");
+        run(engine, 1.0, 1.5);
+        engine.setPatch({made("head", 6, 1), lamp("b", 41)});
+        run(engine, 1.5, 6.0);
+        CHECK(at(engine, 1) == 40);
+        CHECK(at(engine, 3) == 255);
+    }
+    SECTION("a circle") {
+        move.kind = EffectKind::Path;
+        move.shape = takt4::dmx::PathShape::Circle;
+        move.size = 1.0f;
+        move.cycles = 1.0f;
+        DmxEngine alone;
+        alone.setPatch(engine.patch());
+        alone.start(0b1, move, 0.0, "round");
+        run(alone, 0.0, 6.0);
+        engine.start(0b1, move, 0.0, "round");
+        run(engine, 0.0, 1.0);
+        engine.holdChannel(0, 1, 10, 1.0, 1.0);
+        run(engine, 1.0, 6.0);
+        CHECK(at(engine, 1) == at(alone, 1));
+        CHECK(at(engine, 3) == at(alone, 3));
+    }
+}

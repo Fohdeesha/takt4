@@ -188,7 +188,15 @@ void OscPublisher::flushRules() {
 }
 
 void OscPublisher::dropOwn() noexcept {
-    std::erase_if(pending_, [](const Pending& item) { return item.own; });
+    if (std::erase_if(pending_, [](const Pending& item) { return item.own; }) == 0) {
+        return;
+    }
+    // What was dropped was the newest of what the receivers have been told, so nothing remembered
+    // as said may be taken as heard. The lock above all: a `/locked 0` still waiting out a delay
+    // went with the rest, and was never said again.
+    const bool told = lastLocked_ >= 0;
+    forgetSentState();
+    lastLocked_ = told ? 1 : -1; // said to be off again by the next `publishState`
 }
 
 void OscPublisher::dropPresses() noexcept {

@@ -203,6 +203,7 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
             buffer.levels = buffers_[old].levels;
             buffer.meaning = buffers_[old].meaning;
             buffer.owner = buffers_[old].owner;
+            buffer.shut = buffers_[old].shut;
             buffer.revision = buffers_[old].revision;
         }
         rebuilt.push_back(buffer);
@@ -255,6 +256,7 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
                     ++buffer.revision;
                 }
                 buffer.owner[at] = 0;
+                buffer.shut.reset(at);
             } else if (!now.covered && was.covered) {
                 // Nobody's any more: released, which is zero.
                 if (buffer.levels[at] != 0) {
@@ -262,6 +264,7 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
                     ++buffer.revision;
                 }
                 buffer.owner[at] = 0;
+                buffer.shut.reset(at);
             }
             buffer.meaning[at] = now;
         }
@@ -310,6 +313,18 @@ void DmxEngine::setPatch(std::vector<Fixture> patch) {
         virtuals[j].active = true;
         virtuals[j].dirty = carries[j];
         layOut(virtuals[j], fixture);
+        // **A colour nobody holds is where it is parked, as a channel is**: carried across, a
+        // parked colour edited in the patch changed nothing on the lamp until a STOP and a START.
+        const std::size_t in = bufferOf(fixture.universe);
+        for (std::size_t e = 0;
+             carries[j] && in != static_cast<std::size_t>(-1) && e < kEmitters.size(); ++e) {
+            const std::uint16_t channel = channelOf(fixture, kEmitters[e]);
+            if (channel != 0 && reparked[in].test(std::size_t{channel} - 1) &&
+                virtuals[j].owner[virtuals[j].white ? kIntensity : e + 1] == 0) {
+                virtuals[j].color[e] = unitOfByte(
+                    parkedAt(fixture, std::size_t{channel} - std::size_t{fixture.address}));
+            }
+        }
     }
     virtuals_ = std::move(virtuals);
 
@@ -339,6 +354,18 @@ void DmxEngine::retarget(const std::vector<std::uint16_t>& mapped,
                     return true;
                 }
                 track.fixture = moved;
+                const std::uint16_t emitter = track.component == kIntensity
+                                                  ? std::uint16_t{0}
+                                                  : channelOf(*fixture, track.source);
+                const std::size_t in = bufferOf(fixture->universe);
+                if (running.passing && emitter != 0 && in != static_cast<std::size_t>(-1) &&
+                    reparked[in].test(std::size_t{emitter} - 1) &&
+                    virtuals_[moved].owner[virtuals_[moved].white ? kIntensity : track.component] ==
+                        0) {
+                    // As a channel's, below: on its way back to a colour that has just been
+                    // parked somewhere else, and that is where it goes.
+                    endOf(running, track) = virtuals_[moved].color[track.component - 1u];
+                }
                 return false;
             }
             const std::uint16_t channel = channelOf(*fixture, track.source, track.nth);
@@ -392,10 +419,19 @@ void DmxEngine::retarget(const std::vector<std::uint16_t>& mapped,
             move.buffer = static_cast<std::uint32_t>(buffer);
             const std::uint16_t panFine = channelOf(*fixture, Role::PanFine, move.nth);
             const std::uint16_t tiltFine = channelOf(*fixture, Role::TiltFine, move.nth);
-            move.pan = pan == 0 ? kNoChannel : static_cast<std::uint16_t>(pan - 1);
-            move.tilt = tilt == 0 ? kNoChannel : static_cast<std::uint16_t>(tilt - 1);
-            move.panFine = panFine == 0 ? kNoChannel : static_cast<std::uint16_t>(panFine - 1);
-            move.tiltFine = tiltFine == 0 ? kNoChannel : static_cast<std::uint16_t>(tiltFine - 1);
+            // An axis something else has taken over since (`preempt`) stays with that.
+            if (move.pan != kNoChannel) {
+                move.pan = pan == 0 ? kNoChannel : static_cast<std::uint16_t>(pan - 1);
+                move.panFine = panFine == 0 ? kNoChannel : static_cast<std::uint16_t>(panFine - 1);
+            }
+            if (move.tilt != kNoChannel) {
+                move.tilt = tilt == 0 ? kNoChannel : static_cast<std::uint16_t>(tilt - 1);
+                move.tiltFine =
+                    tiltFine == 0 ? kNoChannel : static_cast<std::uint16_t>(tiltFine - 1);
+            }
+            if (move.pan == kNoChannel && move.tilt == kNoChannel) {
+                return true;
+            }
             // The window as the new patch has it, so a limit just tightened holds at once.
             const Window panned = windowOf(*fixture, Role::Pan);
             const Window tilted = windowOf(*fixture, Role::Tilt);
@@ -530,24 +566,36 @@ double DmxEngine::hereOf(std::uint32_t buffer, std::uint16_t channel,
 
 double DmxEngine::restOf(std::uint32_t buffer, std::uint16_t channel,
                          std::uint16_t fine) const noexcept {
+    // Where what drives it ends, for one byte or both.
+    const auto ending = [&](double end, bool drivesBoth) {
+        const bool wantsBoth = fine < kChannelsPerUniverse && buffer < buffers_.size();
+        if (wantsBoth == drivesBoth) {
+            return end;
+        }
+        if (wantsBoth) {
+            // A TEST holds one byte: that byte put back, with the fine one as it stands.
+            const auto high = static_cast<std::uint32_t>(std::lround(end * 255.0));
+            return static_cast<double>(high << 8 | buffers_[buffer].levels[fine]) / 65535.0;
+        }
+        // And of a 16-bit move, the coarse byte it ends on.
+        return unitOfByte(static_cast<std::uint8_t>(std::lround(end * 65535.0) >> 8));
+    };
     for (const Running& running : running_) {
         for (const Track& track : running.tracks) {
-            if (track.isVirtual || track.buffer != buffer || track.channel != channel) {
+            if (!track.isVirtual && track.buffer == buffer && track.channel == channel) {
+                return ending(finalOf(running, track), track.fine < kChannelsPerUniverse);
+            }
+        }
+        // A head on its way somewhere comes to rest where the move ends: a TEST of its pan put it
+        // back where the TEST had caught it, half way there, and left it there.
+        for (const Move& move : running.moves) {
+            if (move.buffer != buffer || channel == kNoChannel ||
+                (move.pan != channel && move.tilt != channel)) {
                 continue;
             }
-            const double end = finalOf(running, track);
-            const bool wantsBoth = fine < kChannelsPerUniverse && buffer < buffers_.size();
-            const bool drivesBoth = track.fine < kChannelsPerUniverse;
-            if (wantsBoth == drivesBoth) {
-                return end;
-            }
-            if (wantsBoth) {
-                // A TEST holds one byte: that byte put back, with the fine one as it stands.
-                const auto high = static_cast<std::uint32_t>(std::lround(end * 255.0));
-                return static_cast<double>(high << 8 | buffers_[buffer].levels[fine]) / 65535.0;
-            }
-            // And of a 16-bit move, the coarse byte it ends on.
-            return unitOfByte(static_cast<std::uint8_t>(std::lround(end * 65535.0) >> 8));
+            const Aim end = aimAt(running, move, running.start + running.duration);
+            return move.pan == channel ? ending(end.pan, move.panFine < kChannelsPerUniverse)
+                                       : ending(end.tilt, move.tiltFine < kChannelsPerUniverse);
         }
     }
     return readChannel(buffer, channel, fine);
@@ -666,7 +714,11 @@ void DmxEngine::closeShutters() noexcept {
                 return !track.isVirtual && track.buffer == buffer && track.channel == at;
             });
         }
-        writeChannel(buffer, at, kNoChannel, unitOfByte(closedAt(fixture, position)));
+        const std::uint8_t closed = closedAt(fixture, position);
+        if (buffers_[buffer].levels[at] != closed) {
+            buffers_[buffer].shut.set(at); // open until now: see `parkShutters`
+        }
+        writeChannel(buffer, at, kNoChannel, unitOfByte(closed));
         buffers_[buffer].owner[at] = 0;
     });
     std::erase_if(running_, [](const Running& r) { return r.tracks.empty() && r.moves.empty(); });
@@ -675,10 +727,13 @@ void DmxEngine::closeShutters() noexcept {
 void DmxEngine::parkShutters() noexcept {
     forLoneShutters([this](std::uint32_t buffer, std::uint16_t at, const Fixture& fixture,
                            std::size_t position) {
-        if (buffers_[buffer].owner[at] == 0) {
+        if (buffers_[buffer].owner[at] == 0 && buffers_[buffer].shut.test(at)) {
             writeChannel(buffer, at, kNoChannel, unitOfByte(parkedAt(fixture, position)));
         }
     });
+    for (Buffer& buffer : buffers_) {
+        buffer.shut.reset();
+    }
 }
 
 void DmxEngine::blackout() noexcept {
@@ -791,7 +846,40 @@ void DmxEngine::parkUnowned() noexcept {
             state.white = false;
         }
     }
+    for (Buffer& buffer : buffers_) {
+        buffer.shut.reset(); // parked with the rest: nothing left for `parkShutters` to open
+    }
     composeVirtuals(kPastEveryHold);
+}
+
+void DmxEngine::parkColors(const FixtureSet& fixtures) noexcept {
+    for (std::size_t i = 0; i < std::min(patch_.size(), kMaxRoutableFixtures); ++i) {
+        const Fixture& fixture = patch_[i];
+        const std::size_t found = bufferOf(fixture.universe);
+        if (!fixtures.test(i) || !fixture.enabled || found == static_cast<std::size_t>(-1) ||
+            !has(fixture, Role::Dimmer)) {
+            continue;
+        }
+        for (std::size_t position = 0; position < fixture.channels.size(); ++position) {
+            const std::size_t dmx = std::size_t{fixture.address} + position;
+            if (!isEmitter(fixture.channels[position]) || dmx < 1 || dmx > kChannelsPerUniverse ||
+                buffers_[found].owner[dmx - 1] != 0) {
+                continue;
+            }
+            const auto at = static_cast<std::uint16_t>(dmx - 1);
+            const bool moving =
+                std::any_of(running_.begin(), running_.end(), [&](const Running& running) {
+                    return std::any_of(
+                        running.tracks.begin(), running.tracks.end(), [&](const Track& track) {
+                            return !track.isVirtual && track.buffer == found && track.channel == at;
+                        });
+                });
+            if (!moving) {
+                writeChannel(static_cast<std::uint32_t>(found), at, kNoChannel,
+                             unitOfByte(parkedAt(fixture, position)));
+            }
+        }
+    }
 }
 
 void DmxEngine::reset() {
@@ -800,6 +888,7 @@ void DmxEngine::reset() {
         buffer.levels.fill(0);
         buffer.meaning.fill(Meaning{});
         buffer.owner.fill(0);
+        buffer.shut.reset();
         ++buffer.revision;
     }
     // Nothing carried over: a reset is the rig from nothing.
@@ -1308,7 +1397,9 @@ void DmxEngine::preempt(const Running& running) {
         }
         return false;
     };
-    const auto movesCollide = [&running](const Move& older) {
+    // A move gives up the axis that is taken and carries on with the other, as a fade of two
+    // channels does: a TEST of a head's pan stopped its tilt where it had got to, for good.
+    const auto giveUp = [&running](Move& older) {
         const auto hits = [&](std::uint16_t channel) {
             if (channel == kNoChannel) {
                 return false;
@@ -1328,12 +1419,20 @@ void DmxEngine::preempt(const Running& running) {
             }
             return false;
         };
-        return hits(older.pan) || hits(older.tilt);
+        if (hits(older.pan)) {
+            older.pan = kNoChannel;
+            older.panFine = kNoChannel;
+        }
+        if (hits(older.tilt)) {
+            older.tilt = kNoChannel;
+            older.tiltFine = kNoChannel;
+        }
+        return older.pan == kNoChannel && older.tilt == kNoChannel;
     };
 
     for (Running& older : running_) {
         std::erase_if(older.tracks, collides);
-        std::erase_if(older.moves, movesCollide);
+        std::erase_if(older.moves, giveUp);
     }
     std::erase_if(running_, [](const Running& r) { return r.tracks.empty() && r.moves.empty(); });
 }
@@ -1397,10 +1496,14 @@ void DmxEngine::claim(const Running& running) noexcept {
         if (track.isVirtual) {
             if (track.fixture < virtuals_.size() && track.component < kEmitters.size() + 1) {
                 Virtual& state = virtuals_[track.fixture];
-                state.owner[track.component] = running.owner;
-                if (track.component != kIntensity) {
-                    state.white = false; // a colour somebody chose
+                if (track.component != kIntensity && state.white) {
+                    // A colour somebody chose. **What is left of the dimmer's white is still the
+                    // dimmer's**: nobody's, it stayed lit under a chosen red once both rules had
+                    // been muted, with nothing left to put it out.
+                    state.white = false;
+                    std::fill(state.owner.begin() + 1, state.owner.end(), state.owner[kIntensity]);
                 }
+                state.owner[track.component] = running.owner;
             }
             continue;
         }
@@ -1655,6 +1758,60 @@ void DmxEngine::launch(const Payload& payload, double now, const FixtureSet& fix
     composeVirtuals(now);
 }
 
+DmxEngine::Aim DmxEngine::aimAt(const Running& running, const Move& move, double now) noexcept {
+    const Payload& payload = running.payload;
+    if (payload.kind != EffectKind::Path) {
+        // Each head's move takes the payload's duration, starting its `lag` of that duration
+        // after the first (`Payload::spread`); `Running::duration` covers the last of them.
+        const double each =
+            payload.durationSeconds > 0.0f ? static_cast<double>(payload.durationSeconds) : 0.0;
+        const double mine =
+            each > 0.0 ? std::clamp((now - running.start - move.lag * each) / each, 0.0, 1.0) : 1.0;
+        const double shaped = curveAt(payload.curve, mine);
+        return {move.fromPan + (move.toPan - move.fromPan) * shaped,
+                move.fromTilt + (move.toTilt - move.fromTilt) * shaped};
+    }
+    const double progress = running.duration > 0.0
+                                ? std::clamp((now - running.start) / running.duration, 0.0, 1.0)
+                                : 1.0;
+    const double turns =
+        progress * static_cast<double>(payload.cycles > 0.0f ? payload.cycles : 1.0f);
+    const double size = std::clamp(static_cast<double>(payload.size), 0.0, 1.0);
+    // Each head that much of a turn behind the first (`Payload::spread`).
+    const double here = turns - move.lag;
+    const double angle = 2.0 * std::numbers::pi * here;
+    // The radius is half the window times `size`, so a full-size circle just touches
+    // the operator's own limits and never crosses them.
+    const double panRadius = (move.panHigh - move.panLow) * 0.5 * size;
+    const double tiltRadius = (move.tiltHigh - move.tiltLow) * 0.5 * size;
+    double panOffset = 0.0;
+    double tiltOffset = 0.0;
+    switch (payload.shape) {
+    case PathShape::Circle:
+        panOffset = std::cos(angle) * panRadius;
+        tiltOffset = std::sin(angle) * tiltRadius;
+        break;
+    case PathShape::Figure8:
+        // Tilt at twice pan's rate: a lissajous 8 lying on its side, which is the one
+        // that reads as a head looking around rather than nodding.
+        panOffset = std::sin(angle) * panRadius;
+        tiltOffset = std::sin(2.0 * angle) * tiltRadius * 0.5;
+        break;
+    case PathShape::Sweep:
+        panOffset = std::sin(angle) * panRadius;
+        break;
+    case PathShape::Square: {
+        const double side = (here - std::floor(here)) * 4.0;
+        const int corner = static_cast<int>(side) & 3;
+        panOffset = (corner == 0 || corner == 3) ? panRadius : -panRadius;
+        tiltOffset = (corner < 2) ? tiltRadius : -tiltRadius;
+        break;
+    }
+    }
+    return {std::clamp(move.toPan + panOffset, move.panLow, move.panHigh),
+            std::clamp(move.toTilt + tiltOffset, move.tiltLow, move.tiltHigh)};
+}
+
 void DmxEngine::evaluate(const Running& running, double now) {
     const Payload& payload = running.payload;
     const double progress = running.duration > 0.0
@@ -1691,75 +1848,19 @@ void DmxEngine::evaluate(const Running& running, double now) {
         }
         return;
     }
-    case EffectKind::Path: {
-        const double turns =
-            progress * static_cast<double>(payload.cycles > 0.0f ? payload.cycles : 1.0f);
-        const double size = std::clamp(static_cast<double>(payload.size), 0.0, 1.0);
-        for (const Move& move : running.moves) {
-            // Each head that much of a turn behind the first (`Payload::spread`).
-            const double here = turns - move.lag;
-            const double angle = 2.0 * std::numbers::pi * here;
-            // The radius is half the window times `size`, so a full-size circle just touches
-            // the operator's own limits and never crosses them.
-            const double panRadius = (move.panHigh - move.panLow) * 0.5 * size;
-            const double tiltRadius = (move.tiltHigh - move.tiltLow) * 0.5 * size;
-            double panOffset = 0.0;
-            double tiltOffset = 0.0;
-            switch (payload.shape) {
-            case PathShape::Circle:
-                panOffset = std::cos(angle) * panRadius;
-                tiltOffset = std::sin(angle) * tiltRadius;
-                break;
-            case PathShape::Figure8:
-                // Tilt at twice pan's rate: a lissajous 8 lying on its side, which is the one
-                // that reads as a head looking around rather than nodding.
-                panOffset = std::sin(angle) * panRadius;
-                tiltOffset = std::sin(2.0 * angle) * tiltRadius * 0.5;
-                break;
-            case PathShape::Sweep:
-                panOffset = std::sin(angle) * panRadius;
-                break;
-            case PathShape::Square: {
-                const double side = (here - std::floor(here)) * 4.0;
-                const int corner = static_cast<int>(side) & 3;
-                panOffset = (corner == 0 || corner == 3) ? panRadius : -panRadius;
-                tiltOffset = (corner < 2) ? tiltRadius : -tiltRadius;
-                break;
-            }
-            }
-            if (move.pan != kNoChannel) {
-                writeChannel(move.buffer, move.pan, move.panFine,
-                             std::clamp(move.toPan + panOffset, move.panLow, move.panHigh));
-            }
-            if (move.tilt != kNoChannel) {
-                writeChannel(move.buffer, move.tilt, move.tiltFine,
-                             std::clamp(move.toTilt + tiltOffset, move.tiltLow, move.tiltHigh));
-            }
-        }
-        return;
-    }
+    case EffectKind::Path:
     case EffectKind::Position:
-    case EffectKind::Home: {
-        // Each head's move takes the payload's duration, starting its `lag` of that duration
-        // after the first (`Payload::spread`); `Running::duration` covers the last of them.
-        const double each =
-            payload.durationSeconds > 0.0f ? static_cast<double>(payload.durationSeconds) : 0.0;
+    case EffectKind::Home:
         for (const Move& move : running.moves) {
-            const double mine =
-                each > 0.0 ? std::clamp((now - running.start - move.lag * each) / each, 0.0, 1.0)
-                           : 1.0;
-            const double shaped = curveAt(payload.curve, mine);
+            const Aim aim = aimAt(running, move, now);
             if (move.pan != kNoChannel) {
-                writeChannel(move.buffer, move.pan, move.panFine,
-                             move.fromPan + (move.toPan - move.fromPan) * shaped);
+                writeChannel(move.buffer, move.pan, move.panFine, aim.pan);
             }
             if (move.tilt != kNoChannel) {
-                writeChannel(move.buffer, move.tilt, move.tiltFine,
-                             move.fromTilt + (move.toTilt - move.fromTilt) * shaped);
+                writeChannel(move.buffer, move.tilt, move.tiltFine, aim.tilt);
             }
         }
         return;
-    }
     case EffectKind::Clip:
         // A switch: the clip, the arm and the intensity land together, now.
         for (const Track& track : running.tracks) {

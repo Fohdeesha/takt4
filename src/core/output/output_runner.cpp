@@ -448,6 +448,14 @@ void OutputRunner::noteHolds(std::string_view ruleId, const trigger::Message& me
     // the note on is nothing — **and let go of only when the release was taken**: one a full
     // queue refused never goes, and the note it was for is still on.
     if (message.kind == Kind::MidiNote && message.value > 0) {
+        // Struck again, so a Note Off an earlier one of it is still owed would cut this one.
+        std::erase_if(heldNotes_, [&message](HeldNote& held) {
+            if (!held.refused || held.channel != message.channel || held.number != message.number) {
+                return false;
+            }
+            held.outputs &= ~message.outputs;
+            return held.outputs == 0;
+        });
         for (HeldNote& held : heldNotes_) {
             if (held.channel == message.channel && held.number == message.number &&
                 held.outputs == message.outputs) {
@@ -457,11 +465,18 @@ void OutputRunner::noteHolds(std::string_view ruleId, const trigger::Message& me
             }
         }
         heldNotes_.push_back(HeldNote{std::string(ruleId), message.outputs, message.channel,
-                                      message.number, message.moment});
+                                      message.number, message.moment, false});
         return;
     }
     if (message.kind == Kind::MidiNoteOff || message.kind == Kind::MidiNote) {
         if (!taken) {
+            // Still on, and its release spent: `retryRefused` has another go.
+            for (HeldNote& held : heldNotes_) {
+                if (held.channel == message.channel && held.number == message.number &&
+                    (held.outputs & message.outputs) != 0) {
+                    held.refused = true;
+                }
+            }
             return;
         }
         // Let go of on the outputs it reached, and held still on any it did not.
@@ -651,7 +666,9 @@ void OutputRunner::letGoOfTested(double now, bool all) {
         if (rule == nullptr) {
             return true; // deleted, and its lights let go of as it was
         }
-        if (rule->enabled() && !rule->muted() && !quiet_) {
+        // Listening, not merely not stopped: before the first START of a session a rule that is
+        // switched on fires nothing either, and its TEST left its lamps lit until there was one.
+        if (rule->enabled() && !rule->muted() && tracking_.load(std::memory_order_relaxed)) {
             return true; // sending now, so they are the rule's own
         }
         if (!all) {
@@ -694,8 +711,43 @@ void OutputRunner::holdUnsent() {
             });
         if (!held) {
             // Nobody's now: the rule that had it let go of it.
-            heldNotes_.push_back(HeldNote{{}, bit, off.channel, off.number, off.moment});
+            heldNotes_.push_back(HeldNote{{}, bit, off.channel, off.number, off.moment, true});
         }
+    }
+}
+
+void OutputRunner::retryRefused(double now) {
+    std::vector<HeldNote> going;
+    for (const HeldNote& held : heldNotes_) {
+        if (!held.refused) {
+            continue;
+        }
+        std::uint64_t taking = 0;
+        std::uint64_t failing = 0;
+        for (std::size_t i = 0; i < transports_.outputs().size() && i < kMaxRoutableTargets; ++i) {
+            const std::uint64_t bit = std::uint64_t{1} << i;
+            if (const MidiOutput* const port = transports_.midiTarget(i);
+                port != nullptr && (held.outputs & bit) != 0) {
+                (port->failing() ? failing : taking) |= bit;
+            }
+        }
+        if (taking != 0) {
+            going.push_back(held);
+            // A rule sending everywhere names outputs there are none of: with no device still to
+            // come back holding the note, nothing is.
+            going.back().outputs = failing != 0 ? taking : held.outputs;
+        }
+    }
+    for (const HeldNote& held : going) {
+        trigger::Message off;
+        off.kind = trigger::Message::Kind::MidiNoteOff;
+        off.outputs = held.outputs;
+        off.channel = held.channel;
+        off.number = held.number;
+        off.value = 0;
+        off.moment = std::min(held.moment, now);
+        off.followUp = true;
+        triggers_.sendRelease(held.ruleId, off);
     }
 }
 
@@ -995,6 +1047,9 @@ void OutputRunner::post(OutputCommand command) {
     // on the queue it is taken exactly once, by whichever thread gets to it.
     {
         const std::lock_guard<std::mutex> lock(commandMutex_);
+        if (command.kind == OutputCommand::Kind::InputLost) {
+            command.count = static_cast<std::int64_t>(source_.runNumber());
+        }
         // Numbered here, under the lock that orders the queue, so the numbers are the order in
         // which the sets will be applied. See `liveRulesCurrent`.
         if (command.kind == OutputCommand::Kind::Rules) {
@@ -1222,6 +1277,10 @@ void OutputRunner::apply(const OutputCommand& command) {
                 });
             });
             releaseStale(false);
+            if (panicked_.load(std::memory_order_relaxed)) {
+                // A laser patched in, or patched again, under PANIC: parked, its shutter is open.
+                transports_.dmx().closeShutters();
+            }
             break;
         }
         case OutputCommand::Kind::OutputDelay:
@@ -1252,6 +1311,7 @@ void OutputRunner::apply(const OutputCommand& command) {
                 // What a TEST lit while takt4 was stopped goes first: it is no rule's look.
                 letGoOfTested(now, true);
                 quiet_ = false;
+                overRun_ = kNoRun; // the run a lost input ended was another's: see `overRun_`
                 triggers_.setListening(true);
                 forgetBeats();
                 transports_.startClock(now);
@@ -1263,6 +1323,10 @@ void OutputRunner::apply(const OutputCommand& command) {
                 barShift_ = 0;
                 // And the rig as it is parked, which the last STOP's blackout took to dark.
                 transports_.dmx().parkUnowned();
+                if (panicked_.load(std::memory_order_relaxed)) {
+                    // Except the lasers PANIC has shut: START, or the PC waking up, is not RELEASE.
+                    transports_.dmx().closeShutters();
+                }
             } else {
                 // **STOP: nothing fires after it.** Up to two predicted
                 // beats went on firing their rules after the blackout, because nothing reset the
@@ -1291,7 +1355,7 @@ void OutputRunner::apply(const OutputCommand& command) {
             inputsLost_.fetch_add(1, std::memory_order_relaxed);
             letGoOfTheRig(now);
             // And nothing more from the run it was: see `overRun_`.
-            overRun_ = source_.runNumber();
+            overRun_ = static_cast<std::uint64_t>(command.count);
             break;
         case OutputCommand::Kind::Manual:
             triggers_.manual(contextAt(now));
@@ -1311,6 +1375,12 @@ void OutputRunner::apply(const OutputCommand& command) {
                 std::clamp<std::int64_t>(command.count, 1, OscPublisher::kMaxPhraseBars)));
             break;
         case OutputCommand::Kind::TestRule:
+            if (const trigger::Rule* const rule = triggers_.find(command.ruleId);
+                rule != nullptr && quiet_ && !panicked_.load(std::memory_order_relaxed) &&
+                rule->config().sendKind == trigger::Message::Kind::Dmx) {
+                // The lamps as START would have them, or STOP's dark hides what the rule does.
+                transports_.dmx().parkColors(rule->fixtureMask());
+            }
             if (triggers_.test(command.ruleId, contextAt(now))) {
                 noteTested(command.ruleId);
             }
@@ -1324,6 +1394,9 @@ void OutputRunner::apply(const OutputCommand& command) {
         const std::lock_guard<std::mutex> lock(errorMutex_);
         lastError_ = e.what();
     }
+    // A MIDI device this opened again — RESCAN, an output edited — lets go of what was sounding on
+    // it before anything else goes to it.
+    guarded("a MIDI device that came back", [&] { releaseReturned(now); });
     // Whether it worked or not: what a reader must see is what the transports are *now*, and
     // a command that threw part-way through has still changed some of them. **Only for a
     // command that changes what it holds**: every rule set posted by a drag in the editor took a
@@ -1736,14 +1809,19 @@ void OutputRunner::drainOnce(double now) {
     // last run's, or another source's after the picker was flipped.
     guarded("the outputs",
             [&] { transports_.advance(now, source_.state(), !quiet_, source_.intensity().level); });
-    guarded("a MIDI device that came back", [&] { releaseReturned(now); });
+    guarded("a MIDI device that came back", [&] {
+        releaseReturned(now);
+        retryRefused(now);
+    });
 
     const trigger::Context context = contextAt(now);
     // The output thread never sees a frame, so an onset reaches it as a count that moved.
     // Coalesced to one call however far it moved: two onsets inside one millisecond would
     // be one hit as far as anything downstream is concerned, and the classifier's own
     // minimum gap is sixty.
-    if (countMoved(source_.intensity().onsets, onsetsSeen_) && !quiet_) {
+    // Not from a run whose input has gone, as its beats are not: see `overRun_`.
+    if (countMoved(source_.intensity().onsets, onsetsSeen_) && !quiet_ &&
+        source_.runNumber() != overRun_) {
         guarded("the onset rules", [&] { triggers_.onOnset(context); });
     }
     // **The input gone quiet disarms the lasers.** Nothing fires until

@@ -234,8 +234,8 @@ MidiOutput* Transports::openDevice(const std::string& device) {
         // One that has gone quiet is looked for again now rather than at the next second's
         // try: the outputs are posted again by RESCAN, which is an operator saying "it is
         // plugged back in".
-        if (found->second->lost()) {
-            (void)found->second->reconnect();
+        if (found->second->failing() && found->second->reconnect()) {
+            reopened_.push_back(device);
         }
         return found->second.get();
     }
@@ -347,9 +347,33 @@ void Transports::setOutputs(const std::vector<OutputTarget>& targets) {
         fail(outputs_[bit].name, why);
     }
     closeUnusedDevices();
+    noteReopened();
     if (!failures.empty()) {
         throw std::runtime_error(failures);
     }
+}
+
+void Transports::noteReopened() noexcept {
+    for (const std::string& device : reopened_) {
+        const auto found = midiDevices_.find(device);
+        if (found == midiDevices_.end()) {
+            continue;
+        }
+        // **A clock's receiver missed everything while it was gone** — the ticks, and any Start or
+        // Song Position — and came back stopped, or off the beat and the bar by what it missed. It
+        // is started again on the next downbeat (`MidiClock::receiverLost`).
+        for (Clock& clock : clocks_) {
+            if (clock.device == device && clock.clock) {
+                clock.clock->receiverLost();
+            }
+        }
+        for (std::size_t i = 0; i < outputPorts_.size() && i < kMaxRoutableTargets; ++i) {
+            if (outputPorts_[i] == found->second.get()) {
+                midiBack_ |= std::uint64_t{1} << i;
+            }
+        }
+    }
+    reopened_.clear();
 }
 
 void Transports::openMidiRow(std::size_t i, std::vector<Clock>& previous) {
@@ -560,8 +584,9 @@ void Transports::setMidiClockPort(const std::optional<std::string>& port) {
         // The same port again. Nothing to change — unless that device has gone, when picking
         // it again is the operator saying "try it now", and it used to be ignored because the
         // port was "already open".
-        if (MidiOutput* const current = midiPort(); current != nullptr && current->lost()) {
-            (void)current->reconnect();
+        if (midiPort() != nullptr) {
+            (void)openDevice(*port);
+            noteReopened();
         }
         return;
     }
@@ -616,24 +641,16 @@ void Transports::maintainMidi(double now) noexcept {
     // Every device, not only the clock's: a lighting desk on a rule target unplugged and
     // plugged back in is the same failure and wants the same answer. The clock and every rule
     // hold the `MidiOutput` itself, never the port inside it, so the next tick simply goes out.
-    //
-    // **But a clock's receiver missed everything while it was gone** — the ticks, and any Start
-    // or Song Position — and came back stopped, or off the beat and the bar by what it missed. It
-    // is started again on the next downbeat (`MidiClock::receiverLost`).
-    for (auto& [name, device] : midiDevices_) {
-        if (device->failing() && device->reconnect()) {
-            for (Clock& clock : clocks_) {
-                if (clock.device == name && clock.clock) {
-                    clock.clock->receiverLost();
-                }
-            }
-            for (std::size_t i = 0; i < outputPorts_.size() && i < kMaxRoutableTargets; ++i) {
-                if (outputPorts_[i] == device.get()) {
-                    midiBack_ |= std::uint64_t{1} << i;
-                }
+    try {
+        for (auto& [name, device] : midiDevices_) {
+            if (device->failing() && device->reconnect()) {
+                reopened_.push_back(name);
             }
         }
+    } catch (const std::exception&) {
+        // Out of memory for a name: the device is open again, which is what mattered most.
     }
+    noteReopened();
     // **And an output whose device was not there when it was set up**, or was another program's: a
     // desk switched on after takt4 stayed shut for the night, its row naming a RESCAN that is not
     // offered while takt4 listens.

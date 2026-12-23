@@ -187,7 +187,9 @@ public:
     /// does to those after freezing the rest, for the reason `disarm` gives.
     void closeShutters() noexcept;
     /// Those shutters back where they are parked, unless a rule has driven one since — PANIC let go
-    /// of. One parked open has no rule that would open it again.
+    /// of. One parked open has no rule that would open it again. **Only the ones `closeShutters`
+    /// closed**: one a rule had shut before PANIC stays shut, or letting go of PANIC opened a laser
+    /// that was dark when it was pressed.
     void parkShutters() noexcept;
 
     /// Every effect stopped and every light-emitting channel of every fixture taken to zero, with
@@ -202,6 +204,12 @@ public:
     /// it, came back from a STOP with no colour, and that rule lit nothing until takt4 was opened
     /// again. A channel an effect is moving is left to it.
     void parkUnowned() noexcept;
+
+    /// **The colours of the fixtures in `fixtures` that have a dimmer of their own, back where they
+    /// are parked**, where no rule holds them: what a TEST pressed while takt4 is stopped needs
+    /// first. `blackout` took them to zero with the rest, and a dimmer rule's TEST then raised the
+    /// dimmer over no colour at all. Dark either way until the dimmer comes up.
+    void parkColors(const FixtureSet& fixtures) noexcept;
 
     /// Every level back to its fixture's parked value, and every effect stopped. **Only the
     /// tests call it**, to start a case from the rig as patched: a preset load goes through
@@ -324,6 +332,13 @@ private:
         bool passing = false;
     };
 
+    /// Where a move has a head at `now`, each as a fraction of its whole travel.
+    struct Aim {
+        double pan = 0.0;
+        double tilt = 0.0;
+    };
+    static Aim aimAt(const Running& running, const Move& move, double now) noexcept;
+
     /// One universe's channels, a bit each.
     using ChannelSet = std::bitset<kChannelsPerUniverse>;
 
@@ -347,6 +362,8 @@ private:
         std::array<Meaning, kChannelsPerUniverse> meaning{};
         /// Who drove each channel last — an index into `owners_`, 0 for nobody. See `start`.
         std::array<std::uint16_t, kChannelsPerUniverse> owner{};
+        /// The shutters `closeShutters` found open and closed: the ones `parkShutters` opens.
+        ChannelSet shut;
         std::uint64_t revision = 0;
     };
 

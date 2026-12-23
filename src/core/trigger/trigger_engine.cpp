@@ -104,7 +104,15 @@ std::size_t TriggerEngine::heldFires() const noexcept {
 }
 
 void TriggerEngine::dropHeldFires() noexcept {
+    // The rules are not told, as `dropHeld` tells them: the input has gone, and the hunt after it
+    // makes the next lock news of its own. Told, a tempo rule fired again into the outage.
     std::erase_if(pending_, [](const Pending& waiting) { return waiting.press; });
+}
+
+void TriggerEngine::dropHeld(const Pending& waiting) noexcept {
+    if (Rule* const rule = find(waiting.ruleId)) {
+        rule->changeNotSent();
+    }
 }
 
 void TriggerEngine::dropOwedGestures() noexcept {
@@ -131,6 +139,8 @@ void TriggerEngine::releaseRule(std::string_view id, double now) {
                         ? std::min(waiting.message.moment, waiting.pressMoment)
                         : std::min(waiting.message.moment, std::max(now, waiting.pressMoment));
                 sending.push_back(std::move(waiting));
+            } else if (waiting.press) {
+                dropHeld(waiting);
             }
             continue; // a held fire is dropped: it has not gone, and now will not
         }
@@ -413,7 +423,11 @@ void TriggerEngine::drainDue(double now) {
         }
     }
     pending_.resize(kept);
-    for (Pending& waiting : due) {
+    for (std::size_t i = 0; i < due.size(); ++i) {
+        Pending& waiting = due[i];
+        if (waiting.sent) {
+            continue; // ahead of the press it would have cut
+        }
         if (!waiting.press) {
             deliver(waiting.message, waiting.ruleId, true, {}, waiting.testRelease);
             continue;
@@ -422,16 +436,19 @@ void TriggerEngine::drainDue(double now) {
         // a muted fire, and one switched off or deleted is no fire at all.
         const Rule* const rule = find(waiting.ruleId);
         if (rule == nullptr || !rule->enabled() || panicked_) {
+            dropHeld(waiting);
             continue;
         }
         if (rule->muted()) {
+            dropHeld(waiting);
             ++muted_;
             if (observer_) {
                 observer_(waiting.ruleId, waiting.message, false, waiting.slots, true, false);
             }
             continue;
         }
-        releaseBefore(waiting.message, waiting.ruleId, waiting.due);
+        releaseBefore(waiting.message, waiting.ruleId, waiting.due,
+                      std::span<Pending>(due).subspan(i + 1));
         deliver(waiting.message, waiting.ruleId, false, waiting.slots);
         // Its follow-ups from when it was due, not from this round, which can be a
         // millisecond later.
@@ -439,19 +456,33 @@ void TriggerEngine::drainDue(double now) {
     }
 }
 
-void TriggerEngine::releaseBefore(const Message& press, const std::string& ruleId, double now) {
+void TriggerEngine::releaseBefore(const Message& press, const std::string& ruleId, double now,
+                                  std::span<Pending> round) {
     if (holdOf(press) == Hold::None || letsGoOf(press)) {
         return;
     }
+    const auto goesFirst = [&](const Pending& waiting) {
+        return !waiting.sent && !waiting.press && waiting.ruleId == ruleId &&
+               waiting.due <= now + kReleaseBeforeSeconds && letsGoOf(waiting.message) &&
+               sameHold(waiting.message, press);
+    };
+    const auto about = [&press](Pending& waiting) {
+        waiting.message.moment =
+            std::max(waiting.pressMoment, std::min(waiting.message.moment, press.moment));
+    };
     std::vector<Pending> owed;
+    for (Pending& waiting : round) {
+        if (goesFirst(waiting)) {
+            about(waiting);
+            owed.push_back(waiting);
+            waiting.sent = true;
+        }
+    }
     std::size_t kept = 0;
     for (std::size_t i = 0; i < pending_.size(); ++i) {
         Pending& waiting = pending_[i];
-        if (!waiting.press && waiting.ruleId == ruleId &&
-            waiting.due <= now + kReleaseBeforeSeconds && letsGoOf(waiting.message) &&
-            sameHold(waiting.message, press)) {
-            waiting.message.moment =
-                std::max(waiting.pressMoment, std::min(waiting.message.moment, press.moment));
+        if (goesFirst(waiting)) {
+            about(waiting);
             owed.push_back(std::move(waiting));
             continue;
         }
@@ -511,6 +542,8 @@ void TriggerEngine::flushPending() {
         // (`Message::gesture`).
         if (!waiting.press && !waiting.message.gesture) {
             deliver(waiting.message, waiting.ruleId, true, {}, waiting.testRelease);
+        } else if (waiting.press) {
+            dropHeld(waiting);
         }
     }
 }
@@ -657,12 +690,8 @@ void TriggerEngine::onBarDeclared(const Context& context) {
         if (!rule.enabled() || !rule.valid()) {
             continue;
         }
-        if (trigger == Trigger::LockDownbeat) {
-            onBeatAfterLock(rule, context);
-            continue;
-        }
         if (trigger != Trigger::Bar && trigger != Trigger::Downbeat) {
-            continue;
+            continue; // `Trigger::LockDownbeat` too: see `onBeatAfterLock`
         }
         if (!beatSatisfies(rule, context) || !rule.conditionsHold(context)) {
             continue;

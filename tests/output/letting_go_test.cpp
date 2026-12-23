@@ -289,6 +289,15 @@ TEST_CASE("a TEST on a rule that is not sending gives its lights back", "[output
         }
         CHECK(comesTo(runner, 1, 0, kHandedBack));
     }
+    SECTION("enabled, before takt4 has been started once") {
+        // Not stopped either, which was taken for listening: its lights were left for a rule that
+        // fires nothing yet.
+        runner.post(OutputCommand::rules({full}));
+        runner.post(OutputCommand::testRule("full"));
+        REQUIRE(runner.sync());
+        REQUIRE(comesTo(runner, 1, 255, 0.5));
+        CHECK(comesTo(runner, 1, 0, left + kHandedBack));
+    }
     SECTION("enabled, with takt4 stopped") {
         runner.setTracking(false);
         runner.post(OutputCommand::rules({full}));
@@ -403,6 +412,13 @@ TEST_CASE("START puts back what is parked after a STOP", "[output][dmx][release]
     REQUIRE(runner.sync());
     CHECK(at(runner, 1) == 0);
     CHECK(at(runner, 2) == 0);
+    SECTION("and a TEST while stopped is in the colour the lamp is parked in") {
+        // On the dimmer over no colour at all, it lit nothing.
+        runner.post(OutputCommand::testRule("full"));
+        REQUIRE(comesTo(runner, 1, 255, 0.5));
+        CHECK(at(runner, 2) == 255);
+        CHECK(comesTo(runner, 1, 0, 3.0 + kHandedBack)); // and dark again after it
+    }
     runner.setTracking(true);
     REQUIRE(runner.sync());
     CHECK(at(runner, 1) == 0);
@@ -454,6 +470,55 @@ TEST_CASE("a laser with a shutter and no dimmer is shut by STOP, PANIC and a bla
         runner.panic(true);
         REQUIRE(runner.sync());
         CHECK(at(runner, 2) == 3);
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == parked);
+    }
+    SECTION("PANIC, whatever parks the rig meanwhile") {
+        // START puts every lamp back where it is parked, and so does the PC waking up; a fixture
+        // edited is parked again. None of them is RELEASE.
+        runner.panic(true);
+        SECTION("START") {
+            runner.setTracking(false);
+            runner.setTracking(true);
+        }
+        SECTION("START, never having stopped") {
+            runner.setTracking(true);
+        }
+        SECTION("the laser edited") {
+            std::vector<Fixture> patch = config.patch;
+            patch[0].parked = {5, static_cast<std::uint8_t>(parked)};
+            patch[0].address = 9;
+            runner.post(OutputCommand::patch(patch));
+            REQUIRE(runner.sync());
+            CHECK(at(runner, 10) == 3);
+            runner.post(OutputCommand::patch(config.patch));
+        }
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 3);
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == parked);
+    }
+    SECTION("a rule, and it is not letting go of PANIC that opens it") {
+        Rule::Config shut = lighting("shut", {"laser"}, Role::Strobe, 3);
+        shut.trigger = takt4::trigger::Trigger::Bar; // so MANUAL is the opening rule's alone
+        runner.post(OutputCommand::rules({open, out, shut}));
+        runner.post(OutputCommand::testRule("shut"));
+        REQUIRE(comesTo(runner, 2, 3, 0.5));
+        runner.panic(true);
+        SECTION("pressed once") {}
+        SECTION("pressed twice") {
+            runner.panic(true);
+        }
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 3);
+        // And one that PANIC did shut is opened, though it was pressed again meanwhile.
+        runner.post(OutputCommand::manual());
+        REQUIRE(comesTo(runner, 2, 220, 0.5));
+        runner.panic(true);
+        runner.panic(true);
         runner.panic(false);
         REQUIRE(runner.sync());
         CHECK(at(runner, 2) == parked);
@@ -628,5 +693,82 @@ TEST_CASE("an input being reopened leaves no laser armed by the beats it calls o
         }
     }
     CHECK(bars == std::vector<int>{1});
+    runner.stop();
+}
+
+TEST_CASE("the run a lost input ended is that one, and no other source's or later one's",
+          "[output][trigger][lost]") {
+    // Runs are numbered by each source for itself, and the number kept for the dead one was looked
+    // up when the loss was dealt with rather than when it happened.
+    Transports::Config config;
+    config.patch = {made("a", 0, 1)};
+    FakeBeatSource tracker;
+    FakeBeatSource followed;
+    takt4::engine::BeatSourceSwitch source(tracker);
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config beat = lighting("beat", {"a"}, Role::Dimmer, 200);
+    beat.trigger = takt4::trigger::Trigger::Beat;
+    runner.post(OutputCommand::rules({beat}));
+    REQUIRE(runner.sync());
+    tracker.start();
+    tracker.start(); // the tracker's third run
+
+    SECTION("a clock followed afterwards, on its own third run") {
+        runner.post(OutputCommand::inputLost());
+        REQUIRE(runner.sync());
+        REQUIRE(tracker.push(lockedBeat(1, 1, 1)));
+        rest(0.05);
+        REQUIRE(at(runner, 1) == 0); // the dead run's
+        followed.start();
+        followed.start();
+        runner.setTracking(false);
+        source.select(followed);
+        runner.setTracking(true);
+        REQUIRE(runner.sync());
+        REQUIRE(followed.push(lockedBeat(1, 1, 1)));
+        CHECK(comesTo(runner, 1, 200, 0.5));
+    }
+    SECTION("the run the input is opened again on, begun before the loss was dealt with") {
+        runner.inspect([&](const auto&, const Transports&, const auto&) {
+            // The output thread waits for this to be done, so the loss is still on its queue.
+            runner.post(OutputCommand::inputLost());
+            tracker.start();
+            return 0;
+        });
+        REQUIRE(runner.sync());
+        REQUIRE(tracker.push(lockedBeat(1, 1, 1)));
+        CHECK(comesTo(runner, 1, 200, 0.5));
+    }
+    runner.stop();
+}
+
+TEST_CASE("a hit heard as the input was lost fires nothing", "[output][trigger][lost]") {
+    // The beats of a run that is over are dropped; its onsets were not, and an onset rule put a
+    // light, or a laser, back on that had just been let go of.
+    Transports::Config config;
+    config.patch = {made("a", 0, 1)};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config onset = lighting("onset", {"a"}, Role::Dimmer, 200);
+    onset.trigger = takt4::trigger::Trigger::Onset;
+    runner.post(OutputCommand::rules({onset}));
+    source.publish(lockedBeat(1, 1, 1).state);
+    REQUIRE(runner.sync());
+    const bool lost = GENERATE(false, true);
+    INFO((lost ? "lost" : "still there"));
+    if (lost) {
+        runner.post(OutputCommand::inputLost());
+        REQUIRE(runner.sync());
+    }
+    source.hit();
+    CHECK(comesTo(runner, 1, 200, 0.2) == !lost);
+    source.start(); // open again, and locked
+    source.publish(lockedBeat(1, 1, 1).state);
+    source.hit();
+    CHECK(comesTo(runner, 1, 200, 0.5));
     runner.stop();
 }
