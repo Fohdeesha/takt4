@@ -158,12 +158,17 @@ public:
     /// Sends everything whose delay has run out. Called every round by `Transports::advance`
     /// — a delayed message is not waiting for the next beat, it is waiting for a clock.
     void flushDue();
-    /// Sends everything waiting, now, whatever it was waiting for. For a PANIC and a stop: a
-    /// release held back for a delayed target is still a release, and a rig told to halt must
-    /// not be left latched on until the next Start. Called after `dropPresses`.
+    /// Sends everything waiting, now, whatever it was waiting for. For a stop: a release held back
+    /// for a delayed target is still a release, and a rig told to halt must not be left latched on
+    /// until the next Start. Called after `dropPresses` and `dropOwn`.
     void flushAll();
+    /// The same of the rules' messages alone, for a PANIC: the namespace's go on at their time. A
+    /// `/downbeat` sent ahead of its beat is a cue fired early.
+    void flushRules();
+    /// Forgets the namespace's messages still waiting: beats of a run that is over.
+    void dropOwn() noexcept;
     /// **Forgets every rule's press still waiting out its target's delay**, and keeps the rest —
-    /// releases and the namespace's own. For PANIC, STOP and quit, before `flushAll`: a press
+    /// releases and the namespace's own. For PANIC, STOP and quit, before `flushRules`: a press
     /// sent then was a rule firing after the button that says nothing fires — a Resolume clip
     /// started at STOP and left playing.
     void dropPresses() noexcept;

@@ -18,6 +18,7 @@
 #include "ui/file_dialog.hpp"
 #include "ui/model_rows.hpp"
 #include "ui/native_window.hpp"
+#include "ui/rule_text.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -468,19 +469,20 @@ std::string counted(std::uint64_t n, const char* one, const char* many, const st
     return std::to_string(n) + " " + (n == 1 ? one : many) + " — " + meaning;
 }
 
-/// How many of `rules` would fire if their moment came, which is what "active" means to an
-/// operator. A rule switched off and one that cannot fire are both not going to, and counting
-/// them would make the TRIGGERS row lie in the direction that matters — and so is one that fires
-/// only on what the audio says, while a source is `following`.
-int activeRules(const std::vector<trigger::Rule::Config>& rules, bool following) {
-    int active = 0;
+/// Those of `rules` that would fire if their moment came. A rule switched off and one that cannot
+/// fire are both not going to, and counting them would make the TRIGGERS row lie in the direction
+/// that matters — and so is one that fires only on what the audio says, while a source is
+/// `following`.
+std::vector<const trigger::Rule::Config*>
+firingRules(const std::vector<trigger::Rule::Config>& rules, bool following) {
+    std::vector<const trigger::Rule::Config*> firing;
     for (const trigger::Rule::Config& config : rules) {
         if (config.enabled && trigger::Rule(config).valid() &&
             !(following && trigger::needsBeatDetection(config))) {
-            ++active;
+            firing.push_back(&config);
         }
     }
-    return active;
+    return firing;
 }
 
 /// How many of `rules`, switched on and otherwise able to fire, fire only on what the audio says.
@@ -785,6 +787,7 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
     patch_.setPatchChanged([this](const std::vector<dmx::Fixture>& fixtures) {
         fixtures_ = fixtures;
         editor_.setPatch(fixtures_);
+        countRules();
     });
     // The Liberation preset's zones, its Art-Net output and Link, which are this window's and the
     // patch editor's to hold — asked for by the rule editor before it adds the rules.
@@ -3111,8 +3114,31 @@ void WindowController::releasePanic() {
 }
 
 void WindowController::countRules() {
-    rulesActive_ = activeRules(rules_, following());
+    const std::vector<const trigger::Rule::Config*> firing = firingRules(rules_, following());
     rulesNeedAudio_ = following() ? rulesNeedingAudio(rules_) : 0;
+    // **And those that fire into nothing, by name**, with why: "active" they are not. It was a
+    // count of messages since launch, which said neither which rule nor whether it was still so.
+    constexpr std::size_t kNamed = 3;
+    std::size_t nowhere = 0;
+    std::string names;
+    for (const trigger::Rule::Config* rule : firing) {
+        const std::string why = rule_text::reachesNothing(*rule, snapshot_.outputs, fixtures_);
+        if (why.empty()) {
+            continue;
+        }
+        if (++nowhere <= kNamed) {
+            names += (names.empty() ? "" : ", ") +
+                     (rule->name.empty() ? std::string("(unnamed)") : rule->name) + " (" + why +
+                     ")";
+        }
+    }
+    rulesActive_ = static_cast<int>(firing.size() - nowhere);
+    rulesNowhere_ =
+        nowhere == 0 ? std::string()
+                     : std::to_string(nowhere) + (nowhere == 1 ? " rule reaches" : " rules reach") +
+                           " nothing: " + names +
+                           (nowhere > kNamed ? " and " + std::to_string(nowhere - kNamed) + " more"
+                                             : std::string());
 }
 
 void WindowController::setRules(std::vector<trigger::Rule::Config> rules) {
@@ -4278,9 +4304,9 @@ void WindowController::publishOutputs() {
     // safe copy — and only when that copy is new.
     if (fresh) {
         editor_.setTargets(live.outputs);
+        countRules();
     }
 
-    window_->set_beats_sent(static_cast<int>(runner_.transports().beats()));
     publishLostMidi(live.lostMidi, live.outputs);
     publishOutputProblems(live.outputProblems);
     publishRowProblems(live);
@@ -4288,9 +4314,10 @@ void WindowController::publishOutputs() {
 }
 
 void WindowController::publishOutputTrouble(const output::OutputRunner::Snapshot::Trouble& trouble) {
-    if (trouble == outputTroubleShown_) {
+    if (trouble == outputTroubleShown_ && rulesNowhere_ == rulesNowhereShown_) {
         return;
     }
+    rulesNowhereShown_ = rulesNowhere_;
     // A stage that threw with something new to say is said on the status line too. Not on every
     // count: a stage throwing every round would otherwise write the line a thousand times a
     // second and nothing else could ever be read there.
@@ -4302,13 +4329,12 @@ void WindowController::publishOutputTrouble(const output::OutputRunner::Snapshot
     }
     outputTroubleShown_ = trouble;
     std::vector<std::string> parts;
+    if (!rulesNowhere_.empty()) {
+        parts.push_back(rulesNowhere_);
+    }
     if (trouble.roundErrors != 0) {
         parts.push_back(counted(trouble.roundErrors, "output error", "output errors",
                                 "the last in " + trouble.lastRoundError));
-    }
-    if (trouble.undeliverable != 0) {
-        parts.push_back(counted(trouble.undeliverable, "rule message", "rule messages",
-                                "reached no output"));
     }
     if (trouble.heldDropped != 0) {
         parts.push_back(counted(trouble.heldDropped, "delayed message", "delayed messages",

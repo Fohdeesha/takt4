@@ -72,6 +72,7 @@ add_executable(takt4_tests
   output/moved_bar_test.cpp
   output/osc_test.cpp
   output/letting_go_test.cpp
+  output/lost_devices_test.cpp
   output/output_runner_test.cpp
   output/routing_test.cpp
   output/rule_sink_test.cpp
@@ -105,6 +106,7 @@ add_executable(takt4_tests
   tracking/operator_bar_test.cpp
   tracking/tempo_tracker_test.cpp
   trigger/generator_test.cpp
+  trigger/owed_later_test.cpp
   trigger/rule_test.cpp
   trigger/trigger_engine_test.cpp
   trigger/value_test.cpp

@@ -580,9 +580,8 @@ TEST_CASE("a stage of a round that throws is counted and named, and the round ca
     const OutputRunner::Snapshot::Trouble trouble = runner.snapshot().trouble;
     CHECK(trouble.roundErrors == kExpectedBeats);
     CHECK(trouble.lastRoundError == "the beat observer: the observer broke");
-    // And the rule's messages, which had no OSC target to go to, are counted where the window
-    // reads them.
-    CHECK(trouble.undeliverable == kSentDownbeats);
+    // And the rule's messages had no OSC target to go to.
+    CHECK(runner.ruleSink().undeliverable() == kSentDownbeats);
 }
 
 TEST_CASE("the fired log keeps the newest messages, in order, when nobody drains it",

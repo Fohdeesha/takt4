@@ -241,6 +241,9 @@ public:
     /// How many of them there are — the same question without building a list, for the output
     /// thread to ask every round.
     std::size_t lostMidiCount() const noexcept;
+    /// The routing bits of the outputs whose MIDI device has come back since the last call — for
+    /// the notes still on there to be let go of. Once.
+    std::uint64_t takeMidiBack() noexcept { return std::exchange(midiBack_, 0); }
 
     /// Joins Link, if its switch is on. `now` is the seconds-since-start clock `advance` and
     /// `publish` are given. **Not the MIDI clock** — see `startClock`.
@@ -354,7 +357,8 @@ private:
     void closeUnusedDevices() noexcept;
     /// A MIDI clock output to the device the clock is followed from (`setClockInput`).
     bool loopsBack(const OutputTarget& target) const noexcept;
-    /// Tries to bring back every lost MIDI device, at most once per `kMidiReconnectSeconds`.
+    /// Tries to bring back every lost MIDI device, at most once per `kMidiReconnectSeconds` — and
+    /// to open every output's that was missing, or another program's, when the output was set up.
     void maintainMidi(double now) noexcept;
     /// Joins or leaves Link's session, and starts its phase afresh.
     void applyLinkEnabled(bool on);
@@ -366,10 +370,15 @@ private:
         std::unique_ptr<MidiClock> clock;
         double delay = 0.0;
     };
+    /// Opens the device of the MIDI or clock output at `i`, or notes what to say of it. A clock
+    /// among `previous` on the same device carries on. Throws what opening it threw.
+    void openMidiRow(std::size_t i, std::vector<Clock>& previous);
 
     std::function<std::unique_ptr<MidiOutput>(const std::string&)> openMidi_;
     /// When `maintainMidi` last looked; negative before it ever has.
     double midiMaintainedAt_ = -1.0;
+    /// See `takeMidiBack`.
+    std::uint64_t midiBack_ = 0;
 
     std::atomic<std::int64_t> latencyMicros_;
     /// Never null, and never replaced: the audio thread holds a pointer to the session.

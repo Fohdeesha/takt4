@@ -1,5 +1,6 @@
 #include "ui/rule_text.hpp"
 
+#include "core/dmx/dmx_engine.hpp"
 #include "core/dmx/effect.hpp"
 #include "core/dmx/fixture.hpp"
 #include "core/dmx/liberation.hpp"
@@ -243,6 +244,61 @@ bool targetTakes(trigger::Message::Kind kind, const output::OutputTarget& target
     }
     return trigger::isMidi(kind) ? target.kind == output::OutputTarget::Kind::Midi
                                  : target.kind == output::OutputTarget::Kind::Osc;
+}
+
+bool lightingGoesOut(const std::vector<output::OutputTarget>& outputs) noexcept {
+    return std::any_of(outputs.begin(), outputs.end(), [](const output::OutputTarget& target) {
+        return target.enabled && target.kind == output::OutputTarget::Kind::ArtNet;
+    });
+}
+
+std::string reachesNothing(const trigger::Rule::Config& rule,
+                           const std::vector<output::OutputTarget>& outputs,
+                           const std::vector<dmx::Fixture>& patch) {
+    if (!trigger::isDmx(rule.sendKind)) {
+        bool anyOn = false;
+        for (const output::OutputTarget& target : outputs) {
+            if (!target.enabled || !targetTakes(rule.sendKind, target)) {
+                continue;
+            }
+            anyOn = true;
+            if (rule.outputs.empty() || std::find(rule.outputs.begin(), rule.outputs.end(),
+                                                  target.id) != rule.outputs.end()) {
+                return {};
+            }
+        }
+        if (!anyOn) {
+            return std::string("no ") + (trigger::isMidi(rule.sendKind) ? "MIDI" : "OSC") +
+                   " output is on";
+        }
+        return "the outputs it sends to are off or gone";
+    }
+    if (!lightingGoesOut(outputs)) {
+        return "no Art-Net output is on";
+    }
+    if (rule.dmx.fixtures.empty()) {
+        return "no fixture is picked";
+    }
+    const dmx::FixtureSet aimed = dmx::resolveFixtures(patch, rule.dmx.fixtures);
+    bool any = false;
+    bool in = false;
+    for (std::size_t i = 0; i < patch.size() && i < dmx::kMaxRoutableFixtures; ++i) {
+        if (!aimed.test(i)) {
+            continue;
+        }
+        any = true;
+        if (!patch[i].enabled) {
+            continue;
+        }
+        in = true;
+        if (dmx::effectReaches(patch[i], rule.dmx.effect, rule.dmx.heads)) {
+            return {};
+        }
+    }
+    return !any                                  ? "its fixtures are not in the patch"
+           : !in                                 ? "its fixtures are left out of the show"
+           : dmx::takesMovement(rule.dmx.effect) ? "its fixtures cannot move"
+                                                 : "its fixtures have no color channel";
 }
 
 std::string describeRouting(trigger::Message::Kind kind, const std::vector<std::string>& ids,

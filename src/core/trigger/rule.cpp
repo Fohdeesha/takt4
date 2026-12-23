@@ -712,19 +712,18 @@ bool Rule::seesChange(const Context& context) noexcept {
         if (!(context.bpm > 0.0)) {
             return false; // nothing tracked is not a tempo, and moving off it is not a change
         }
-        if (!(lastBpmSeen_ > 0.0)) {
-            // The lock, after the hunt: a change. Nothing seen at all — a rule added or loaded
-            // with the lock already held — is where things are, and fires nothing for existing.
-            const bool locked = lastBpmSeen_ == 0.0;
+        if (lastBpmSeen_ < 0.0) {
+            // Nothing seen at all — a rule added or loaded with the lock already held — is where
+            // things are, and fires nothing for existing.
             lastBpmSeen_ = context.bpm;
-            return locked;
-        }
-        const double moved = std::abs(context.bpm - lastBpmSeen_);
-        if (moved <= std::abs(config_.tempoChangeTolerance) * lastBpmSeen_) {
             return false;
         }
-        lastBpmSeen_ = context.bpm;
-        return true;
+        const auto movedFrom = [&](double last) {
+            // Zero: the lock, after the hunt, is a change.
+            return !(last > 0.0) ||
+                   std::abs(context.bpm - last) > std::abs(config_.tempoChangeTolerance) * last;
+        };
+        return movedFrom(lastBpmSeen_) && (!muted_ || movedFrom(lastBpmMuted_));
     }
     case Trigger::LockChange: {
         const int locked = context.locked ? 1 : 0;
@@ -740,6 +739,12 @@ bool Rule::seesChange(const Context& context) noexcept {
     }
     default:
         return false;
+    }
+}
+
+void Rule::takeChange(const Context& context) noexcept {
+    if (config_.trigger == Trigger::TempoChange) {
+        (muted_ ? lastBpmMuted_ : lastBpmSeen_) = context.bpm;
     }
 }
 
@@ -766,6 +771,7 @@ bool Rule::conditionsHold(const Context& context) noexcept {
     }
     // Last, and only when it can exclude anything. See the header.
     if (only.probability < 1.0 && probability_.nextDouble() >= only.probability) {
+        takeChange(context); // drawn for once, not every round until it comes up
         return false;
     }
     return true;

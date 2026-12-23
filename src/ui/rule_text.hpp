@@ -5,6 +5,7 @@
 // over `trigger` and `output` types, with no window in them, so they can be read and tested
 // on their own. Out of `rules_controller.cpp` since 2026-09-28.
 
+#include "core/dmx/fixture.hpp"
 #include "core/output/output_target.hpp"
 #include "core/trigger/generator.hpp"
 #include "core/trigger/rule.hpp"
@@ -112,6 +113,18 @@ bool targetTakes(trigger::Message::Kind kind, const output::OutputTarget& target
 /// said "reaches 2 outputs" over a rule that reached one.
 std::string describeRouting(trigger::Message::Kind kind, const std::vector<std::string>& ids,
                             const std::vector<output::OutputTarget>& targets);
+
+/// **Why a rule's messages would reach nothing on this rig**, or empty: "no MIDI output is on",
+/// "the outputs it sends to are off or gone", "its fixtures cannot move". What its row in the list
+/// says, what TEST and the log say, and what the main window names it for — a rule firing into
+/// nothing looked exactly like one that works, green dot and rising count, and the main window's
+/// "131470 rule messages reached no output" named none.
+std::string reachesNothing(const trigger::Rule::Config& rule,
+                           const std::vector<output::OutputTarget>& outputs,
+                           const std::vector<dmx::Fixture>& patch);
+
+/// Whether any Art-Net output is on, without which no light is sent anything.
+bool lightingGoesOut(const std::vector<output::OutputTarget>& outputs) noexcept;
 
 /// What a MIDI rule's value starts at: a velocity that is plainly heard without being the
 /// loudest, and the centre of a pitch bend, which is no bend at all.

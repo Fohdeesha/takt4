@@ -503,7 +503,8 @@ TEST_CASE("a MIDI device another program holds is said to be held, not missing",
     CHECK(problems[0].text == "desk: " + problems[0].why);
 
     CHECK(problems[1].id == "o-00000002");
-    CHECK(problems[1].why == "no MIDI device called \"Gone\" \xE2\x80\x94 plug it in and press RESCAN");
+    CHECK(problems[1].why == "no MIDI device called \"Gone\" \xE2\x80\x94 plug it in, "
+                             "takt4 is looking for it");
 
     CHECK(problems[2].id == "o-00000003");
     CHECK(problems[2].why == "no MIDI device chosen");

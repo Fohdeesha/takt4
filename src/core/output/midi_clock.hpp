@@ -14,8 +14,9 @@ namespace takt4::output {
 class MidiSink {
 public:
     virtual ~MidiSink() = default;
-    /// One complete MIDI message. Called from the clock thread, never the audio thread.
-    virtual void send(std::span<const unsigned char> message) noexcept = 0;
+    /// One complete MIDI message. Called from the clock thread, never the audio thread. Whether
+    /// it went.
+    virtual bool send(std::span<const unsigned char> message) noexcept = 0;
 
 protected:
     MidiSink() = default;
@@ -66,7 +67,7 @@ public:
     MidiOutput(const MidiOutput&) = delete;
     MidiOutput& operator=(const MidiOutput&) = delete;
 
-    void send(std::span<const unsigned char> message) noexcept override;
+    bool send(std::span<const unsigned char> message) noexcept override;
 
     /// The port's full name as opened — which is what the window shows.
     const std::string& portName() const noexcept { return portName_; }
@@ -78,6 +79,11 @@ public:
     /// Whether the port has stopped taking messages: `kLostAfterFailures` sends in a row failed,
     /// and no reconnect has worked since.
     bool lost() const noexcept { return failedInARow_ >= kLostAfterFailures; }
+    /// Whether the last send failed. A device sent one cue every eight bars was unplugged and
+    /// back again without three of them, and the messages after it went to the handle it had
+    /// before: looked at (`Transports::maintainMidi`), a port whose last send failed is opened
+    /// again without waiting for two more.
+    bool failing() const noexcept { return failedInARow_ > 0; }
 
     /// Closes the port and opens it again by `requested()`. True when that worked; false, and
     /// still lost, when the device is not back yet. Never throws.

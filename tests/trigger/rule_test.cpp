@@ -557,6 +557,9 @@ TEST_CASE("a change trigger tells a change from a value it has already seen", "[
     CHECK_FALSE(rule.seesChange(context));
     context.bpm = 140.0;
     CHECK(rule.seesChange(context));
+    // Until it is taken, when its message goes out: one that could not go yet is still owed.
+    CHECK(rule.seesChange(context));
+    rule.takeChange(context);
     CHECK_FALSE(rule.seesChange(context));
 
     SECTION("a DJ's 128 to 126 is a change: at 2 % it never reached the host") {
@@ -581,6 +584,7 @@ TEST_CASE("a change trigger tells a change from a value it has already seen", "[
         Context locked;
         locked.bpm = 133.55;
         CHECK(tempo.seesChange(locked));
+        tempo.takeChange(locked);
         CHECK_FALSE(tempo.seesChange(locked));
         // And again after the input went quiet: the next record's lock.
         locked.acquired = false;
@@ -602,7 +606,10 @@ TEST_CASE("a change trigger tells a change from a value it has already seen", "[
         int changes = 0;
         for (int step = 0; step < 25; ++step) {
             slow.bpm += 0.1; // 0.1%, well inside the tolerance
-            changes += drifting.seesChange(slow) ? 1 : 0;
+            if (drifting.seesChange(slow)) {
+                drifting.takeChange(slow);
+                ++changes;
+            }
         }
         // 100 to 102.5 passes 2% of 100 once, at 102.1; the baseline moves there and the
         // rest of the drift is nowhere near 2% of *that*.

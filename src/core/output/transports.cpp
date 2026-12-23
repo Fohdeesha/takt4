@@ -60,7 +60,8 @@ std::string whyNotOpened(const std::string& device) {
     } catch (const MidiPortBusy& e) {
         return e.reason();
     } catch (const MidiPortMissing&) {
-        return "no MIDI device called \"" + device + "\" \xE2\x80\x94 plug it in and press RESCAN";
+        return "no MIDI device called \"" + device +
+               "\" \xE2\x80\x94 plug it in, takt4 is looking for it";
     } catch (const std::exception& e) {
         return e.what();
     }
@@ -316,67 +317,13 @@ void Transports::setOutputs(const std::vector<OutputTarget>& targets) {
             break;
         }
         case OutputTarget::Kind::Midi:
+        case OutputTarget::Kind::MidiClock:
             try {
-                outputPorts_[i] = openDevice(target.device);
-                if (outputPorts_[i] == nullptr) {
-                    deviceProblems_[i] = "no MIDI device chosen";
-                }
+                openMidiRow(i, previous);
             } catch (const std::exception& e) {
-                deviceProblems_[i] = whyNotOpened(target.device);
                 fail(target.name, e.what());
             }
             break;
-        case OutputTarget::Kind::MidiClock: {
-            // Never to the device the clock is followed from (`setClockInput`).
-            if (loopsBack(target)) {
-                clockProblems_[i] = std::string(kClockLoopProblem);
-                break;
-            }
-            // One clock a device: two would tick it twice as fast.
-            const auto ticking = std::find_if(clocks_.begin(), clocks_.end(), [&](const Clock& c) {
-                return c.device == target.device;
-            });
-            if (ticking != clocks_.end()) {
-                clockProblems_[i] = "\"" + outputs_[ticking->output].name +
-                                    "\" already sends the clock to that device";
-                break;
-            }
-            MidiOutput* port = nullptr;
-            try {
-                port = openDevice(target.device);
-            } catch (const std::exception& e) {
-                clockProblems_[i] = whyNotOpened(target.device);
-                fail(target.name, e.what());
-                break;
-            }
-            if (port == nullptr) {
-                clockProblems_[i] = "no MIDI device chosen";
-                break;
-            }
-            Clock clock;
-            clock.output = i;
-            clock.device = target.device;
-            clock.delay = delay;
-            // The same device's clock carries on — its ticks, its tempo and whether its
-            // receiver has been told to play — so an edit to another row, or to this one's
-            // delay or name, is not a Stop and a Start at the far end.
-            const auto kept = std::find_if(previous.begin(), previous.end(), [&](const Clock& c) {
-                return c.clock != nullptr && c.device == target.device;
-            });
-            if (kept != previous.end()) {
-                clock.clock = std::move(kept->clock);
-            } else {
-                clock.clock = std::make_unique<MidiClock>(*port, 120.0);
-                if (clockRunning_) {
-                    // From now, not from when the clock started: `advance` would otherwise try
-                    // to emit every tick of the set so far. And started on the next locked
-                    // downbeat, like any other, rather than at the moment it was added.
-                    clock.clock->startTicking(lastNow_);
-                }
-            }
-            clocks_.push_back(std::move(clock));
-            break;
-        }
         case OutputTarget::Kind::Link:
             linkOn = true;
             break;
@@ -403,6 +350,66 @@ void Transports::setOutputs(const std::vector<OutputTarget>& targets) {
     if (!failures.empty()) {
         throw std::runtime_error(failures);
     }
+}
+
+void Transports::openMidiRow(std::size_t i, std::vector<Clock>& previous) {
+    const OutputTarget& target = outputs_[i];
+    const bool ticks = target.kind == OutputTarget::Kind::MidiClock;
+    std::map<std::size_t, std::string>& problems = ticks ? clockProblems_ : deviceProblems_;
+    problems.erase(i);
+    if (ticks) {
+        // Never to the device the clock is followed from (`setClockInput`).
+        if (loopsBack(target)) {
+            problems[i] = std::string(kClockLoopProblem);
+            return;
+        }
+        // One clock a device: two would tick it twice as fast.
+        const auto ticking = std::find_if(clocks_.begin(), clocks_.end(), [&](const Clock& c) {
+            return c.device == target.device;
+        });
+        if (ticking != clocks_.end()) {
+            problems[i] =
+                "\"" + outputs_[ticking->output].name + "\" already sends the clock to that device";
+            return;
+        }
+    }
+    MidiOutput* port = nullptr;
+    try {
+        port = openDevice(target.device);
+    } catch (const std::exception&) {
+        problems[i] = whyNotOpened(target.device);
+        throw;
+    }
+    if (port == nullptr) {
+        problems[i] = "no MIDI device chosen";
+        return;
+    }
+    if (!ticks) {
+        outputPorts_[i] = port;
+        return;
+    }
+    Clock clock;
+    clock.output = i;
+    clock.device = target.device;
+    clock.delay = std::clamp(target.delaySeconds, kMinOutputDelaySeconds, kMaxOutputDelaySeconds);
+    // The same device's clock carries on — its ticks, its tempo and whether its receiver has been
+    // told to play — so an edit to another row, or to this one's delay or name, is not a Stop and a
+    // Start at the far end.
+    const auto kept = std::find_if(previous.begin(), previous.end(), [&](const Clock& c) {
+        return c.clock != nullptr && c.device == target.device;
+    });
+    if (kept != previous.end()) {
+        clock.clock = std::move(kept->clock);
+    } else {
+        clock.clock = std::make_unique<MidiClock>(*port, 120.0);
+        if (clockRunning_) {
+            // From now, not from when the clock started: `advance` would otherwise try to emit
+            // every tick of the set so far. And started on the next locked downbeat, like any
+            // other, rather than at the moment it was added.
+            clock.clock->startTicking(lastNow_);
+        }
+    }
+    clocks_.push_back(std::move(clock));
 }
 
 bool Transports::setOutputDelay(std::string_view id, double seconds) {
@@ -614,12 +621,35 @@ void Transports::maintainMidi(double now) noexcept {
     // or Song Position — and came back stopped, or off the beat and the bar by what it missed. It
     // is started again on the next downbeat (`MidiClock::receiverLost`).
     for (auto& [name, device] : midiDevices_) {
-        if (device->lost() && device->reconnect()) {
+        if (device->failing() && device->reconnect()) {
             for (Clock& clock : clocks_) {
                 if (clock.device == name && clock.clock) {
                     clock.clock->receiverLost();
                 }
             }
+            for (std::size_t i = 0; i < outputPorts_.size() && i < kMaxRoutableTargets; ++i) {
+                if (outputPorts_[i] == device.get()) {
+                    midiBack_ |= std::uint64_t{1} << i;
+                }
+            }
+        }
+    }
+    // **And an output whose device was not there when it was set up**, or was another program's: a
+    // desk switched on after takt4 stayed shut for the night, its row naming a RESCAN that is not
+    // offered while takt4 listens.
+    std::vector<Clock> none;
+    for (std::size_t i = 0; i < outputs_.size() && i < outputPorts_.size(); ++i) {
+        const OutputTarget& target = outputs_[i];
+        const bool shut =
+            (target.kind == OutputTarget::Kind::Midi && outputPorts_[i] == nullptr) ||
+            (target.kind == OutputTarget::Kind::MidiClock && clockProblems_.contains(i));
+        if (!target.enabled || target.device.empty() || !shut) {
+            continue;
+        }
+        try {
+            openMidiRow(i, none);
+        } catch (const std::exception&) {
+            // Not yet: its row says why, and the next look tries again.
         }
     }
 }

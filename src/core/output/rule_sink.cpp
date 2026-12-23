@@ -44,6 +44,12 @@ bool notePutOn(const std::array<unsigned char, 3>& bytes, std::size_t length) no
     return length == 3 && (bytes[0] & 0xF0) == kNoteOn && bytes[2] > 0;
 }
 
+/// And whether they take one off: a Note Off, or a Note On at velocity zero.
+bool noteTakenOff(const std::array<unsigned char, 3>& bytes, std::size_t length) noexcept {
+    return length == 3 &&
+           ((bytes[0] & 0xF0) == kNoteOff || ((bytes[0] & 0xF0) == kNoteOn && bytes[2] == 0));
+}
+
 } // namespace
 
 unsigned char midiStatusFor(trigger::Message::Kind kind, int channel) noexcept {
@@ -156,6 +162,18 @@ void RuleSink::bringForward(std::uint64_t beat, double moment) {
     transports_.osc().bringForward(beat, moment);
 }
 
+void RuleSink::sendHeld(const HeldMidi& held) {
+    MidiOutput* const port = transports_.midiTarget(held.target);
+    if (port == nullptr) {
+        return;
+    }
+    if (!port->send(std::span<const unsigned char>(held.bytes.data(), held.length)) &&
+        noteTakenOff(held.bytes, held.length)) {
+        unsent_.push_back(
+            UnsentOff{held.target, (held.bytes[0] & 0x0F) + 1, held.bytes[1], held.moment});
+    }
+}
+
 void RuleSink::dropQueuedHolds() noexcept {
     std::erase_if(midiQueue_,
                   [](const HeldMidi& held) { return notePutOn(held.bytes, held.length); });
@@ -207,9 +225,7 @@ void RuleSink::sendHeldMidi(std::size_t target, double until) {
         if (held.target != target || dueOf(held) > until) {
             return false;
         }
-        if (MidiOutput* const port = transports_.midiTarget(held.target)) {
-            port->send(std::span<const unsigned char>(held.bytes.data(), held.length));
-        }
+        sendHeld(held);
         return true;
     });
 }
@@ -308,9 +324,7 @@ void RuleSink::releaseDue(double now) {
             ++kept;
             continue;
         }
-        if (MidiOutput* const port = transports_.midiTarget(held.target)) {
-            port->send(std::span<const unsigned char>(held.bytes.data(), held.length));
-        }
+        sendHeld(held);
     }
     midiQueue_.resize(kept);
 
@@ -347,9 +361,7 @@ void RuleSink::releaseDue(double now) {
 
 void RuleSink::flushQueued() {
     for (const HeldMidi& held : midiQueue_) {
-        if (MidiOutput* const port = transports_.midiTarget(held.target)) {
-            port->send(std::span<const unsigned char>(held.bytes.data(), held.length));
-        }
+        sendHeld(held);
     }
     midiQueue_.clear();
     for (const HeldDmx& held : dmxQueue_) {
@@ -364,9 +376,7 @@ void RuleSink::flushQueuedTo(std::uint64_t outputs) {
             (outputs & (std::uint64_t{1} << held.target)) == 0) {
             return false;
         }
-        if (MidiOutput* const port = transports_.midiTarget(held.target)) {
-            port->send(std::span<const unsigned char>(held.bytes.data(), held.length));
-        }
+        sendHeld(held);
         return true;
     });
 }
@@ -459,13 +469,7 @@ bool RuleSink::sendMidi(const trigger::Message& message) {
             continue;
         }
         sent = true;
-        // **A release to a device that has gone lets nothing go**: it was counted as taken, so
-        // the note it was for was forgotten — and a clip or laser note on the far side, back when
-        // the device was, stayed on with nothing that knew to release it. Still sent, in case the
-        // device is back by then; refused, so the hold stays for PANIC or STOP to let go of.
-        if (port->lost() && letsGo(message)) {
-            refused = true;
-        }
+
         // A MIDI target's own delay, which the window has always offered on its row and which
         // nothing used to apply: the desk on the end of a MIDI cable has a lag of its own
         // exactly as a media server on OSC does.
@@ -476,7 +480,15 @@ bool RuleSink::sendMidi(const trigger::Message& message) {
             // Whatever was held for this target to go a hair after this goes first: see
             // `kReleaseFirstSeconds`.
             sendHeldMidi(i, now_ + kReleaseFirstSeconds);
-            port->send(std::span<const unsigned char>(bytes.data(), length));
+            // **A release that did not go lets nothing go**: counted as taken, the note it was for
+            // was forgotten — and a clip or laser note on the far side, back when the device was,
+            // stayed on with nothing that knew to release it. By whether this one went: judged by
+            // the sends before it, the Note Off that found the cable out was the one that was lost.
+            // Refused, so the hold stays, for when the device is back.
+            if (!port->send(std::span<const unsigned char>(bytes.data(), length)) &&
+                letsGo(message)) {
+                refused = true;
+            }
             continue;
         }
         if (midiQueue_.size() >= roomFor(message)) {

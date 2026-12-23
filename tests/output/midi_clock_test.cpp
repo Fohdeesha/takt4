@@ -26,11 +26,12 @@ namespace {
 /// Keeps every byte, so a test can say exactly what went down the wire.
 class Recorder final : public MidiSink {
 public:
-    void send(std::span<const unsigned char> message) noexcept override {
+    bool send(std::span<const unsigned char> message) noexcept override {
         for (const unsigned char byte : message) {
             bytes.push_back(byte);
         }
         ++messages;
+        return true;
     }
 
     std::size_t count(unsigned char status) const {
@@ -114,8 +115,9 @@ public:
         double at = 0.0;
         std::vector<unsigned char> bytes;
     };
-    void send(std::span<const unsigned char> message) noexcept override {
+    bool send(std::span<const unsigned char> message) noexcept override {
         messages.push_back(Message{now, std::vector<unsigned char>(message.begin(), message.end())});
+        return true;
     }
     /// Where the first message starting with `status` is, or `messages.size()`.
     std::size_t find(unsigned char status) const {
@@ -408,10 +410,11 @@ namespace {
 /// A recorder that also notes *when* each tick went, on the clock the loop drives.
 class TimedRecorder final : public MidiSink {
 public:
-    void send(std::span<const unsigned char> message) noexcept override {
+    bool send(std::span<const unsigned char> message) noexcept override {
         if (!message.empty() && message[0] == MidiClock::kTick) {
             ticks.push_back(now);
         }
+        return true;
     }
     double now = 0.0;
     std::vector<double> ticks;

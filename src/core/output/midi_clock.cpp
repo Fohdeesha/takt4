@@ -157,18 +157,19 @@ MidiOutput::~MidiOutput() {
     }
 }
 
-void MidiOutput::send(std::span<const unsigned char> message) noexcept {
+bool MidiOutput::send(std::span<const unsigned char> message) noexcept {
     if (!open_) {
         // Closed by a reconnect that could not open it again. Nothing reaches the device, and
         // counting that as a send is what kept an unplugged interface "back" for good.
         ++failed_;
         failedInARow_ = kLostAfterFailures;
-        return;
+        return false;
     }
     try {
         port_->send(message);
         ++sent_;
         failedInARow_ = 0;
+        return true;
     } catch (...) {
         // RtMidi throws on a port that has gone away. A dropped clock tick is not worth
         // taking the tracker down for; the counters are what say it is happening, and a run of
@@ -177,6 +178,7 @@ void MidiOutput::send(std::span<const unsigned char> message) noexcept {
         if (failedInARow_ < kLostAfterFailures) {
             ++failedInARow_;
         }
+        return false;
     }
 }
 

@@ -842,7 +842,10 @@ public:
     /// Only the sending is suppressed. So unmuting rejoins the music in phase rather than
     /// beginning again, which is what an operator dropping a layer out for eight bars means.
     bool muted() const noexcept { return muted_; }
-    void setMuted(bool on) noexcept { muted_ = on; }
+    void setMuted(bool on) noexcept {
+        muted_ = on;
+        lastBpmMuted_ = 0.0;
+    }
 
     /// A multiplier on `Config::every` — the control input's `double`, `halve` and `rate`.
     ///
@@ -900,7 +903,13 @@ public:
     void setFixtureMask(const dmx::FixtureSet& mask) noexcept { fixtureMask_ = mask; }
 
     /// Whether `context` is a change of the kind this rule's trigger names — tempo, lock or
-    /// intensity — and remembers it either way.
+    /// intensity.
+    ///
+    /// **A tempo that has changed goes on being a change until it is taken** (`takeChange`), which
+    /// is when its message goes out. Taken as it was seen, one that came inside the cooldown,
+    /// during PANIC or while the rule was muted was the new baseline and never sent: a DJ riding
+    /// 126 to 130 left the host at 126.6 for good. A lock or an intensity is remembered as it is
+    /// seen.
     ///
     /// **A tempo is first a change when a lock is earned** (`Context::acquired`), and again at
     /// every lock earned after the input went quiet. The hunt's tempi were taken as the baseline,
@@ -917,6 +926,9 @@ public:
     /// rule tells a change from a value it has already seen, and a rule that stopped
     /// watching while disabled would fire the moment it was switched back on.
     bool seesChange(const Context& context) noexcept;
+    /// The change `seesChange` told of has been dealt with: this tempo is what the next is measured
+    /// against — or, for a muted rule, what the next muted fire is, the host having heard nothing.
+    void takeChange(const Context& context) noexcept;
 
     /// Whether this may fire now, once its trigger has said so: the cooldown — only where
     /// `takesCooldown(trigger)` — and the ONLY IF stage, only while `Config::conditionsOn`.
@@ -1049,6 +1061,7 @@ private:
     /// is not a change: a rule must not fire on the first round merely for existing. Zero means
     /// the hunt was seen — no lock earned — and the lock that comes is the first change.
     double lastBpmSeen_ = -1.0;
+    double lastBpmMuted_ = 0.0; ///< the last a muted fire was about; 0 for none
     int lastLockedSeen_ = -1;
     int lastIntensitySeen_ = -1;
     double lastFired_ = -1.0;

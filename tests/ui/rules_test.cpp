@@ -84,6 +84,23 @@ struct Rig {
     OutputRunner runner{*engine, Transports::Config{}};
 };
 
+/// One output of each kind a rule sends to, all on: a rig on which a rule reaches something, for
+/// the tests that are about something else.
+std::vector<takt4::output::OutputTarget> oneOfEach() {
+    using Kind = takt4::output::OutputTarget::Kind;
+    std::vector<takt4::output::OutputTarget> outputs(3);
+    outputs[0].id = "o-deck";
+    outputs[0].name = "deck";
+    outputs[0].kind = Kind::Osc;
+    outputs[1].id = "o-desk";
+    outputs[1].name = "desk";
+    outputs[1].kind = Kind::Midi;
+    outputs[2].id = "o-node";
+    outputs[2].name = "node";
+    outputs[2].kind = Kind::ArtNet;
+    return outputs;
+}
+
 /// Where the trigger names sit in the dropdown, which is `trigger::kTriggers`' order.
 int indexOf(Trigger which) {
     for (std::size_t i = 0; i < takt4::trigger::kTriggers.size(); ++i) {
@@ -600,6 +617,105 @@ TEST_CASE("the other rigs a pick builds", "[ui][trigger]") {
     SECTION("and the picker's own label adds nothing") {
         editor.addRig(0);
         CHECK(editor.rules().empty());
+    }
+}
+
+TEST_CASE("a rule that reaches nothing says so in the list, on TEST and in the log",
+          "[ui][trigger]") {
+    // It had a green dot, a rising count and log lines like any other: an OSC rule sent to an
+    // output since deleted, a MIDI rule on a rig with no MIDI, a color aimed at lamps with none.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    takt4::output::OutputTarget deck;
+    deck.id = "o-deck";
+    deck.name = "deck";
+    takt4::output::OutputTarget desk = deck;
+    desk.id = "o-desk";
+    desk.name = "desk";
+    desk.kind = takt4::output::OutputTarget::Kind::Midi;
+    takt4::output::OutputTarget node = deck;
+    node.id = "o-node";
+    node.name = "node";
+    node.kind = takt4::output::OutputTarget::Kind::ArtNet;
+    takt4::dmx::Fixture lamp = takt4::dmx::fixtureFromMode("lamp", 0, 0, 1);
+    lamp.id = "f-lamp";
+    const auto nowhere = [&editor](int row) {
+        return std::string(
+            editor.window().get_rules()->row_data(static_cast<std::size_t>(row))->nowhere);
+    };
+    const auto after = [&editor] { // a press on TEST, as the status line and the log have it
+        editor.test();
+        editor.tick();
+        return std::pair{std::string(editor.window().get_status()),
+                         std::string(editor.window().get_log()->row_data(0)->message)};
+    };
+    editor.setTargets({deck});
+    editor.setPatch({lamp});
+    editor.add();
+    editor.setAddress("/fire");
+
+    CHECK(nowhere(0).empty());
+    CHECK(after().second.find("reaches nothing") == std::string::npos);
+
+    SECTION("the outputs it names switched off, or gone") {
+        editor.setOutputs("deck");
+        CHECK(nowhere(0).empty());
+        deck.enabled = false;
+        editor.setTargets({deck});
+        CHECK(nowhere(0) == "no OSC output is on");
+        takt4::output::OutputTarget wall = deck;
+        wall.id = "o-wall";
+        wall.name = "wall";
+        wall.enabled = true;
+        editor.setTargets({wall});
+        CHECK(nowhere(0) == "the outputs it sends to are off or gone");
+        const auto [status, logged] = after();
+        CHECK(status == "TEST reaches nothing: the outputs it sends to are off or gone");
+        CHECK(logged.find("(reaches nothing: the outputs it sends to are off or gone)") !=
+              std::string::npos);
+        CHECK(editor.window().get_log()->row_data(0)->muted); // drawn apart from what went out
+        // And right again the moment it is.
+        editor.setOutputs("");
+        CHECK(nowhere(0).empty());
+        // A rule switched off is not asked for anything.
+        editor.setTargets({});
+        CHECK_FALSE(nowhere(0).empty());
+        editor.setEnabled(false);
+        CHECK(nowhere(0).empty());
+    }
+    SECTION("a MIDI rule with no MIDI output") {
+        editor.pickSend(
+            positionIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::MidiNote));
+        CHECK(nowhere(0) == "no MIDI output is on");
+        editor.setTargets({deck, desk});
+        CHECK(nowhere(0).empty());
+    }
+    SECTION("lighting") {
+        editor.pickSend(
+            positionIn(takt4::trigger::kMessageKinds, takt4::trigger::Message::Kind::Dmx));
+        CHECK(nowhere(0) == "no Art-Net output is on");
+        editor.setTargets({deck, node});
+        CHECK(nowhere(0) == "no fixture is picked");
+        editor.setFixtureChosen("f-lamp", true);
+        CHECK(nowhere(0).empty());
+        CHECK(std::string(editor.window().get_fixtures_available()) == "reaches 1 fixture");
+        editor.pickEffect(positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Color));
+        CHECK(nowhere(0) == "its fixtures have no color channel");
+        editor.pickEffect(positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Position));
+        CHECK(nowhere(0) == "its fixtures cannot move");
+        editor.pickEffect(positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Level));
+        lamp.enabled = false;
+        editor.setPatch({lamp});
+        CHECK(nowhere(0) == "its fixtures are left out of the show");
+        editor.setPatch({});
+        CHECK(nowhere(0) == "its fixtures are not in the patch");
+        // The field beside the lights says when none of it is sent to a node.
+        lamp.enabled = true;
+        editor.setPatch({lamp});
+        editor.setTargets({deck});
+        CHECK(std::string(editor.window().get_fixtures_available()) ==
+              "reaches 1 fixture \xE2\x80\x94 but no Art-Net output is on");
+        CHECK(editor.window().get_fixtures_reaches_nothing());
     }
 }
 
@@ -1425,6 +1541,7 @@ TEST_CASE("what fired reaches the editor's log, in columns", "[ui][trigger]") {
     // what went out — and its folded heading reads the newest.
     Rig rig;
     RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
     editor.add();
     editor.rename("Clip seven");
     editor.setAddress("/composition/layers/3/clips/{clip}/connect");
@@ -4513,6 +4630,7 @@ TEST_CASE("TEST sends on the MIDI channel still being typed", "[ui][trigger]") {
     // TEST used.
     Rig rig;
     RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
     const auto build = [&] {
         editor.setRules({});
         editor.add();
@@ -4938,6 +5056,7 @@ TEST_CASE("TEST fires the address being typed, not the one before it", "[ui][tri
     // action now commits what is being typed before it runs.
     Rig rig;
     RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
     const auto build = [&] {
         editor.setRules({});
         editor.add();
@@ -6298,6 +6417,7 @@ TEST_CASE("leaving the cooldown box for another rule keeps that rule's cooldown"
     // empty box onto it, and wiped the cooldown it was keeping — typed into or not.
     Rig rig;
     RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
     const auto build = [&] {
         editor.setRules({});
         editor.add(); // A: onset, at most once every 250 ms
@@ -6368,6 +6488,7 @@ TEST_CASE("a number typed into B's reading goes to its own rule when another is 
         INFO("the second rule at " << second);
         Rig rig;
         RulesController editor(rig.runner, {});
+        editor.setTargets(oneOfEach());
         const auto build = [&] {
             editor.setRules({});
             for (const char* address : {"/a", "/b"}) {
@@ -6438,6 +6559,7 @@ TEST_CASE("a movement aimed at fixtures with several heads ticks which of them m
     using takt4::trigger::Message;
     Rig rig;
     RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
     takt4::dmx::Fixture one = takt4::dmx::fixtureFromMode("head", 6, 0, 40);
     one.id = "f-one";
     editor.setPatch({manyHeads("f-twin", 2), one});
@@ -7457,6 +7579,7 @@ TEST_CASE("a rule's reach counts only the fixtures in the show", "[ui][trigger][
     using takt4::trigger::Message;
     Rig rig;
     RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
     takt4::dmx::Fixture in = takt4::dmx::fixtureFromMode("wash L", 1, 0, 1);
     in.id = "f-in";
     takt4::dmx::Fixture out = takt4::dmx::fixtureFromMode("wash R", 1, 0, 4);
@@ -7760,6 +7883,7 @@ TEST_CASE("a color or a movement aimed where it cannot act says it reaches nothi
     move.dmx.effect = takt4::dmx::EffectKind::Position;
     move.dmx.fixtures = {patch[2].id, patch[3].id};
     RulesController editor(rig.runner, {color, move});
+    editor.setTargets(oneOfEach());
     editor.setPatch(patch);
     editor.pick(0);
     CHECK(std::string(editor.window().get_fixtures_available()) ==

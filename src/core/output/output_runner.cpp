@@ -329,6 +329,7 @@ OutputRunner::OutputRunner(engine::BeatSource& source, const Transports::Config&
         entry.when = elapsed();
         entry.followUp = followUp;
         entry.muted = muted;
+        entry.unsendable = !muted && !taken && message.kind == trigger::Message::Kind::Osc;
         entry.slots.assign(slots.begin(), slots.end());
         const std::lock_guard<std::mutex> lock(firedMutex_);
         if (fired_.size() >= kFiredCapacity) {
@@ -371,7 +372,6 @@ OutputRunner::Snapshot::Trouble OutputRunner::currentTrouble() const {
     Snapshot::Trouble trouble;
     trouble.roundErrors = errors_.load(std::memory_order_relaxed);
     trouble.lastRoundError = lastRoundError_;
-    trouble.undeliverable = sink_.undeliverable();
     trouble.heldDropped = sink_.dropped() + transports_.osc().dropped();
     trouble.clockTicksSkipped = transports_.clockTicksSkipped();
     return trouble;
@@ -681,7 +681,60 @@ void OutputRunner::letGoOfTested(double now, bool all) {
     }
 }
 
+void OutputRunner::holdUnsent() {
+    for (const RuleSink::UnsentOff& off : sink_.takeUnsentOffs()) {
+        if (off.target >= kMaxRoutableTargets) {
+            continue;
+        }
+        const std::uint64_t bit = std::uint64_t{1} << off.target;
+        const bool held =
+            std::any_of(heldNotes_.begin(), heldNotes_.end(), [&](const HeldNote& note) {
+                return note.channel == off.channel && note.number == off.number &&
+                       (note.outputs & bit) != 0;
+            });
+        if (!held) {
+            // Nobody's now: the rule that had it let go of it.
+            heldNotes_.push_back(HeldNote{{}, bit, off.channel, off.number, off.moment});
+        }
+    }
+}
+
+void OutputRunner::releaseReturned(double now) {
+    const std::uint64_t back = transports_.takeMidiBack();
+    if (back == 0) {
+        return;
+    }
+    std::uint64_t elsewhere = 0; // the MIDI devices that were here all along
+    for (std::size_t i = 0; i < transports_.outputs().size() && i < kMaxRoutableTargets; ++i) {
+        if (transports_.midiTarget(i) != nullptr) {
+            elsewhere |= std::uint64_t{1} << i;
+        }
+    }
+    elsewhere &= ~back;
+    std::vector<HeldNote> going;
+    for (const HeldNote& held : heldNotes_) {
+        if ((held.outputs & back) != 0) {
+            going.push_back(held);
+        }
+    }
+    for (const HeldNote& held : going) {
+        trigger::Message off;
+        off.kind = trigger::Message::Kind::MidiNoteOff;
+        // A rule sending everywhere names outputs there are none of: with no other device left
+        // holding the note, nothing is.
+        off.outputs = (held.outputs & elsewhere) != 0 ? held.outputs & back : held.outputs;
+        off.channel = held.channel;
+        off.number = held.number;
+        off.value = 0;
+        // At once, unless its note on is still waiting out a delay.
+        off.moment = std::min(held.moment, now);
+        off.followUp = true;
+        triggers_.sendRelease(held.ruleId, off);
+    }
+}
+
 void OutputRunner::releaseRefused() {
+    holdUnsent();
     if (heldNotes_.empty()) {
         return;
     }
@@ -881,6 +934,12 @@ void OutputRunner::letGo(LettingGo why, double now) {
     // leaves the off to something else (see `holds`). The zones are disarmed below.
     releaseHolds([](const std::string&) { return true; });
     sink_.holdLighting(false);
+    if (why != LettingGo::Panic) {
+        // The beats still waiting out the rig's latency are a run's that is over: sent now, a
+        // `/downbeat` fired a show controller's cue after STOP. Under PANIC the tracker runs on,
+        // and they go at their time.
+        transports_.osc().dropOwn();
+    }
     if (why == LettingGo::Quit || why == LettingGo::Crash) {
         // The lock gone with takt4, said as STOP says it (`OscPublisher::publishState`), so a
         // receiver is not left holding a `/locked 1` from a program that has gone.
@@ -891,7 +950,11 @@ void OutputRunner::letGo(LettingGo why, double now) {
     // frozen on its first frame, and a flash frozen there is a lamp held at full.
     sink_.dropQueuedLighting();
     sink_.flushQueued();
-    transports_.osc().flushAll();
+    if (why == LettingGo::Panic) {
+        transports_.osc().flushRules();
+    } else {
+        transports_.osc().flushAll();
+    }
     // And a Note Off a full queue refused, now that the queue is empty.
     releaseRefused();
     if (holdsTheLook) {
@@ -1645,13 +1708,17 @@ void OutputRunner::drainOnce(double now) {
     // What the sink held for now — its MIDI, and the start of its lighting — before this round's
     // Art-Net frames are made from the lighting: a cue held for its moment used to start a round
     // after it, and went out with the frame after that.
-    guarded("the held messages", [&] { sink_.releaseDue(now); });
+    guarded("the held messages", [&] {
+        sink_.releaseDue(now);
+        holdUnsent();
+    });
     // Every round, beat or no beat: the MIDI clock's 24 PPQN does not wait for one, and
     // OSC's state addresses are how a peer learns the tempo drifted.
     // The global state goes out only for a run that is going: stopped, `source_.state()` is the
     // last run's, or another source's after the picker was flipped.
     guarded("the outputs",
             [&] { transports_.advance(now, source_.state(), !quiet_, source_.intensity().level); });
+    guarded("a MIDI device that came back", [&] { releaseReturned(now); });
 
     const trigger::Context context = contextAt(now);
     // The output thread never sees a frame, so an onset reaches it as a count that moved.

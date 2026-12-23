@@ -178,6 +178,19 @@ void OscPublisher::flushAll() {
     pending_.clear();
 }
 
+void OscPublisher::flushRules() {
+    for (Pending& item : pending_) {
+        if (!item.own) {
+            sendItem(item);
+        }
+    }
+    std::erase_if(pending_, [](const Pending& item) { return !item.own; });
+}
+
+void OscPublisher::dropOwn() noexcept {
+    std::erase_if(pending_, [](const Pending& item) { return item.own; });
+}
+
 void OscPublisher::dropPresses() noexcept {
     std::erase_if(pending_, [](const Pending& item) { return item.press; });
 }

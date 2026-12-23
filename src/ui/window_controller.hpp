@@ -1311,6 +1311,10 @@ private:
     /// how many, switched on, need the audio and will not fire while a source is followed. See
     /// `publishTriggers`.
     int rulesActive_ = 0;
+    /// "2 rules reach nothing: Laser notes (no MIDI output is on), ...", or empty; and as the
+    /// outputs' trouble line last showed it (`publishOutputTrouble`).
+    std::string rulesNowhere_;
+    std::string rulesNowhereShown_;
     int rulesNeedAudio_ = 0;
     /// Counts the two above.
     void countRules();

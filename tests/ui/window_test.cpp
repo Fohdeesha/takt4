@@ -7575,7 +7575,10 @@ TEST_CASE("the TRIGGERS row counts the rules that would fire, as they are edited
     // Counted when the rules change rather than on every redraw, so the count has to follow
     // every way they change: a whole set arriving, and the editor.
     LiveTracker tracker(kWeights, kStateSpace);
-    WindowController controller(tracker);
+    takt4::settings::Settings saved;
+    saved.preset.outputs = takt4::output::oscOutputs({{"127.0.0.1", 57000}});
+    WindowController controller(tracker, saved);
+    controller.tick();
     takt4::trigger::Rule::Config clips;
     clips.id = "clips";
     clips.address = "/clips";
@@ -7614,7 +7617,10 @@ TEST_CASE("an edit is kept while the output thread has not yet got to it", "[ui]
     // last edit included, while the thread had not got to that edit yet. So a rule switched on
     // went off again at the next redraw, and the next edit posted it off.
     LiveTracker tracker(kWeights, kStateSpace);
-    WindowController controller(tracker);
+    takt4::settings::Settings opened;
+    opened.preset.outputs = takt4::output::oscOutputs({{"127.0.0.1", 57000}});
+    WindowController controller(tracker, opened);
+    controller.tick();
     takt4::trigger::Rule::Config clips;
     clips.id = "clips";
     clips.address = "/clips";
@@ -7667,40 +7673,67 @@ TEST_CASE("an edit is kept while the output thread has not yet got to it", "[ui]
 }
 
 TEST_CASE("what the output thread lost is said under the outputs heading", "[ui]") {
-    // Every rule message that reached no output was counted, and the count was shown nowhere. A
-    // MIDI rule on a rig with no MIDI output, fired with TEST, the way an operator finds out
-    // their laser rule goes nowhere.
+    // The show PC said "131470 rule messages reached no output": a count since launch, which named
+    // no rule, never went down, and stayed when the rule was fixed. A MIDI rule on a rig with no
+    // MIDI output, named, for as long as it is so.
     LiveTracker tracker(kWeights, kStateSpace);
-    WindowController controller(tracker);
+    takt4::settings::Settings saved;
+    saved.preset.outputs = takt4::output::oscOutputs({{"127.0.0.1", 57000}});
     takt4::trigger::Rule::Config lasers;
     lasers.id = "lasers";
+    lasers.name = "Laser notes";
     lasers.sendKind = takt4::trigger::Message::Kind::MidiNote;
     lasers.channel = 3;
     lasers.numberChosen = true;
-    controller.setRules({lasers});
+    takt4::trigger::Rule::Config clips;
+    clips.id = "clips";
+    clips.name = "Clips";
+    clips.address = "/clips";
+    saved.preset.rules = {lasers, clips};
+    WindowController controller(tracker, saved);
+    const auto says = [&controller](const std::string& line) {
+        waitUntil(controller,
+                  [&] { return std::string(controller.window().get_output_trouble()) == line; });
+        return std::string(controller.window().get_output_trouble());
+    };
+    const std::string one = "1 rule reaches nothing: Laser notes (no MIDI output is on)";
+    CHECK(says(one) == one);
     controller.tick();
-    CHECK(std::string(controller.window().get_output_trouble()).empty());
+    CHECK(controller.window().get_rules_active() == 1); // and it is not one of the active
 
+    // The OSC output unticked: row 1, under Link's.
+    const std::string two = "2 rules reach nothing: Laser notes (no MIDI output is on), "
+                            "Clips (no OSC output is on)";
+    controller.setTargetEnabled(1, false);
+    CHECK(says(two) == two);
+    controller.tick();
+    CHECK(controller.window().get_rules_active() == 0);
+    controller.setTargetEnabled(1, true);
+    CHECK(says(one) == one);
+
+    // Gone when it is put right, whichever way: the rule switched off, or sent somewhere there is.
     controller.editor().pick(0);
-    controller.editor().test();
-    std::string trouble;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (trouble.empty() && std::chrono::steady_clock::now() < until) {
-        controller.tick();
-        trouble = std::string(controller.window().get_output_trouble());
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
-    INFO(trouble);
-    CHECK(trouble == "1 rule message \xE2\x80\x94 reached no output");
+    controller.editor().setEnabled(false);
+    CHECK(says("").empty());
+    controller.editor().setEnabled(true);
+    CHECK(says(one) == one);
+    controller.editor().pickSend(0);
+    controller.editor().setAddress("/lasers");
+    CHECK(says("").empty());
+    controller.tick();
+    CHECK(controller.window().get_rules_active() == 2);
 
-    controller.editor().test();
-    const auto again = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (trouble.rfind("1 ", 0) == 0 && std::chrono::steady_clock::now() < again) {
-        controller.tick();
-        trouble = std::string(controller.window().get_output_trouble());
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // Five of them are three names and a number, on a line that wraps.
+    std::vector<takt4::trigger::Rule::Config> many;
+    for (int i = 1; i <= 5; ++i) {
+        many.push_back(lasers);
+        many.back().id = "n" + std::to_string(i);
+        many.back().name = "N" + std::to_string(i);
     }
-    CHECK(trouble == "2 rule messages \xE2\x80\x94 reached no output");
+    controller.setRules(many);
+    const std::string five = "5 rules reach nothing: N1 (no MIDI output is on), N2 (no MIDI output "
+                             "is on), N3 (no MIDI output is on) and 2 more";
+    CHECK(says(five) == five);
 }
 
 TEST_CASE("a window opens no taller than the screen has room for", "[ui]") {
@@ -10121,8 +10154,8 @@ TEST_CASE("following, START runs on the source: its beats reach the plot and the
     CHECK(controller.window().get_strip_beat() >= 1);
     CHECK(std::string(controller.window().get_timing_reading()).find("240.00 BPM") !=
           std::string::npos);
-    waitUntil(controller, [&] { return controller.window().get_beats_sent() > 0; });
-    CHECK(controller.window().get_beats_sent() > 0);
+    waitUntil(controller, [&] { return controller.outputs().transports().beats() > 0; });
+    CHECK(controller.outputs().transports().beats() > 0);
 
     // The controls: ÷2 halves the followed grid; tap and lock are switched off — clicked, and T
     // from the keyboard, they send nothing at all.
@@ -10481,7 +10514,10 @@ TEST_CASE("while a source is followed, a rule that needs the audio says it will 
     // says why where a rule says why it will not, its WHEN list marks the triggers that need the
     // audio, and the TRIGGERS row counts it apart — and all of it goes once the audio is back.
     LiveTracker tracker(kWeights, kStateSpace);
-    WindowController controller(tracker);
+    takt4::settings::Settings saved;
+    saved.preset.outputs = takt4::output::oscOutputs({{"127.0.0.1", 57000}});
+    WindowController controller(tracker, saved);
+    controller.tick();
     takt4::trigger::Rule::Config clips;
     clips.id = "clips";
     clips.address = "/clips";

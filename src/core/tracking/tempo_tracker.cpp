@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -615,12 +616,14 @@ double TempoTracker::earlyBeatRate() const noexcept {
     if (publishedCount_ < 3 || publishedCount_ >= size) {
         return 0.0;
     }
+    // The ones there are, in order; those there are not yet sort to the end.
     std::array<double, kBeatRateGaps> gaps{};
+    gaps.fill(std::numeric_limits<double>::infinity());
     const std::size_t count = publishedCount_ - 1;
     for (std::size_t i = 0; i < count; ++i) {
         gaps[i] = static_cast<double>(publishedFrames_[i + 1] - publishedFrames_[i]);
     }
-    std::sort(gaps.begin(), gaps.begin() + static_cast<std::ptrdiff_t>(count));
+    std::sort(gaps.begin(), gaps.end());
     const double median = 0.5 * (gaps[(count - 1) / 2] + gaps[count / 2]);
     if (!(median > 0.0) || static_cast<double>(framesSinceBeat_) > 2.0 * median) {
         return 0.0;

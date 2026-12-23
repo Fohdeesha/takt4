@@ -37,6 +37,10 @@ bool sameHold(const Message& a, const Message& b) noexcept {
     return (a.fixtures & b.fixtures).any();
 }
 
+/// How soon after a press a release of the same hold is the last press's, owed first: the outputs'
+/// own rule for two messages for one target (`output::kReleaseFirstSeconds`).
+constexpr double kReleaseBeforeSeconds = 0.010;
+
 /// Whether `message` takes its hold off: a Note Off, a Note On at velocity zero, no clip.
 bool letsGoOf(const Message& message) noexcept {
     return message.kind == Message::Kind::MidiNoteOff ||
@@ -427,10 +431,38 @@ void TriggerEngine::drainDue(double now) {
             }
             continue;
         }
+        releaseBefore(waiting.message, waiting.ruleId, waiting.due);
         deliver(waiting.message, waiting.ruleId, false, waiting.slots);
         // Its follow-ups from when it was due, not from this round, which can be a
         // millisecond later.
         queueFollowUps(waiting.owed, waiting.message, waiting.due, waiting.ruleId);
+    }
+}
+
+void TriggerEngine::releaseBefore(const Message& press, const std::string& ruleId, double now) {
+    if (holdOf(press) == Hold::None || letsGoOf(press)) {
+        return;
+    }
+    std::vector<Pending> owed;
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < pending_.size(); ++i) {
+        Pending& waiting = pending_[i];
+        if (!waiting.press && waiting.ruleId == ruleId &&
+            waiting.due <= now + kReleaseBeforeSeconds && letsGoOf(waiting.message) &&
+            sameHold(waiting.message, press)) {
+            waiting.message.moment =
+                std::max(waiting.pressMoment, std::min(waiting.message.moment, press.moment));
+            owed.push_back(std::move(waiting));
+            continue;
+        }
+        if (kept != i) {
+            pending_[kept] = std::move(waiting);
+        }
+        ++kept;
+    }
+    pending_.resize(kept);
+    for (const Pending& waiting : owed) {
+        deliver(waiting.message, waiting.ruleId, true, {}, waiting.testRelease);
     }
 }
 
@@ -556,15 +588,18 @@ void TriggerEngine::advance(const Context& context) {
         // Every round, enabled or not, panicked or not: what a rule remembers is how it
         // tells a change from a value it has already seen, and one that stopped watching
         // would fire the moment it was switched back on. See Rule::seesChange.
-        const bool changed = rule.seesChange(context);
-        if (!changed || panicked_ || !listening_ || !context.acquired || !rule.enabled() ||
-            !rule.valid()) {
+        if (!rule.seesChange(context)) {
             continue;
         }
-        if (!rule.conditionsHold(context)) {
+        if (!rule.enabled() || !rule.valid() || !listening_) {
+            rule.takeChange(context); // not watching: where it is when it is switched on
             continue;
         }
-        dispatch(rule, context);
+        if (panicked_ || !context.acquired || !rule.conditionsHold(context)) {
+            continue; // a tempo waits (`Rule::seesChange`), and goes when it may
+        }
+        (void)dispatch(rule, context);
+        rule.takeChange(context);
     }
 }
 

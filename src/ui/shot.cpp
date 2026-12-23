@@ -1055,7 +1055,7 @@ void fillAsMockup(MainWindow& window) {
     window.set_outputs_list(rows);
     window.set_link_peers(2);
     window.set_link_peers_shown(true);
-    window.set_beats_sent(22);
+
     window.set_fixtures_total(5);
     window.set_rules_active(2);
     window.set_rules_total(3);
@@ -1561,7 +1561,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         targets->push_back(truss);
         window->set_outputs_list(targets);
         window->set_fixtures_total(5);
-        window->set_beats_sent(21);
+
         // A control surface bound, so the row shows what a learned binding reads as
         // rather than an empty picker and a blank line.
         window->set_control_on(true);

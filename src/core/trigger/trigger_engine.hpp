@@ -294,6 +294,14 @@ private:
         bool testRelease = false;
     };
 
+    /// **Sends first what the rule still owes on the hold `press` is about to strike**, due by the
+    /// time a hair after `press`. A rule that waits and releases a period later owes each release
+    /// at the moment of the next press, and has no beat to say which goes first (`Pending::beat`):
+    /// with beats a few milliseconds uneven, half the presses were followed by the release of the
+    /// one before — a laser dark for the beat, a note cut as it started. One handed over already,
+    /// and waiting out an output's delay, goes ahead there (`output::kReleaseFirstSeconds`).
+    void releaseBefore(const Message& press, const std::string& ruleId, double now);
+
     /// Every TEST release owed for the hold `message` strikes or lets go of — the same note, on
     /// the outputs it reaches; a clip, on the fixtures it reaches — narrowed to what `message`
     /// does not reach, and dropped once nothing is left. Whoever sent `message` has that hold now,

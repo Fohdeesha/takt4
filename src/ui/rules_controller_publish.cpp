@@ -145,6 +145,8 @@ void RulesController::publishList() {
         row.name = shared(config.name);
         row.enabled = config.enabled;
         row.problem = shared(problemOf(config));
+        row.nowhere =
+            shared(config.enabled ? reachesNothing(config, targets_, patch_) : std::string());
         // By id, so a rule deleted from the middle does not hand its count to the one that
         // moves up into its place. See `firesSeen_`.
         row.fires = static_cast<int>(firesOf(config.id));
@@ -688,11 +690,16 @@ void RulesController::publishFixtureChoices() {
                                         : ", up to " + std::to_string(most) + " heads";
         }
     }
+    // And none of it goes anywhere without a node to send it to.
+    const bool sent = !lighting || lightingGoesOut(targets_);
+    if (reached > 0 && !sent) {
+        available += " \xE2\x80\x94 but no Art-Net output is on";
+    }
     window_->set_fixtures_available(shared(available));
     // In the list itself the first line has 258 px, and the sentence above is 373 in Archivo 14:
     // the list says what to do, and the field's note beside it says why.
     window_->set_fixtures_list_note(shared(aims.empty() ? "pick at least one" : available));
-    window_->set_fixtures_reaches_nothing(reached == 0);
+    window_->set_fixtures_reaches_nothing(reached == 0 || !sent);
 }
 
 std::string RulesController::describeRoleReach(const trigger::DmxSend& send) const {

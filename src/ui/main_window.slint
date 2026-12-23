@@ -575,8 +575,8 @@ export component MainWindow inherits Window {
 
   // --- the outputs ---------------------------------------------------------------
   // What is being sent, and what it is being sent to. Each row's tick box is what the
-  // operator asked for; `link-peers` and `beats-sent` are what actually happened, which is
-  // the difference between a tick box and a working rig.
+  // operator asked for; `link-peers` and each row's `problem` are what actually happened, which
+  // is the difference between a tick box and a working rig.
   in-out property <int> link-peers;
   /// Whether the Link row's list of peers is open under it, and what is in it.
   in-out property <bool> link-peers-shown;
@@ -609,9 +609,8 @@ export component MainWindow inherits Window {
   /// Every MIDI output on this machine, with a "pick one" label at index 0 — what a MIDI or
   /// MIDI clock row's device dropdown offers. Picked by index, never by name.
   in-out property <[string]> output-devices;
-  in-out property <int> beats-sent;
-  /// What has gone wrong on the way out that nothing else on screen says — "3 rule messages
-  /// reached no output", "12 MIDI clock ticks skipped" — or empty. Shown under the outputs
+  /// What has gone wrong on the way out that nothing else on screen says — "1 rule reaches nothing:
+  /// Laser notes (no MIDI output is on)", "12 MIDI clock ticks skipped" — or empty. Shown under the outputs
   /// heading, for the reason `input-trouble` is under the meter.
   in-out property <string> output-trouble;
 
@@ -2430,8 +2429,7 @@ export component MainWindow inherits Window {
                 : "")
               + root.outputs-on + " of " + root.outputs-list.length + " on · Link: "
               + (root.timing-index == 1 ? "following"
-                 : !self.link-on ? "off" : root.link-peers == 1 ? "1 peer" : root.link-peers + " peers")
-              + " · " + root.beats-sent + " beats sent";
+                 : !self.link-on ? "off" : root.link-peers == 1 ? "1 peer" : root.link-peers + " peers");
 
             VerticalLayout {
               padding-left: 16px;
@@ -2917,17 +2915,7 @@ export component MainWindow inherits Window {
                     vertical-alignment: center;
                     overflow: elide;
                   }
-                  // What has actually gone out. Nothing else on screen tells an output that is
-                  // configured from one that is working.
-                  Text {
-                    text: root.beats-sent > 0 ? root.beats-sent + " beats sent" : "";
-                    color: Wf.ink2;
-                    font-family: Wf.mono;
-                    font-size: 14px;
-                    horizontal-stretch: 0;
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                  }
+
                 }
               }
               }

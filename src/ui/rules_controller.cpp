@@ -1178,6 +1178,11 @@ void RulesController::test() {
         setStatus("TEST sends nothing: " + problem, true);
         return;
     }
+    if (const std::string why = reachesNothing(*rule, targets_, patch_); !why.empty()) {
+        // Still tried: a light's levels move on the patch editor's own readout before there is a
+        // node to send them to.
+        setStatus("TEST reaches nothing: " + why, true);
+    }
     runner_.post(output::OutputCommand::testRule(rule->id));
 }
 
@@ -1239,6 +1244,7 @@ void RulesController::setTargets(std::vector<output::OutputTarget> targets) {
     }
     targets_ = std::move(targets);
     publishSelected(); // the "reaches ..." line beside the routing field
+    publishList();     // and a rule that reaches nothing, or something again
 }
 
 void RulesController::setOnBeat(int beat) {
@@ -1357,6 +1363,7 @@ void RulesController::setPatch(std::vector<dmx::Fixture> patch) {
     }
     patch_ = std::move(patch);
     publishSelected();
+    publishList();
     // The Liberation prompt reads the patch too: where its zones would clash, and which it reuses.
     if (liberationOpen_) {
         publishLiberation();
@@ -2049,7 +2056,7 @@ void RulesController::publishLog() {
         line.when = shared(entry->when);
         line.rule = shared(entry->who);
         line.message = shared(entry->message);
-        line.muted = entry->muted;
+        line.muted = entry->unsent;
         lines.push_back(std::move(line));
     }
     writeRows(*logModel_, lines);
@@ -2127,9 +2134,19 @@ void RulesController::tick() {
             // A muted rule still runs and still "fires" — that is what keeps it in phase — but
             // nothing left, and the log said it had: the line says so, drawn apart from the
             // message.
-            log_.push_back(LogEntry{spellNumber(entry.when) + "s", who, entry.message, entry.muted});
-            lastFiredAnywhere_ =
-                entry.muted ? entry.message + "  (muted, not sent)" : entry.message;
+            // Nor one that fires into nothing, or a message OSC has no way to carry.
+            const std::string nowhere = named == rules_.end() || entry.muted
+                                            ? std::string()
+                                            : reachesNothing(*named, targets_, patch_);
+            std::string message = entry.message;
+            if (!nowhere.empty()) {
+                message += "  (reaches nothing: " + nowhere + ")";
+            } else if (entry.unsendable) {
+                message += "  (not sent: OSC cannot carry it)";
+            }
+            const bool sent = !entry.muted && nowhere.empty() && !entry.unsendable;
+            log_.push_back(LogEntry{spellNumber(entry.when) + "s", who, message, !sent});
+            lastFiredAnywhere_ = entry.muted ? message + "  (muted, not sent)" : message;
             if (!entry.followUp) {
                 // The press, not the release: see `OutputRunner::Fired::followUp`.
                 ++firesSeen_[entry.ruleId];

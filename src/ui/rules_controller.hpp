@@ -725,7 +725,7 @@ private:
         std::string when;
         std::string who;
         std::string message;
-        bool muted = false;
+        bool unsent = false; ///< muted, or it reached nothing: drawn apart from what went out
     };
     std::vector<LogEntry> log_;
     /// The last message any rule sent, for the main window's TRIGGERS row. The editor's own "last

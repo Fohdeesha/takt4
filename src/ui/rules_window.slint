@@ -30,6 +30,9 @@ export struct RuleRow {
   /// Empty when the rule is fine; otherwise `Rule::problem()`, which is why it will not fire.
   /// An invalid rule is held and shown rather than refused.
   problem: string,
+  /// For a rule that fires: why its messages reach nothing on this rig (`rule_text::reachesNothing`), or
+  /// empty.
+  nowhere: string,
   fires: int,
   /// Whether this row is part of the selection — which is a *set*, so that duplicating and
   /// deleting can act on several rules at once (ctrl-click, shift-click). The editor shows one of
@@ -234,9 +237,12 @@ component RuleLine inherits Rectangle {
   private property <bool> showing: root.entry.chosen || pick.has-hover || dot-touch.has-hover
     || copy-mark.has-hover || kill-mark.has-hover;
   private property <color> dot-color: !root.entry.enabled ? Wf.dot-off
-    : root.entry.problem != "" ? Wf.holding : Wf.locked;
+    : root.why-not != "" ? Wf.holding : Wf.locked;
+  /// Why it does nothing: it will not fire, or it fires into nothing.
+  private property <string> why-not: root.entry.problem != "" ? "will not fire: " + root.entry.problem
+    : root.entry.nowhere != "" ? "reaches nothing: " + root.entry.nowhere : "";
 
-  height: root.entry.problem == "" ? 42px : 37px + why.preferred-height + 7px;
+  height: root.why-not == "" ? 42px : 37px + why.preferred-height + 7px;
   background: root.entry.chosen ? Wf.row-picked : transparent;
   border-width: root.shown && root.entry.chosen ? 2px : 0px;
   border-color: Wf.edge;
@@ -252,7 +258,7 @@ component RuleLine inherits Rectangle {
   }
 
   // The dot: 14 px in a 28 px target that lights under the pointer. Filled while the rule sends, a
-  // 2.5 px ring while it is muted; its colour says ready, switched off, or will not fire.
+  // 2.5 px ring while it is muted; its colour says ready, switched off, or does nothing.
   dot-target := Rectangle {
     x: 3px;
     y: 7px;
@@ -322,13 +328,13 @@ component RuleLine inherits Rectangle {
     }
   }
 
-  // Why it will not fire, under the name, wrapping: a colour is not a reason.
+  // Why, under the name, wrapping: a colour is not a reason.
   why := Text {
     x: 35px;
     y: 37px;
     width: parent.width - self.x - 9px;
-    visible: root.entry.problem != "";
-    text: root.entry.problem == "" ? "" : "will not fire: " + root.entry.problem;
+    visible: root.why-not != "";
+    text: root.why-not;
     color: Wf.holding;
     font-size: 13px;
     wrap: word-wrap;

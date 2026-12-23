@@ -534,8 +534,6 @@ public:
             /// Stages of a round that threw (`errors`), and the last one, as "stage: what".
             std::uint64_t roundErrors = 0;
             std::string lastRoundError;
-            /// Rule messages that reached no output — `RuleSink::undeliverable`.
-            std::uint64_t undeliverable = 0;
             /// Messages held for an output's offset and dropped because too many were already
             /// waiting, in the sink and in the OSC publisher.
             std::uint64_t heldDropped = 0;
@@ -737,6 +735,9 @@ public:
         /// `TriggerEngine::FireObserver` gives: from outside, a muted rule and a rule that has
         /// stopped triggering look identical, and only this tells them apart.
         bool muted = false;
+        /// OSC has no way to carry it — a text with a NUL in it, or too long for a datagram — so it
+        /// was not sent.
+        bool unsendable = false;
     };
 
     /// Everything rules have sent since the last call, oldest first, and clears it.
@@ -964,6 +965,12 @@ private:
     /// The bar `trackerBar`, by the tracker's count, that a DOWNBEAT press started on a beat
     /// already fired as another: its rules and `/bar` now (`BeatScheduler::declare`).
     void declareBar(std::uint64_t trackerBar, double now);
+    /// Holds again every note whose Note Off was waiting out an output's delay and then did not go
+    /// (`RuleSink::takeUnsentOffs`).
+    void holdUnsent();
+    /// Lets go of every note still on at the outputs whose MIDI device has just come back
+    /// (`Transports::takeMidiBack`): what was sounding when the cable was pulled still is.
+    void releaseReturned(double now);
     /// `TempoState::noSignal` last seen: the round it turns on is the one that disarms the lasers.
     bool noSignalSeen_ = false;
     /// See `holds`: a note on and where it went, and a zone given a clip, each with the rule

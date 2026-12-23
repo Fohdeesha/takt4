@@ -61,6 +61,17 @@ public:
     /// What is held on `beat` or before, MIDI, lighting and OSC, brought forward to `moment`: see
     /// `trigger::Sink::bringForward`.
     void bringForward(std::uint64_t beat, double moment) override;
+
+    /// A Note Off that was waiting out an output's delay and then did not go, its device having
+    /// gone meanwhile: the note is still on over there.
+    struct UnsentOff {
+        std::size_t target = 0; ///< the output's place in the list
+        int channel = 1;
+        int number = 0;
+        double moment = 0.0;
+    };
+    /// Those since the last call, for `OutputRunner` to hold again.
+    std::vector<UnsentOff> takeUnsentOffs() noexcept { return std::exchange(unsent_, {}); }
     /// **The lighting of the rules `stale` names, back to parked** — those rules muted, switched
     /// off or deleted. Their effects still held for their moment are dropped, and every channel
     /// one of them drove last goes back to its fixture's parked level (`dmx::DmxEngine::release`).
@@ -203,6 +214,8 @@ private:
     /// When each goes, as things are now.
     double dueOf(const HeldMidi& held) const noexcept;
     double dueOf(const HeldDmx& held) const noexcept;
+    /// Sends one held message to its device, and remembers a Note Off that did not go.
+    void sendHeld(const HeldMidi& held);
     /// Sends now every MIDI message held for `target` due by `until`, in the order held — before
     /// a message for it that is going at once, so it cannot overtake them.
     void sendHeldMidi(std::size_t target, double until);
@@ -216,6 +229,8 @@ private:
     /// of it.
     std::vector<HeldMidi> midiQueue_;
     std::vector<HeldDmx> dmxQueue_;
+    /// See `takeUnsentOffs`.
+    std::vector<UnsentOff> unsent_;
     /// Reused for `sayUpcomingCues`.
     std::vector<std::pair<dmx::PortAddress, double>> upcoming_;
 };

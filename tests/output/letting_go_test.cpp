@@ -264,7 +264,7 @@ TEST_CASE("a TEST on a rule that is not sending gives its lights back", "[output
         half.value = takt4::trigger::Value::ofInt(128);
         half.unit = takt4::trigger::DelayUnit::Milliseconds;
         half.delaySeconds = 1.0;
-        full.followUps = {half};
+        full.followUps.push_back(half);
         runner.post(OutputCommand::rules({full}));
         runner.post(OutputCommand::testRule("full"));
         REQUIRE(runner.sync());
