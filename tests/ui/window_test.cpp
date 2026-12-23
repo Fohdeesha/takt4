@@ -5227,6 +5227,13 @@ TEST_CASE("an input that opens again and sends nothing is not back", "[ui][hardw
     if (!quiet) {
         SKIP("something is playing on every loopback on this machine");
     }
+    // In the list too, where the outage finds it again by name: a loopback that sends nothing is
+    // only one with nothing playing.
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) {
+        for (InputDevice& device : list) {
+            device.isLoopback = false;
+        }
+    });
     WindowController controller(tracker);
     InputDevice asInterface = *quiet;
     asInterface.isLoopback = false;
