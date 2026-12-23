@@ -35,6 +35,8 @@ public:
         std::filesystem::path aside;
         /// What was saved, or was to be.
         std::string text;
+        /// Nothing was written: a file there by now was left as it is (`saveIfMissing`).
+        bool left = false;
     };
 
     Keeper();

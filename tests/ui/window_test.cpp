@@ -15324,6 +15324,73 @@ TEST_CASE("a STOP from the network ends the waiting to start too", "[ui][remote]
     tracker.setAudioJobHook({});
 }
 
+TEST_CASE("a show controller asking for the input takt4 is opening gets that one", "[ui][remote]") {
+    // Its device and START, sent as takt4 opens by itself, gave up the open going on and then were
+    // refused as busy: takt4 was left stopped.
+    LiveTracker tracker(kWeights, kStateSpace);
+    InputDevice webcam = motuAt(1);
+    webcam.name = "Webcam Mic";
+    tracker.setDeviceListHook(
+        [webcam](std::vector<InputDevice>& list) { list = {motuAt(0), webcam}; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    saved.machine.startListening = true;
+    const auto made = std::make_unique<WindowController>(tracker, saved);
+    WindowController& controller = *made;
+    listenForRemote(controller);
+    takt4::testing::LoopbackReceiver showController;
+    std::atomic<bool> release{false};
+    std::atomic<int> opens{0};
+    tracker.setAudioJobHook([&](const char* what) {
+        if (std::string_view(what) == "open") {
+            ++opens;
+            while (!release) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+        }
+    });
+    controller.startAtLaunch();
+    REQUIRE(waitFor([&] { return opens == 1; }));
+    const Reply device = replyIn(
+        ask(controller, showController,
+            numbered("/takt4/ctl/audio/device", {motuAt(0).hostApiName, motuAt(0).name}, 1)));
+    CHECK(device.verdict == "ok");
+    CHECK(controller.startWaiting()); // the open is still wanted
+    REQUIRE(showController.send(controller.oscControlPort(),
+                                numbered("/takt4/ctl/audio/start", {}, 2).packet()));
+    severalRedraws(controller);
+    release = true;
+    std::vector<takt4::testing::OscMsg> answer;
+    waitUntil(controller, [&] {
+        if (showController.ready(0)) {
+            answer = takt4::testing::oscMessagesIn(showController.receive());
+        }
+        return !answer.empty();
+    });
+    // The sandbox opens nothing, so it is told why, and not that takt4 was busy.
+    const Reply start = replyIn(answer);
+    INFO(start.note);
+    CHECK(start.seq == 2);
+    CHECK(start.note.find("Cannot open MOTU Pro Audio") == 0);
+    CHECK(opens == 1);
+    SECTION("another input is another matter") {
+        release = false;
+        waitUntil(controller, [&] { return !controller.window().get_run_busy(); });
+        controller.lookForMissingInput(100.0);
+        controller.lookForMissingInput(140.0);
+        REQUIRE(waitFor([&] { return opens == 2; }));
+        CHECK(
+            replyIn(ask(controller, showController,
+                        numbered("/takt4/ctl/audio/device", {webcam.hostApiName, webcam.name}, 3)))
+                .verdict == "ok");
+        CHECK_FALSE(controller.startWaiting());
+        release = true;
+    }
+    release = true;
+    tracker.setAudioJobHook({});
+}
+
 TEST_CASE("an input picked from a list opened before takt4 started changes nothing", "[ui]") {
     // A START it makes for itself comes up under an open list; the pick was then shown, and saved,
     // over the input being listened to.
@@ -15341,10 +15408,29 @@ TEST_CASE("an input picked from a list opened before takt4 started changes nothi
     window.invoke_channel_picked(2);
     window.invoke_input_mono_toggled(!before.mono);
     CHECK(controller.deviceIndex() == 0);
-    CHECK(window.get_device_index() == 0);
     CHECK(window.get_input_mono() == before.mono);
     CHECK(controller.currentSettings().machine == before);
     CHECK(std::string(window.get_status()).find("Stop first") == 0);
+    // And with the hand: the box shows a pick before it reports it, and has to be put back.
+    controller.toggleRun(); // STOP
+    REQUIRE_FALSE(controller.wantsRunning());
+    controller.showNotice("quiet");
+    (void)takt4::tests::render(window, 1000, 934);
+    window.window().dispatch_window_active_changed_event(true);
+    const float boxAt = GENERATE(100.0f, 460.0f); // the audio-in box, the channels box
+    INFO("the box at " << boxAt);
+    const int device = window.get_device_index();
+    const int channel = window.get_channel_index();
+    // The second entry of the list under the box, found by what a click there picks.
+    clickAt(window.window(), boxAt, 58.0f);
+    REQUIRE(window.get_hand_on());
+    controller.assumeRunningOn({motuAt(0), takt4::audio::ChannelSelection::pair(0, 1)}, 200.0);
+    clickAt(window.window(), boxAt, 124.0f);
+    REQUIRE_FALSE(window.get_hand_on());
+    CHECK(std::string(window.get_status()).find("Stop first") == 0);
+    CHECK(window.get_device_index() == device);
+    CHECK(window.get_channel_index() == channel);
+    CHECK(controller.currentSettings().machine == before);
 }
 
 TEST_CASE("STOP while a reopen hangs in its driver leaves a window that goes on", "[ui]") {
@@ -15878,6 +15964,10 @@ TEST_CASE("changes that could not be kept are kept again once they are taken bac
     if (newer) {
         std::ofstream(file, std::ios::binary | std::ios::trunc) << "the other computer's evening";
     }
+    if (GENERATE(false, true)) {
+        // Closed before the next try, a file somebody else has written is left where it is too.
+        CHECK(controller.saveOnExit(std::chrono::seconds(5)));
+    }
     // It is tried again every ten seconds.
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
     while (controller.window().get_not_saved() && std::chrono::steady_clock::now() < until) {
@@ -15890,6 +15980,9 @@ TEST_CASE("changes that could not be kept are kept again once they are taken bac
     std::ifstream in(file, std::ios::binary);
     const std::string held(std::istreambuf_iterator<char>(in), {});
     CHECK((held == "the other computer's evening") == newer);
+    const std::string status(controller.window().get_status());
+    INFO(status);
+    CHECK((status.find("Settings saved") == std::string::npos)); // nothing was
     int files = 0;
     for (const auto& entry : std::filesystem::directory_iterator(dir.path())) {
         files += entry.is_regular_file() ? 1 : 0;

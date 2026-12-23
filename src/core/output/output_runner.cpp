@@ -1379,17 +1379,24 @@ void OutputRunner::apply(const OutputCommand& command) {
             transports_.osc().setPhraseBars(static_cast<std::uint32_t>(
                 std::clamp<std::int64_t>(command.count, 1, OscPublisher::kMaxPhraseBars)));
             break;
-        case OutputCommand::Kind::TestRule:
-            if (const trigger::Rule* const rule = triggers_.find(command.ruleId);
-                rule != nullptr && quiet_ && !panicked_.load(std::memory_order_relaxed) &&
-                rule->config().sendKind == trigger::Message::Kind::Dmx) {
+        case OutputCommand::Kind::TestRule: {
+            const trigger::Rule* const rule = triggers_.find(command.ruleId);
+            const bool parks = rule != nullptr && quiet_ &&
+                               !panicked_.load(std::memory_order_relaxed) &&
+                               rule->config().sendKind == trigger::Message::Kind::Dmx &&
+                               !dmx::takesClip(rule->config().dmx.effect);
+            if (parks) {
                 // The lamps as START would have them, or STOP's dark hides what the rule does.
-                transports_.dmx().parkForTest(rule->fixtureMask());
+                transports_.dmx().parkForTest(rule->fixtureMask(), command.ruleId);
             }
             if (triggers_.test(command.ruleId, contextAt(now))) {
                 noteTested(command.ruleId);
+            } else if (parks) {
+                letGoOfLighting([&command](std::string_view id) { return id == command.ruleId; },
+                                now);
             }
             break;
+        }
         }
         const std::lock_guard<std::mutex> lock(errorMutex_);
         lastError_.clear();
@@ -1576,6 +1583,9 @@ void OutputRunner::run() noexcept {
 }
 
 trigger::Context OutputRunner::contextAt(double now) const {
+    // Before the state: a run that begins between the two has cleared the last one's by now
+    // (`BeatEngine::start`), and the other way round the last one's lock was the new run's.
+    const bool over = overRun();
     const tracking::TempoState state = source_.state();
     const engine::EngineIntensity intensity = source_.intensity();
     trigger::Context context;
@@ -1585,7 +1595,7 @@ trigger::Context OutputRunner::contextAt(double now) const {
     context.locked = state.locked;
     // Nothing a rule watches fires before a lock has been earned — see `Context::acquired` — and
     // a run whose input has gone has none: see `overRun_`.
-    context.acquired = state.acquired && !overRun();
+    context.acquired = state.acquired && !over;
     context.locksEarned = state.locksEarned;
     context.meter = state.beatsPerBar;
     context.beatInBar = state.beatInBar;
@@ -1770,10 +1780,11 @@ void OutputRunner::drainOnce(double now) {
     // called the beat it names, or after. Before the next beat is predicted, which counts from it.
     guarded("a declared bar's rules", [&] {
         const std::optional<std::uint64_t> pressed = scheduler_.takePressed();
+        const bool over = overRun(); // before the state: see `contextAt`
         const tracking::TempoState state = source_.state();
         // Seen whether or not it fires, and fired only once a lock has been earned, as a beat is.
         const bool late = countMoved(state.barsDeclared, barsDeclaredSeen_);
-        if (quiet_ || !state.acquired || overRun()) {
+        if (quiet_ || !state.acquired || over) {
             return;
         }
         if (pressed) {

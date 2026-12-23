@@ -93,7 +93,6 @@ void Keeper::loop(const std::shared_ptr<State>& state) {
         Result out;
         out.ticket = job.ticket;
         out.text = job.text;
-        bool left = false;
         try {
             std::string problem;
             const std::optional<std::string> there = io::readFile(job.file, problem);
@@ -101,7 +100,7 @@ void Keeper::loop(const std::shared_ptr<State>& state) {
                 out.problem = problem;
             } else if (there && job.onlyIfMissing) {
                 out.ok = true; // left as it is
-                left = true;
+                out.left = true;
             } else if (there && *there == job.text) {
                 out.ok = true; // as it is to be already
             } else {
@@ -138,7 +137,7 @@ void Keeper::loop(const std::shared_ptr<State>& state) {
         lock.lock();
         state->writing = false;
         if (generation == state->generation) {
-            if (left) {
+            if (out.left) {
                 // Still nothing known of it.
             } else if (out.ok) {
                 state->known = job.text;

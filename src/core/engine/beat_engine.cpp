@@ -143,7 +143,9 @@ void BeatEngine::start() {
     // **Not the beat ring.** Its one consumer is the output thread, which drains it all the
     // time; this is the UI thread, and two threads taking from a single-consumer ring race on
     // its read position. What the last run left there is stamped with that run, and the
-    // consumer drops it.
+    // consumer drops it. Its last state is taken down first, or for a moment it is the new run's:
+    // locked, on a tempo the rules had been told was over.
+    state_.publish(tracking::TempoState{});
     run_.fetch_add(1, std::memory_order_acq_rel);
     decoder_->reset();
     tempo_.reset();

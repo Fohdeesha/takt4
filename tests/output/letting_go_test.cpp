@@ -595,10 +595,15 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
     // STOP puts the lights out, and out they stay until START: a lamp parked lit came on when its
     // address was typed again, and stayed on once a TEST of it was over.
     Transports::Config config;
-    // An RGB par parked red, a par with a dimmer parked up in white, and a laser parked open.
-    config.patch = {made("bare", 1, 1), made("par", 3, 10), shutterLaser("laser", 20, true)};
+    // An RGB par parked red, a par with a dimmer parked up in white, and a laser parked open; a
+    // lamp that is a dimmer and nothing else, and a head, both parked up.
+    config.patch = {made("bare", 1, 1), made("par", 3, 10), shutterLaser("laser", 20, true),
+                    made("flood", 0, 40), made("head", 6, 50)}; // its dimmer 55, its red 57
     config.patch[0].parked = {200, 0, 0};
     config.patch[1].parked = {255, 255, 255, 255};
+    config.patch[3].parked = {240};
+    config.patch[4].parked[5] = 230;
+    config.patch[4].parked[7] = 99;
     FakeBeatSource source;
     OutputRunner runner(source, config);
     runner.start();
@@ -609,10 +614,17 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
     red.dmx.color.fixed = takt4::trigger::Value::ofText("#ff0000");
     Rule::Config half = lighting("half", {"bare"}, Role::Dimmer, 128);
     Rule::Config open = lighting("open", {"laser"}, Role::Strobe, 220);
-    for (Rule::Config* const rule : {&red, &half, &open}) {
+    // At a group with a lamp in it that has no colour, and a head another rule had pointed.
+    Rule::Config all = red;
+    all.id = "all";
+    all.dmx.fixtures = {"flood", "head"};
+    Rule::Config gobo = lighting("gobo", {"head"}, Role::Gobo, 40);
+    Rule::Config dim = lighting("dim", {"par"}, Role::Dimmer, 180);
+    for (Rule::Config* const rule : {&red, &half, &open, &all, &dim}) {
         rule->trigger = takt4::trigger::Trigger::Bar;
     }
-    runner.post(OutputCommand::rules({red, half, open}));
+    runner.post(OutputCommand::rules({red, half, open, all, gobo, dim}));
+    runner.post(OutputCommand::manual()); // the gobo, which STOP leaves where it is, the rule's
     REQUIRE(runner.sync());
     REQUIRE(at(runner, 1) == 200);
     REQUIRE(at(runner, 10) == 255);
@@ -620,7 +632,8 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
     runner.setTracking(false);
     REQUIRE(runner.sync());
     const auto dark = [&](std::uint16_t bare, std::uint16_t par, std::uint16_t laser) {
-        return at(runner, bare) == 0 && at(runner, par) == 0 && at(runner, laser + 1) == 3;
+        return at(runner, bare) == 0 && at(runner, par) == 0 && at(runner, laser + 1) == 3 &&
+               at(runner, 40) == 0 && at(runner, 55) == 0;
     };
     REQUIRE(dark(1, 10, 20));
     const double tested = 3.0 + kHandedBack;
@@ -663,6 +676,53 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
         REQUIRE(runner.sync());
         CHECK(at(runner, 10) == 255);
         CHECK(at(runner, 12) == 255);
+    }
+    SECTION("a lamp the rule cannot reach, and one another rule still has the gobo of") {
+        // Parked up for the TEST with the rest, neither was the rule's to let go of.
+        runner.post(OutputCommand::testRule("all"));
+        REQUIRE(comesTo(runner, 55, 230, 0.5));
+        CHECK(at(runner, 40) == 240);
+        CHECK(comesTo(runner, 57, 255, 0.5));
+        CHECK(comesTo(runner, 40, 0, tested));
+        CHECK(comesTo(runner, 55, 0, kHandedBack));
+        CHECK(comesTo(runner, 57, 0, kHandedBack));
+        rest(0.05);
+        CHECK(dark(1, 10, 20));
+    }
+    SECTION("tested again as it goes out") {
+        // What was on its way to dark was left to get there: the dimmer came up over no colour.
+        const bool par = GENERATE(true, false);
+        const char* const rule = par ? "dim" : "half";
+        const int channel = par ? 10 : 1;
+        const int level = par ? 180 : 100;
+        INFO(rule);
+        runner.post(OutputCommand::testRule(rule));
+        REQUIRE(comesTo(runner, channel, level, 0.5));
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (at(runner, channel) > level * 2 / 3 && std::chrono::steady_clock::now() < until) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+        runner.post(OutputCommand::testRule(rule));
+        CHECK(comesTo(runner, channel, level, 0.2));
+        rest(0.6);
+        CHECK(at(runner, channel) == level);
+        CHECK(at(runner, channel + 1) == (par ? 255 : 0)); // white, and red
+        CHECK(comesTo(runner, channel, 0, tested));
+    }
+    SECTION("two rules tested on one lamp, one after the other") {
+        // The first lit it to show its gobo, and the end of that is not the end of the second.
+        runner.post(OutputCommand::testRule("gobo"));
+        REQUIRE(comesTo(runner, 55, 230, 0.5));
+        rest(1.5);
+        runner.post(OutputCommand::testRule("all"));
+        REQUIRE(comesTo(runner, 57, 255, 0.5));
+        rest(2.3); // the first is over, and would have gone out by now
+        CHECK(at(runner, 55) == 230);
+        CHECK(at(runner, 57) == 255);
+        CHECK(comesTo(runner, 55, 0, tested));
+        CHECK(comesTo(runner, 57, 0, kHandedBack));
+        rest(0.05);
+        CHECK(dark(1, 10, 20));
     }
     SECTION("a par with no dimmer, in the colour it is parked in") {
         runner.post(OutputCommand::testRule("half"));
@@ -1009,8 +1069,10 @@ TEST_CASE("nothing said by a run whose input has gone fires a rule", "[output][t
     }
     CHECK(says() == (lost ? 0u : 1u));
     CHECK(at(runner, 1) == (lost ? 0 : 200));
-    source.start(); // open again, and locked
-    source.publish(state);
+    source.start(); // open again
+    rest(0.05);
+    CHECK(runner.takeFired().empty()); // the last run's lock is not this one's
+    source.publish(state);             // and locked
     rest(0.05);
     (void)runner.takeFired();
     CHECK(says() == 1u);

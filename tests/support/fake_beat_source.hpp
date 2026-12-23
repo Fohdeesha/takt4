@@ -47,8 +47,12 @@ public:
         ++intensity.onsets;
         intensity_.publish(intensity);
     }
-    /// A new run, as a source's own start makes one: what is left on the ring is the last run's.
-    void start() noexcept { run_.fetch_add(1, std::memory_order_acq_rel); }
+    /// A new run, as a source's own start makes one: the last one's state taken down, and what is
+    /// left on the ring its.
+    void start() noexcept {
+        state_.publish(tracking::TempoState{});
+        run_.fetch_add(1, std::memory_order_acq_rel);
+    }
     /// Beats pushed and not yet taken.
     std::size_t waiting() const noexcept { return beats_.size(); }
 

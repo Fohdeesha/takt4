@@ -211,9 +211,12 @@ public:
     /// **The dimmers and colours of the fixtures in `fixtures` back where they are parked**, where
     /// no rule holds them: what a TEST pressed while takt4 is stopped needs first. `blackout` took
     /// them to zero with the rest, and a dimmer rule's TEST then raised the dimmer over no colour,
-    /// and a colour rule's set a colour under no dimmer. Dark again once the TEST is let go of
-    /// (`handBack`). Never a shutter: a TEST of a laser's pattern does not open its beam.
-    void parkForTest(const FixtureSet& fixtures) noexcept;
+    /// and a colour rule's set a colour under no dimmer. **They are `owner`'s, the rule being
+    /// tested, as if it had lit them**, so letting go of its lights lets go of these: nobody's, a
+    /// lamp the rule cannot reach at all, or one another rule still pointed somewhere, stayed lit.
+    /// The last rule tested on a lamp has it. Never a shutter: a TEST of a laser's pattern does not
+    /// open its beam.
+    void parkForTest(const FixtureSet& fixtures, std::string_view owner);
 
     /// Every level back to its fixture's parked value, and every effect stopped. **Only the
     /// tests call it**, to start a case from the rig as patched: a preset load goes through
@@ -374,6 +377,9 @@ private:
         /// And whose each one it found shut already was, 0 for nobody's: `parkShutters` gives it
         /// back. Not left in `owner`, or that rule muted under PANIC opened the laser.
         std::array<std::uint16_t, kChannelsPerUniverse> shutBy{};
+        /// The channels lit by `parkForTest` and not by an effect since: another TEST may take
+        /// them.
+        ChannelSet lent;
         std::uint64_t revision = 0;
     };
 
@@ -402,6 +408,8 @@ private:
         /// Who drove the intensity (0) and each colour (1 + its `kEmitters` index) last, as
         /// `Buffer::owner` does a channel.
         std::array<std::uint16_t, kEmitters.size() + 1> owner{};
+        /// Whether its colour is `parkForTest`'s, as `Buffer::lent` is for a channel.
+        bool lent = false;
         /// Each emitter's channels, 0-based in the fixture's universe, every cell's in order —
         /// laid out with the patch (`layOut`). Found again with `channelOf` on every round, a pixel
         /// bar cost cells × channels each time it was written: a square of its size, a thousand

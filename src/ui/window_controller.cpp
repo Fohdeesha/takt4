@@ -637,6 +637,10 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
         if (!running()) {
             return false;
         }
+        // And the boxes back on it: they show a pick before they report it.
+        window_->set_device_index(device_);
+        selectChannel(channel_);
+        window_->set_input_mono(mono_);
         setStatus("Stop first: the input can only be changed while stopped.", true);
         return true;
     };
@@ -1406,8 +1410,12 @@ void WindowController::pollQuietStart(double now) {
         return;
     }
     startRefusal_ = error;
-    setStatus("Cannot open " + devices_[static_cast<std::size_t>(device_)].name +
-                  ". If another program has it, use its WASAPI loopback or a spare input.",
+    const std::string& name = devices_[static_cast<std::size_t>(device_)].name;
+    // Another program is not what a driver that never answered points at: see `toggleRun`.
+    setStatus(tracker_.stuck()
+                  ? "Cannot open " + name + ": " + error + "."
+                  : "Cannot open " + name +
+                        ". If another program has it, use its WASAPI loopback or a spare input.",
               true);
     inputReason_ = "would not open: " + error + "; takt4 tries again every 30 s";
     publishInputTrouble();
@@ -4166,7 +4174,9 @@ std::optional<settings::Keeper::Result> WindowController::takeSaved(double now) 
         window_->set_autosave_held(false);
     }
     if (clearTrouble(StatusLine::Trouble::Autosave)) {
-        setStatus("Settings saved to " + io::pathText(keeper_.file()) + " again.", false);
+        setStatus(out->left ? "Changes are being kept again."
+                            : "Settings saved to " + io::pathText(keeper_.file()) + " again.",
+                  false);
     }
     if (!out->aside.empty()) {
         setStatus("Saved. " + io::pathText(keeper_.file().filename()) +
@@ -4197,8 +4207,9 @@ bool WindowController::saveOnExit(std::chrono::milliseconds limit) {
         return true;
     }
     // Nothing changed, and only there was no file: one that has turned up since is the show, and
-    // this an empty one.
-    const bool nothingNew = text == savedText_ && !keeper_.busy() && autosaveFailedAt_ < 0.0;
+    // this an empty one. Nor after a save that failed, once the change is taken back: see
+    // `autosave`.
+    const bool nothingNew = text == savedText_ && !keeper_.busy();
     if (!keeper_.wait(nothingNew ? keeper_.saveIfMissing(text) : keeper_.save(text), limit)) {
         return false;
     }
@@ -6339,6 +6350,11 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
             stopWaiting();
             return Verdict::Done;
         }
+        if (wanted && quietStart_ && startWhenFound_ && !remoteRun_) {
+            remoteRun_ = command; // takt4's own is under way on this very input: answered with it
+            remoteRunWanted_ = true;
+            return Verdict::Later;
+        }
         if (runPending_ || remoteRun_) {
             note = "busy: START or STOP is being carried out";
             return Verdict::Refused;
@@ -6438,11 +6454,14 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
                    " on this machine: ask " + oscControl_.config().prefix + "/ctl/audio/devices";
             return Verdict::Refused;
         }
+        note = devices_[*found].hostApiName + " / " + devices_[*found].name;
+        if (quietStart_ && startWhenFound_ && device_ == static_cast<int>(*found)) {
+            return Verdict::Done; // being opened now, and not to be given up for being asked for
+        }
         // The operator's choice as a pick from the list is, and saved as one.
         inputChosen();
         pickDevice(static_cast<int>(*found));
         window_->set_device_index(static_cast<int>(*found));
-        note = devices_[*found].hostApiName + " / " + devices_[*found].name;
         return Verdict::Done;
     }
     case Kind::Channel: {
