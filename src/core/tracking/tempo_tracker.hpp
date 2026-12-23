@@ -771,9 +771,16 @@ private:
     /// Everything known of the bar, the operator's and the filter's: the next downbeat the filter
     /// calls starts one.
     void forgetBar() noexcept;
-    /// How many of the filter's beats have gone by since the last it called, in its own period:
-    /// one, or more where it let some pass.
-    std::uint64_t calledSteps() const noexcept;
+    /// The gap that has just ended between two of the filter's beats, counted in them: one, or
+    /// more where it let some pass. `longer` when its beat is now that many of what it was, and
+    /// `shorter` when it was that many of what it is: what the operator's count is turned into the
+    /// new beats by, so that the beat it says is beat 1 stays the same beat of the music.
+    struct Gap {
+        std::uint64_t steps = 1;
+        std::uint64_t longer = 1;
+        std::uint64_t shorter = 1;
+    };
+    Gap calledGap() const noexcept;
     /// Moves everything published — the tempo, the lock, the candidate and the refinement — by
     /// `moved` octaves. What ÷2, ×2 and a tap that names another octave do.
     void movePublishedOctave(std::int64_t moved) noexcept;
@@ -924,10 +931,10 @@ private:
     /// one per call, so that a beat the filter drops through a quiet bar does not rotate the
     /// published grid onto the off-beat and leave it there.
     std::uint64_t framesSinceCalled_ = 0;
-    /// The gap before the filter's last beat, in frames, and whether it was one beat of the music:
-    /// see `calledSteps`.
-    double lastGap_ = 0.0;
-    bool lastGapWasOne_ = false;
+    /// One of the filter's beats, by the last gap that was one, in frames, or zero for none yet;
+    /// and whether the last gap was several of them. See `calledGap`.
+    double beatGap_ = 0.0;
+    bool lastGapPassed_ = false;
     std::uint64_t beatsCalled_ = 0;
     /// The evidence `Options::foldSupportFrames` gates the fold's division of the beat grid
     /// on: how many frames in a row the cloud's own tempo has been the published one rather
@@ -967,11 +974,19 @@ private:
     /// the beats sent are the ones that fall on it.
     bool operatorBar_ = false;
     std::uint64_t operatorPlace_ = 0;
-    /// How long ago the operator last placed a bar, in frames, and the rate of the filter's beats
-    /// it was placed on, once there were gaps enough to say: what says whether a lock at another
-    /// tempo is still the record the press was about. See `takeLock`.
+    /// The meter it was placed in, which a ÷2 cuts the count down to one bar by: the filter's may
+    /// be a few beats read in three just then.
+    std::uint32_t operatorMeter_ = 0;
+    /// How long ago the operator last placed a bar, and how long ago the beat it named as beat 1
+    /// was, in frames; and the rate of the filter's beats it was placed on, once most of the gaps
+    /// that say it are since the press, which takes as many beats sent: what says whether a lock
+    /// at another tempo is still the record the press was about. See `takeLock`.
     std::uint64_t framesSincePress_ = 0;
+    std::uint64_t framesSinceNamed_ = 0;
+    std::size_t publishedSincePress_ = 0;
     double pressedRate_ = 0.0;
+    /// A bar placed by the operator at `place` beats on from its beat 1, `named` frames ago.
+    void placeBar(std::uint64_t place, std::uint64_t named) noexcept;
     /// Whether the bar the operator placed is this record's, though the lock is moving: placed
     /// within `kPressIsNews` of it, or on beats that are going on just as they were.
     bool operatorBarStands() const noexcept;
@@ -980,6 +995,14 @@ private:
     /// that puts the new record's bar right comes as soon as somebody hears it is wrong: it was
     /// taken for the last record's, and thrown away as the lock caught up.
     static constexpr double kPressIsNews = 10.0;
+    bool pressIsNews() const noexcept {
+        return static_cast<double>(framesSincePress_) * secondsPerFrame_ <= kPressIsNews;
+    }
+    /// **A bar placed while the beats were still being called at another tempo, counted again by
+    /// the time gone by since**, at the spacing of the beats that have just earned the lock.
+    /// Counted in the beats that were called, at two thirds of the music's or twice it, beat 1 came
+    /// back on any of the four and stayed there.
+    void recountBar() noexcept;
     /// Its bars whose beat 1 the filter let pass since the last beat sent: bars of the music all
     /// the same, which the next beat sent counts.
     std::uint64_t operatorBarsPassed_ = 0;

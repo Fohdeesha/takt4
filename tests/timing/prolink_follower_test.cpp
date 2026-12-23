@@ -630,6 +630,37 @@ TEST_CASE("a mixer's beats back after a gap all go out", "[prolink][follow]") {
     }
 }
 
+TEST_CASE("a DOWNBEAT on the first of a mixer's beats back after a gap is that beat's",
+          "[prolink][follow]") {
+    // The coast had just sent it, and it was numbered again as the beats came back: the press named
+    // it by its old number, and the next went out as beat 4, 3 or 1.
+    const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));
+    const int gone = GENERATE(2, 3, 4, 5, 6, 7);
+    const int late = GENERATE(-20, 0, 12, 30); // of where the coast had it, in ms
+    INFO(gone << " beats lost, back " << late << " ms late");
+    std::int64_t at = 1'000'000;
+    Drive d;
+    for (int i = 0; i < 8; ++i, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    at += gone * period + late * kMs;
+    d.to(at - 5 * kMs);
+    REQUIRE(d.grid.state().locked); // coasting
+    d.mixerBeatAt(at, 126.0, barPosition(0));
+    d.to(at + period / 4);
+    d.grid.snapDownbeat();
+    const std::size_t before = d.sent.size();
+    for (int i = 1; i < 9; ++i) {
+        at += period;
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    d.to(at + 5 * kMs);
+    REQUIRE(d.sent.size() == before + 8);
+    for (std::size_t i = 0; i < 8; ++i) {
+        CHECK(d.sent[before + i].event.beatInBar == (i + 1) % 4 + 1);
+    }
+}
+
 TEST_CASE("a mixer's time moving neither undoes a DOWNBEAT nor loses the beat that moved",
           "[prolink][follow]") {
     const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));

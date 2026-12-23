@@ -349,12 +349,22 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         if (!sent_ ||
             (static_cast<double>(since) >= kSameBeat * period && since >= kLeastBeatMicros)) {
             beat = send(now, moment, crossed);
-        } else if (placedUncrossed_ && beatInBarOf(now) == 1) {
-            // The source has just placed its bar, and the bar's first beat comes too soon after
-            // the beat just sent to go out as another. The bar is declared on its moment instead
-            // — as a DOWNBEAT pressed just after a beat declares one — so its rules fire on time,
-            // and the beat's do not fire twice.
-            declareBar();
+        } else {
+            if (std::abs(static_cast<double>(since)) < 0.5 * period) {
+                // The beat just sent, on a grid numbered afresh: known by its new number from
+                // here. By its old one, a DOWNBEAT pressed on it put the bar as many beats out as
+                // the two numbers were apart.
+                lastSentBeat_ = anchor_ + static_cast<double>(now) / scaled;
+                lastSentIndex_ = now;
+                indexKnown_ = true;
+            }
+            if (placedUncrossed_ && beatInBarOf(now) == 1) {
+                // The source has just placed its bar, and the bar's first beat comes too soon after
+                // the beat just sent to go out as another. The bar is declared on its moment
+                // instead — as a DOWNBEAT pressed just after a beat declares one — so its rules
+                // fire on time, and the beat's do not fire twice.
+                declareBar();
+            }
         }
         placedUncrossed_ = false;
     }
