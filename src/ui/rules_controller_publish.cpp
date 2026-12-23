@@ -324,7 +324,7 @@ void RulesController::publishRemote() {
                 bound += (bound.empty() ? "" : ", ") + control::describeControl(binding);
             }
         }
-        RemoteRow row;
+        RemoteRow row{};
         row.label = slint::SharedString(verb.label);
         row.armed = armed == target;
         row.bound = !bound.empty();

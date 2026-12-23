@@ -1338,7 +1338,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
             if (state != "empty") {
                 for (const char* name : {"Friday late set", "Saturday \xE2\x80\x94 lasers on",
                                          "Sunday chill", "wedding"}) {
-                    PresetRow row;
+                    PresetRow row{};
                     row.name = slint::SharedString(name);
                     row.armed = state == "armed" && std::string_view(name) == "Sunday chill";
                     row.load_armed =
@@ -1685,7 +1685,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         window->set_event_log(true);
         auto said = std::make_shared<slint::VectorModel<StatusEntry>>();
         const auto line = [&said](const char* time, const char* text, bool error) {
-            StatusEntry entry;
+            StatusEntry entry{};
             entry.time = slint::SharedString(time);
             entry.text = slint::SharedString(text);
             entry.is_error = error;

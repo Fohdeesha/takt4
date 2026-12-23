@@ -1088,6 +1088,7 @@ WindowController::~WindowController() {
     tracker_.setHostTimeSource(nullptr);
     tracker_.engine().setHostTimeSource(nullptr);
     (void)eventLog_.write(false, "takt4 closed.");
+    keepAwake(false); // one that goes while it runs would leave the PC awake for good
     // The windows of its own, hidden: a Slint window that is showing keeps itself alive, so one
     // still open when this goes — a test's, which never closes the main window the way a person
     // does (that hides them) — outlived it, every allocation of it a leak (linux-asan, 2026-10-27).
@@ -1442,7 +1443,7 @@ void WindowController::publishMessages() {
         }
         const auto ago = std::chrono::duration_cast<std::chrono::system_clock::duration>(
             std::chrono::duration<double>(now - said.at));
-        StatusEntry row;
+        StatusEntry row{};
         // The day, for one from another: a rig left up all week says when.
         row.time = shared(io::localTime(
             clock - ago, ago > std::chrono::hours(12) ? io::LocalTime::Day : io::LocalTime::Time));
@@ -4454,7 +4455,7 @@ void WindowController::publishPresets() {
     std::vector<PresetRow> rows;
     rows.reserve(presetList_.size());
     for (const std::string& name : presetList_) {
-        PresetRow row;
+        PresetRow row{};
         row.name = slint::SharedString(io::validUtf8(name));
         row.armed = name == presetArmed_;
         row.load_armed = replacing_.is("load " + name);

@@ -667,8 +667,8 @@ private:
             out.shutterEffect = stringOf(capability, "shutterEffect");
             out.menuClick = stringOf(capability, "menuClick");
             out.helpWanted = stringOf(capability, "helpWanted");
-            for (const char* key : {"effectName", "effectPreset", "comment"}) {
-                if (out.effect = stringOf(capability, key); !out.effect.empty()) {
+            for (const char* field : {"effectName", "effectPreset", "comment"}) {
+                if (out.effect = stringOf(capability, field); !out.effect.empty()) {
                     break;
                 }
             }

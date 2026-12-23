@@ -66,7 +66,7 @@ std::string shortVersionLabel(std::string_view version, std::string_view commit)
 TracePoint tracePoint(const engine::EngineFrame& frame) {
     // By name rather than by position: the generated struct happens to keep the order the
     // markup declares, but nothing promises that across a Slint bump.
-    TracePoint point;
+    TracePoint point{};
     point.beat = frame.activation.beat;
     point.downbeat = frame.activation.downbeat;
     point.called = traceCalls(frame);

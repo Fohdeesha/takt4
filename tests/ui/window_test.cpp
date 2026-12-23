@@ -10347,6 +10347,14 @@ TEST_CASE(
     "dark until it wakes",
     "[ui][follow]") {
     // A PC nobody touched slept in the middle of a set, the lights held and the lasers armed.
+    {
+        // One that goes while it runs lets go of the PC with it.
+        LiveTracker gone(kWeights, kStateSpace);
+        WindowController running(gone);
+        running.pickTiming(1);
+        running.toggleRun();
+        CHECK(takt4::ui::keptAwake());
+    }
     LiveTracker tracker(kWeights, kStateSpace);
     WindowController controller(tracker);
     takt4::testing::FakeGridSource source([&controller] { return linkNow(controller); }, 240.0,
