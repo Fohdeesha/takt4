@@ -908,7 +908,7 @@ private:
         if (!namesAProgram(name)) {
             // **An effect, on a channel with a range that does nothing**: a beam parked at 255, in
             // "Rainbow", with "Unused Range" at 0. Going by the range alone, whatever the name,
-            // moved 50 channels of the corpus that were where they belong — prisms at "Open
+            // moved 44 channels of the corpus that were where they belong — prisms at "Open
             // position", colour temperatures at 6500 K, fans on their menu's setting.
             if (idle && namesAnEffect(name)) {
                 info.program = quote(name);

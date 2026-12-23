@@ -703,7 +703,9 @@ TEST_CASE("an open given up on while its stream is starting sends the engine not
     // and the interface opens again.
     release.set_value();
     tracker.setStartHook({});
-    REQUIRE(within(std::chrono::milliseconds(3000), [&] { return !tracker.stuck(); }));
+    // As long as it takes: a Mac's was still closing after a fifth of a second.
+    REQUIRE(within(std::chrono::milliseconds(10000),
+                   [&] { return !tracker.stuck() && !tracker.busy(); }));
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     tracker.start(*device, ChannelSelection::single(0));
     CHECK(tracker.running());
