@@ -177,6 +177,28 @@ TEST_CASE("two fixtures on the same channels are found", "[dmx][fixture]") {
     }
 }
 
+TEST_CASE("the first channels free after a fixture are found", "[dmx][fixture]") {
+    // Where a copy goes. It went to the next channel whatever was there: a copy of the first of two
+    // pars side by side landed on the second.
+    const std::vector<Fixture> pars = {takt4::dmx::fixtureFromMode("a", 1, 0, 1),  // 1-3
+                                       takt4::dmx::fixtureFromMode("b", 1, 0, 4),  // 4-6
+                                       takt4::dmx::fixtureFromMode("c", 1, 0, 8),  // 8-10
+                                       takt4::dmx::fixtureFromMode("d", 1, 1, 7)}; // elsewhere
+    using takt4::dmx::freeRunAfter;
+    CHECK(freeRunAfter(pars, 0, 3, 3) == 11); // 7 alone is one channel, not three
+    CHECK(freeRunAfter(pars, 0, 3, 1) == 7);
+    CHECK(freeRunAfter(pars, 0, 10, 3) == 11);
+    CHECK(freeRunAfter(pars, 2, 0, 512) == 1); // an empty universe, whole
+    CHECK(freeRunAfter(pars, 0, 0, 502) == 11);
+    CHECK_FALSE(freeRunAfter(pars, 0, 0, 503).has_value()); // 11-512 is 502 of them
+    CHECK_FALSE(freeRunAfter(pars, 0, 512, 1).has_value());
+
+    // One left out of the show still holds its channels: it is switched back on where it was.
+    std::vector<Fixture> off = pars;
+    off[1].enabled = false;
+    CHECK(freeRunAfter(off, 0, 3, 3) == 11);
+}
+
 TEST_CASE("every role round-trips through the name a settings file holds", "[dmx][fixture]") {
     for (const Role role : takt4::dmx::kRoles) {
         const std::string name(takt4::dmx::nameOf(role));

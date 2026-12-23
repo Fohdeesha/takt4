@@ -74,12 +74,6 @@ RulesController::RulesController(output::OutputRunner& runner,
     }
     window_->set_color_generator_kinds(colorKinds);
 
-    auto sources = std::make_shared<slint::VectorModel<slint::SharedString>>();
-    for (const trigger::LiveSource source : trigger::kLiveSources) {
-        sources->push_back(shared(std::string(trigger::labelOf(source))));
-    }
-    window_->set_live_sources(sources);
-
     auto shapes = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const trigger::RampShape shape : trigger::kRampShapes) {
         shapes->push_back(shared(std::string(trigger::labelOf(shape))));
@@ -153,10 +147,19 @@ RulesController::RulesController(output::OutputRunner& runner,
     // than at the top of forty setters, where the forty-first would have been the one that forgot.
     const auto finishing = [this](auto action) {
         return [this, action](auto... args) {
+            disarmRules();
             commitTyping();
             action(args...);
         };
     };
+    window_->global<Hands>().on_touched([this] { disarmRules(); });
+    // A box let go of with nothing entered: Escape, or what was typed rubbed out again. What it had
+    // been typing is not something the next action may commit.
+    window_->global<Hands>().on_dropped([this](const slint::SharedString& text) {
+        if (typing_ && std::string_view(text) == typing_->text) {
+            typing_.reset();
+        }
+    });
     // And a box's own commit is dropped when it only repeats what an action already committed
     // for it — see `echo_`. By then the action may have put another rule, or another row, under
     // the box: + ADD shows the new rule's "every" in the box that was typed 7 into, and the late
@@ -171,11 +174,12 @@ RulesController::RulesController(output::OutputRunner& runner,
     window_->on_rule_duplicated(finishing([this] { duplicate(); }));
     // Through `DeleteGuard`, which drops the second click of a double-click on ×: the row
     // below moves up under the pointer and would take it.
-    window_->on_rule_removed_at(finishing([this](int index) {
+    window_->on_rule_removed_at([this](int index) {
+        commitTyping();
         if (ruleMarks_.press(index)) {
-            removeAt(index);
+            pressRuleMark(index);
         }
-    }));
+    });
     // And copy, where a double-click made two copies (found reviewing the patch editor's list,
     // 2026-10-01, which has the same marks).
     window_->on_rule_duplicated_at(finishing([this](int index) {
@@ -218,8 +222,11 @@ RulesController::RulesController(output::OutputRunner& runner,
     window_->on_remote_forget_clicked(finishing([this](int row) { forgetRemote(row); }));
     window_->on_rule_rate_changed(
         finishing([this](float factor) { nudgeRate(static_cast<double>(factor)); }));
-    // The name commits on every keystroke, so there is never anything of its own to carry.
-    window_->on_rule_renamed([this](const slint::SharedString& n) { rename(std::string(n)); });
+    window_->on_rule_renamed([this](const slint::SharedString& n) {
+        if (!echoes(TypedIn::Rule, kNameBox, n)) {
+            rename(std::string(n));
+        }
+    });
     window_->on_rule_tested(finishing([this] { test(); }));
     window_->on_panic_clicked(finishing([this] { panic(); }));
     window_->on_panic_released(finishing([this] { releasePanic(); }));
@@ -640,6 +647,9 @@ void RulesController::commitTyping() {
         case kDelayBox:
             setDelay(pending.text);
             break;
+        case kNameBox:
+            rename(pending.text);
+            break;
         case kChannelBox:
             if (number) {
                 setChannel(*number);
@@ -800,6 +810,7 @@ void RulesController::setRules(std::vector<trigger::Rule::Config> rules) {
         rowsHeld_ = true;
     }
     publishAll();
+    window_->set_sets_loaded(window_->get_sets_loaded() + 1);
 }
 
 std::vector<int> RulesController::chosen() const {
@@ -898,6 +909,24 @@ void RulesController::pickWith(int index, bool control, bool shift) {
                         : std::string{},
               false);
 }
+
+namespace {
+
+/// Why a wait of `amount` is not taken: longer than takt4 holds a message at any tempo. (One that
+/// is longer only at a slow one is taken, and the section's words say it is held to that.)
+std::string pastAWait(trigger::DelayUnit unit, double amount) {
+    constexpr double kFastestBeat = 60.0 / 240.0; // seconds
+    const double seconds = unit == trigger::DelayUnit::Milliseconds ? amount / 1000.0
+                           : unit == trigger::DelayUnit::Beats      ? amount * kFastestBeat
+                                                                    : amount * 4.0 * kFastestBeat;
+    if (seconds <= trigger::kMaxFireDelaySeconds) {
+        return {};
+    }
+    return spellNumber(amount) + " " + std::string(trigger::labelOf(unit)) +
+           " is longer than takt4 waits: 5 minutes at most.";
+}
+
+} // namespace
 
 std::string RulesController::newRuleId(const std::vector<Rule::Config>& rules) {
     return Rule::newId(rules);
@@ -1029,6 +1058,47 @@ void RulesController::removeAt(int index) {
     remove();
 }
 
+void RulesController::pressRuleMark(int index) {
+    if (index < 0 || static_cast<std::size_t>(index) >= rules_.size()) {
+        return;
+    }
+    const std::vector<int> picked = chosen();
+    const bool several =
+        picked.size() > 1 && std::find(picked.begin(), picked.end(), index) != picked.end();
+    if (!several) {
+        disarmRules();
+        removeAt(index);
+        return;
+    }
+    const std::string& on = rules_[static_cast<std::size_t>(index)].id;
+    std::string going = on;
+    for (const int row : picked) {
+        going += "/" + rules_[static_cast<std::size_t>(row)].id;
+    }
+    const double now =
+        std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    if (ruleArmed_.press(going, now)) {
+        disarmRules();
+        removeAt(index);
+        return;
+    }
+    ruleArmedOn_ = on;
+    publishList();
+    setStatus("Press delete again to delete all " + std::to_string(picked.size()) +
+                  " picked triggers. To delete one, click it first.",
+              true);
+}
+
+void RulesController::disarmRules() {
+    if (ruleArmedOn_.empty()) {
+        return;
+    }
+    ruleArmed_.clear();
+    ruleArmedOn_.clear();
+    publishList();
+    setStatus({}, false);
+}
+
 void RulesController::duplicateAt(int index) {
     commitTyping();
     if (index < 0 || static_cast<std::size_t>(index) >= chosen_.size() ||
@@ -1092,9 +1162,13 @@ void RulesController::appendRig(std::vector<Rule::Config> added) {
 }
 
 void RulesController::rename(const std::string& name) {
+    typed(TypedIn::Rule, 0, kNameBox);
     if (Rule::Config* rule = current()) {
         rule->name = name;
         commit();
+        // Back into the box, which shows this and never its own: it went back to the old name when
+        // it was let go of, and the next key typed put that one back on the rule.
+        window_->set_rule_name(shared(name));
     }
 }
 
@@ -1149,10 +1223,12 @@ void RulesController::nudgeRate(double factor) {
     if (rule == nullptr || !(factor > 0.0)) {
         return;
     }
-    // The same clamp the rule itself applies, mirrored so the readout cannot claim a rate the
-    // output thread refused. `Rule::setRate` is the authority; this has to agree with it.
-    const double current = rateSeen_.count(rule->id) != 0 ? rateSeen_[rule->id] : 1.0;
-    rateSeen_[rule->id] = std::clamp(current * factor, 0.0625, 64.0);
+    // By the rule's own arithmetic, so the readout cannot claim a rate the output thread refused.
+    const double current = rateOf(*rule);
+    Rule stepped(*rule);
+    stepped.setRate(current);
+    stepped.nudgeRate(factor);
+    rateSeen_[rule->id] = stepped.rate();
     runner_.post(output::OutputCommand::ruleRate(rule->id, factor, /*relative=*/true));
     publishSelected();
 }
@@ -1178,7 +1254,16 @@ void RulesController::test() {
         setStatus("TEST sends nothing: " + problem, true);
         return;
     }
-    if (const std::string why = reachesNothing(*rule, targets_, patch_); !why.empty()) {
+    std::string unsendable;
+    if (rule->sendKind == trigger::Message::Kind::Osc) {
+        for (const Generator::Config& segment : rule->segments) {
+            unsendable = unsendable.empty() ? trigger::badSegment(segment) : unsendable;
+        }
+    }
+    if (!unsendable.empty()) {
+        // One of the values it draws: the fire that draws it is not sent, and nothing said so.
+        setStatus("TEST may send nothing: " + unsendable + ".", true);
+    } else if (const std::string why = reachesNothing(*rule, targets_, patch_); !why.empty()) {
         // Still tried: a light's levels move on the patch editor's own readout before there is a
         // node to send them to.
         setStatus("TEST reaches nothing: " + why, true);
@@ -1214,6 +1299,12 @@ void RulesController::pickTrigger(int index) {
         return;
     }
     rule->trigger = trigger::kTriggers[static_cast<std::size_t>(index)];
+    // A pattern is steps and hits, and a new rule's "every 1" with three hits was every beat. As
+    // many hits as steps is every beat too.
+    if (rule->trigger == trigger::Trigger::Euclid && rule->pulses >= rule->every) {
+        rule->every = 8;
+        rule->pulses = 3;
+    }
     commit();
     publishSelected();
 }
@@ -1226,6 +1317,7 @@ void RulesController::setEvery(int every) {
         // Back into the box: a `Count` never writes its own value, so it shows what this says
         // it is — the std `SpinBox` it replaced set itself and so needed nothing here.
         window_->set_every(static_cast<int>(rule->every));
+        publishRate(*rule);
         // And the beat of the bar, which every single beat has no use for and every two do.
         publishBeatOfBar(*rule);
         publishSummaries();
@@ -1275,6 +1367,11 @@ void RulesController::setDelay(const std::string& text) {
     if (!number || *number < 0.0) {
         setStatus("A wait is a number of milliseconds, beats or bars, like 120 or 0.5.", true);
         publishSelected(); // the box back to what the rule holds
+        return;
+    }
+    if (const std::string why = pastAWait(rule->delayUnit, *number); !why.empty()) {
+        setStatus(why, true);
+        publishSelected();
         return;
     }
     // Into whichever of the two numbers the unit shows, leaving the other alone — as a
@@ -1593,6 +1690,27 @@ void RulesController::pickSend(int index) {
             owed.value = trigger::Value::ofInt(0);
         }
     }
+    // **A new note is let go of a beat later.** With no release it stays on until STOP, one more
+    // with every fire, and nothing said so. Taken off again, if it was never touched, by a switch
+    // to something that is not held.
+    const auto given = [](const trigger::FollowUp& owed) {
+        return !owed.kind && !owed.dmx && owed.value == trigger::Value::ofInt(0) &&
+               owed.unit == trigger::DelayUnit::Beats && owed.delayBeats == 1.0;
+    };
+    const bool note = rule->sendKind == trigger::Message::Kind::MidiNote;
+    if (note && was != rule->sendKind && rule->followUps.empty()) {
+        trigger::FollowUp release;
+        release.value = trigger::Value::ofInt(0);
+        release.unit = trigger::DelayUnit::Beats;
+        release.delayBeats = 1.0;
+        rule->followUps.push_back(release);
+        releaseGivenTo_ = rule->id;
+    } else if (!note && releaseGivenTo_ == rule->id) {
+        releaseGivenTo_.clear();
+        if (rule->followUps.size() == 1 && given(rule->followUps.front())) {
+            rule->followUps.clear();
+        }
+    }
     commit();
     publishSelected();
     if (stranded > 0) {
@@ -1638,6 +1756,14 @@ void RulesController::pickEffect(int index) {
     const dmx::EffectKind effect = dmx::kEffectKinds[static_cast<std::size_t>(index)];
     if (rule->dmx.effect == effect) {
         return;
+    }
+    // A strobe is several blinks: once over a beat was one. And back to one for an effect that
+    // goes round once.
+    constexpr double kStrobeTimes = 4.0;
+    if (effect == dmx::EffectKind::Strobe && rule->dmx.cycles == 1.0) {
+        rule->dmx.cycles = kStrobeTimes;
+    } else if (rule->dmx.effect == dmx::EffectKind::Strobe && rule->dmx.cycles == kStrobeTimes) {
+        rule->dmx.cycles = 1.0;
     }
     rule->dmx.effect = effect;
     // A curve that suits the effect, but only where the operator has not chosen one — which
@@ -1972,11 +2098,29 @@ void RulesController::setFollowNumber(int index, int number) {
 
 void RulesController::setFollowValue(int index, const std::string& text) {
     typed(TypedIn::FollowUp, index, 0);
-    if (trigger::FollowUp* entry = followConfig(index)) {
-        entry->value = parseValue(text);
-        commit();
-        publishSelected();
+    const Rule::Config* rule = current();
+    trigger::FollowUp* entry = followConfig(index);
+    if (rule == nullptr || entry == nullptr) {
+        return;
     }
+    const trigger::Value value = parseValue(text);
+    const trigger::Message::Kind kind = entry->kind ? *entry->kind : releasedAs(rule->sendKind);
+    // What it is sent as: a byte, a bend or a level, whose end a larger number was held to.
+    const std::optional<int> most = trigger::slotCeiling(
+        kind, trigger::isMidi(kind) ? trigger::SlotRole::Value : trigger::SlotRole::Level);
+    if (kind != trigger::Message::Kind::Osc && most && value.kind() != trigger::Value::Kind::Text) {
+        const auto number = static_cast<double>(value.asFloat());
+        if (number < 0.0 || number > *most) {
+            setStatus(spellValue(value) + " is out of range: a " + valueLabelOf(kind) +
+                          " goes from 0 to " + std::to_string(*most) + ".",
+                      true);
+            publishSelected();
+            return;
+        }
+    }
+    entry->value = value;
+    commit();
+    publishSelected();
 }
 
 void RulesController::setFollowDelay(int index, const std::string& text) {
@@ -1988,6 +2132,11 @@ void RulesController::setFollowDelay(int index, const std::string& text) {
     const std::optional<double> number = readNumber(trim(text));
     if (!number) {
         setStatus("A delay is a number, like 1 or 50.", true);
+        return;
+    }
+    if (const std::string why = pastAWait(entry->unit, *number); !why.empty()) {
+        setStatus(why, true);
+        publishSelected();
         return;
     }
     // Into whichever of the two numbers the row is showing, leaving the other alone: they are
@@ -2036,8 +2185,8 @@ void RulesController::adoptLive(const std::vector<output::OutputRunner::LiveRule
         window_->set_rule_enabled(rule->enabled);
         const auto muted = mutedSeen_.find(rule->id);
         window_->set_rule_muted(muted != mutedSeen_.end() && muted->second);
-        const auto rate = rateSeen_.find(rule->id);
-        window_->set_rule_rate(shared(describeRate(rate == rateSeen_.end() ? 1.0 : rate->second)));
+        publishRate(*rule);
+        publishSummaries();
     }
 }
 
@@ -2106,6 +2255,11 @@ void RulesController::layoutInto(settings::MachineSettings& machine) const {
 }
 
 void RulesController::tick() {
+    if (ruleArmed_.lapse(
+            std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+                .count())) {
+        disarmRules(); // a second press nobody made
+    }
     // What a control surface changed behind this editor's back. See `adoptLive`. Only once the
     // output thread has got to the last set posted — this editor's own last edit, most often:
     // before then the switches it reports are the set before, and adopting them undid the edit.

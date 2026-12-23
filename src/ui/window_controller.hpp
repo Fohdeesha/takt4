@@ -13,6 +13,7 @@
 #include "core/output/link_peers.hpp"
 #include "core/output/output_runner.hpp"
 #include "core/remote/remote.hpp"
+#include "core/settings/keeper.hpp"
 #include "core/settings/settings.hpp"
 #include "core/timing/external_beats.hpp"
 #include "core/timing/grid_source.hpp"
@@ -22,6 +23,7 @@
 #include "core/timing/prolink_follower.hpp"
 #include "core/tracking/tap_tempo.hpp"
 #include "core/tracking/tempo_tracker.hpp"
+#include "ui/armed.hpp"
 #include "ui/delete_guard.hpp"
 #include "ui/file_dialog.hpp"
 #include "ui/fixtures_controller.hpp"
@@ -220,6 +222,16 @@ public:
     /// tests' sandbox opens no device — so `superviseInput` can be handed what such an input
     /// would do.
     void assumeRunningOn(const engine::LiveTracker::Running& input, double now);
+    /// The machine's MIDI ports by name, as the pickers list them; and, for the tests, where they
+    /// come from in place of the machine.
+    struct MidiPorts {
+        std::vector<std::string> inputs;
+        std::vector<std::string> outputs;
+    };
+    void setMidiPortLister(std::function<MidiPorts()> lister) {
+        midiPortLister_ = std::move(lister);
+        inputsCheckAt_ = 0.0;
+    }
     /// The input from START to STOP, for the tests.
     InputSession& session() noexcept { return session_; }
     /// How many times the outage in progress has tried to reopen the input, or nothing when
@@ -479,6 +491,10 @@ public:
     /// what is on the machine now (`midi::MidiInputHub::recheck`), what changed said on the status
     /// line, and the control input's and the clock's rows told. What the control retry does every
     /// `kControlRetrySeconds` with the machine's own list; public so a test can hand it one.
+    /// The machine's MIDI ports in the pickers, when they have changed.
+    void relistMidi(const MidiPorts& listed);
+    /// Each MIDI row's place in `deviceNames_`, found again by the device it names.
+    void placeDevices(std::vector<OutputRow>& rows) const;
     void recheckMidiInputs(const std::vector<std::string>& listed);
     /// The machine's MIDI inputs as this window listens to them, for a test to attach an input
     /// with no device behind it — the sandbox opens none.
@@ -580,7 +596,15 @@ public:
     ///
     /// Off until called. `ui::run` switches it on for the real settings file, and nothing else
     /// does, so a test never writes beside its own executable.
-    void enableAutosave(std::filesystem::path file, double quietSeconds = 3.0);
+    void enableAutosave(std::filesystem::path file, double quietSeconds = 3.0,
+                        std::optional<std::string> known = std::nullopt);
+    /// The settings on the way out, when they are kept by themselves and have changed since they
+    /// were last read or saved: false when they could not be written within `limit`. **Not when
+    /// nothing has changed**: a takt4 left idle wrote its old show over the one edited since on
+    /// another computer.
+    bool saveOnExit(std::chrono::milliseconds limit);
+    /// Who writes the file, for the tests.
+    settings::Keeper& keeper() noexcept { return keeper_; }
     /// The settings file this window would autosave to, and must not write unasked — one a newer
     /// takt4 wrote, or one another program held at the start (`settings::Startup::writable`).
     /// Autosaved from the moment SAVE has written it: it is this takt4's own file from then on.
@@ -886,6 +910,16 @@ private:
     /// One look at whether the settings need writing — see `enableAutosave`. `now` is
     /// `nowSeconds()`.
     void autosave(double now);
+    /// How the save last handed over came out, once it has: what the file holds, what is said of it
+    /// and the mark beside SAVE. The keeper's answer, or nothing while there is none.
+    std::optional<settings::Keeper::Result> takeSaved(double now);
+    /// The current show is nowhere but in this window and the settings it would go on being saved
+    /// over: not a preset, not a file it was exported to or imported from, and not empty.
+    bool showUnsaved();
+    /// An output's × pressed once no longer waits for its second press.
+    void disarmOutput();
+    /// A second press on LOAD or IMPORT no longer waited for.
+    void disarmReplacing();
     /// What the status line says now, replacing what it said — and ending the hold on what the
     /// window met starting (see `report`).
     void setStatus(const std::string& text, bool error);
@@ -920,6 +954,7 @@ private:
     std::vector<std::string> deviceNames_;
     /// An output row's ×: a double-click on it is one deletion (`DeleteGuard`).
     DeleteGuard outputMarks_;
+    Armed outputArmed_;
     std::vector<std::string> midiInputPorts_;
     slint::ComponentHandle<MainWindow> window_;
     slint::Timer timer_;
@@ -1005,6 +1040,7 @@ private:
     /// When the MIDI inputs listened to are next looked for on the machine (`recheckMidiInputs`),
     /// on `nowSeconds()`'s clock.
     double inputsCheckAt_ = 0.0;
+    std::function<MidiPorts()> midiPortLister_;
     /// When the card the CDJs were joined on is next looked for (`Network::recheckCard`).
     double cdjCheckAt_ = 0.0;
     /// Why each output reaches nothing, by `OutputTarget::id` — what each row says under itself.
@@ -1145,6 +1181,10 @@ private:
     /// Watched in `tick` because `post` is asynchronous while the tracker runs — see the note
     /// there, which is a bug report about MIDI ports that failed to open in silence.
     std::string outputErrorShown_;
+    /// The outputs as they were last applied, which a row whose text is not an address goes on as;
+    /// and what is wrong with each such row, by its id.
+    std::vector<output::OutputTarget> appliedTargets_;
+    std::map<std::string, std::string> typedProblems_;
     std::shared_ptr<slint::VectorModel<OutputRow>> targetModel_;
 
     /// How much height each section's fold took off the window, in logical pixels — the most
@@ -1190,6 +1230,15 @@ private:
     /// When a save last failed, or negative. A full disk is retried now and then rather than
     /// twice a second, and said once rather than on every attempt.
     double autosaveFailedAt_ = -1.0;
+    settings::Keeper keeper_;
+    /// When the save under way was handed over; negative with none.
+    double savingSince_ = -1.0;
+    /// There was no settings file when the autosave began, so the way out writes one.
+    bool nothingSavedYet_ = false;
+    /// The show as it was last saved as a preset, exported, loaded or imported.
+    std::optional<settings::Preset> keptShow_;
+    /// LOAD on a preset, or IMPORT, pressed once over a show that is saved nowhere else.
+    Armed replacing_;
     float peak_ = 0.0f;
     /// What the status line has to say, and what it shows now.
     StatusLine line_;

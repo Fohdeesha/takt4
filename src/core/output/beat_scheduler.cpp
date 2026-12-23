@@ -211,6 +211,7 @@ void BeatScheduler::restate(const tracking::TempoState& state) noexcept {
     }
     anchor_.event.bpm = state.bpm;
     anchor_.event.locked = state.locked;
+    anchor_.event.locksEarned = state.locksEarned;
     anchor_.event.confidence = state.confidence;
     anchor_.event.beatsPerBar = state.beatsPerBar;
     anchor_.event.beatInBar = state.beatInBar;

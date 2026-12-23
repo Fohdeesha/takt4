@@ -59,12 +59,27 @@ std::optional<trigger::SlotRole> RulesController::slotRoleOf(int slot) const {
 std::optional<std::string> RulesController::refusalFor(int slot, std::string_view entry) const {
     const Rule::Config* rule = current();
     const std::optional<trigger::SlotRole> role = slotRoleOf(slot);
-    // An OSC message carries text as readily as a number, and a clip has its own reading.
-    if (rule == nullptr || !role || rule->sendKind == trigger::Message::Kind::Osc ||
-        *role == trigger::SlotRole::Clip) {
-        return std::nullopt;
+    if (rule == nullptr || !role || *role == trigger::SlotRole::Clip) {
+        return std::nullopt; // a clip has its own reading
     }
     const std::string typed(trim(entry));
+    // A part of the address is what an address can hold: "front wash" went into the box, and every
+    // fire was thrown away.
+    if (*role == trigger::SlotRole::Segment) {
+        std::string spelled;
+        parseValue(typed).appendTo(spelled);
+        const std::string why = trigger::notInAnAddress(spelled);
+        return why.empty() ? std::nullopt : std::optional<std::string>(why + ".");
+    }
+    // An OSC message carries text as readily as a number.
+    if (rule->sendKind == trigger::Message::Kind::Osc) {
+        return std::nullopt;
+    }
+    // **Nothing typed is not a number.** It read as 0 — so a number typed into a rule still waiting
+    // for one, and rubbed out again, armed it on note 0.
+    if (typed.empty()) {
+        return "Nothing typed: " + slotNoun(slot) + " is needed here.";
+    }
     // A color nobody can read went out as white, and the box went on showing what was typed.
     if (*role == trigger::SlotRole::Color) {
         if (dmx::parseColor(typed)) {
@@ -75,37 +90,69 @@ std::optional<std::string> RulesController::refusalFor(int slot, std::string_vie
     }
     // Everything else goes out as a number — a MIDI byte, a bend, a DMX level, a pan — and text
     // there went out as 0: note 0 for "kick", without a word.
-    if (parseValue(typed).kind() != trigger::Value::Kind::Text) {
-        return std::nullopt;
+    const trigger::Value value = parseValue(typed);
+    if (value.kind() != trigger::Value::Kind::Text) {
+        return outOfRange(slot, value.kind() == trigger::Value::Kind::Int
+                                    ? static_cast<double>(value.asInt())
+                                    : static_cast<double>(value.asFloat()));
     }
-    std::string what;
+    return "\"" + typed + "\" is not a number, and " + slotNoun(slot) + " has to be one.";
+}
+
+std::string RulesController::slotNoun(int slot) const {
+    const Rule::Config* rule = current();
+    const std::optional<trigger::SlotRole> role = slotRoleOf(slot);
+    if (rule == nullptr || !role) {
+        return "a value";
+    }
     switch (*role) {
     case trigger::SlotRole::Number:
-        what = std::string(numberLabelOf(rule->sendKind)) + " number";
-        break;
+        return "a " + std::string(numberLabelOf(rule->sendKind)) + " number";
     case trigger::SlotRole::Value:
-        what = valueLabelOf(rule->sendKind);
-        break;
+        return std::string("a ") + valueLabelOf(rule->sendKind);
+    case trigger::SlotRole::Color:
+        return "a color, like #ff2040,";
     case trigger::SlotRole::Red:
-        what = "red level";
-        break;
+        return "a red level";
     case trigger::SlotRole::Green:
-        what = "green level";
-        break;
+        return "a green level";
     case trigger::SlotRole::Blue:
-        what = "blue level";
-        break;
+        return "a blue level";
     case trigger::SlotRole::Pan:
-        what = "pan";
-        break;
+        return "a pan";
     case trigger::SlotRole::Tilt:
-        what = "tilt";
-        break;
+        return "a tilt";
     default:
-        what = "level";
-        break;
+        return "a level";
     }
-    return "\"" + typed + "\" is not a number, and a " + what + " has to be one.";
+}
+
+std::optional<std::string> RulesController::outOfRange(int slot, double number) const {
+    const Rule::Config* rule = current();
+    const std::optional<trigger::SlotRole> role = slotRoleOf(slot);
+    if (rule == nullptr || !role) {
+        return std::nullopt;
+    }
+    const std::optional<int> most = trigger::slotCeiling(rule->sendKind, *role);
+    if (!most || (number >= 0.0 && number <= *most && number == std::floor(number))) {
+        return std::nullopt;
+    }
+    return spellNumber(number) + " cannot be sent: " + slotNoun(slot) +
+           " is a whole number from 0 to " + std::to_string(*most) + ".";
+}
+
+std::vector<trigger::LiveSource> RulesController::liveChoices(const trigger::Slot& slot,
+                                                              trigger::LiveSource on) const {
+    const Rule::Config* rule = current();
+    std::vector<trigger::LiveSource> choices;
+    for (const trigger::LiveSource source : trigger::kLiveSources) {
+        // The one it is on stays, however it got there: a list that left it out would show nothing.
+        if (source == on || rule == nullptr ||
+            trigger::liveSourceFits(source, rule->sendKind, slot.role)) {
+            choices.push_back(source);
+        }
+    }
+    return choices;
 }
 
 void RulesController::pickSlotShape(int slot, int shape) {
@@ -143,6 +190,7 @@ void RulesController::pickSlotKind(int slot, int kind) {
     if ((config == paletteConfig() || slotIsClip(slot)) && !trigger::handsBackValues(picked)) {
         return; // not offered there (`color-generator-kinds`); nothing else may set it either
     }
+    const GeneratorKind before = config->kind;
     config->kind = picked;
     // **One clip, picked: the first of the range**, not the zero a fixed generator holds by
     // default — which is clip 0-0, a clip nobody chose. One already inside the range is kept.
@@ -169,9 +217,55 @@ void RulesController::pickSlotKind(int slot, int kind) {
     // and a pan over 1 to 8 is the extreme edge of the head's own window. Only when the range
     // is still the untouched 1-8 — a range the operator has narrowed on purpose is theirs.
     if (const auto natural = slotRange(slot);
-        natural && trigger::takesPool(config->kind) && config->low == 1 && config->high == 8) {
+        natural &&
+        (trigger::takesPool(config->kind) || config->kind == GeneratorKind::Ramp ||
+         config->kind == GeneratorKind::Weighted) &&
+        config->low == 1 && config->high == 8) {
         config->low = natural->first;
         config->high = natural->second;
+        // A shuffle holds a bag of every value, and a bend has more than it can: the ones around
+        // its rest, rather than the first 4096, which are all of it bent nearly right down.
+        if (config->kind == GeneratorKind::Shuffle &&
+            config->high - config->low >= Generator::kMaxRangeSize) {
+            const std::int32_t middle = (config->low + config->high + 1) / 2;
+            config->low = middle - Generator::kMaxRangeSize / 2;
+            config->high = config->low + Generator::kMaxRangeSize - 1;
+        }
+    }
+    // **And weights start from what the slot had.** With nothing in it a weighted draw sends 0 —
+    // clip 0, a dark lamp, a note off — under a box whose example read as something typed. A number
+    // still to be chosen stays empty, and the rule waits for it.
+    const Rule::Config* const rule = current();
+    const std::optional<trigger::SlotRole> role = slotRoleOf(slot);
+    const bool waiting =
+        rule != nullptr && role == trigger::SlotRole::Number && !rule->numberChosen;
+    if (picked == GeneratorKind::Weighted && config->choices.empty() && !waiting) {
+        std::vector<trigger::Value> had;
+        const std::int64_t span = std::int64_t{config->high} - config->low + 1;
+        if (before == GeneratorKind::Fixed) {
+            had = {config->fixed};
+        } else if ((config->pool == trigger::Pool::List || role == trigger::SlotRole::Color) &&
+                   !config->values.empty()) {
+            had = config->values;
+        } else if (role == trigger::SlotRole::Color) {
+            had = trigger::defaultPalette();
+        } else if (span > 0 && span <= 16) {
+            for (std::int32_t value = config->low; value <= config->high; ++value) {
+                had.push_back(trigger::Value::ofInt(value));
+            }
+        } else {
+            had = {trigger::Value::ofInt(config->low), trigger::Value::ofInt(config->high)};
+        }
+        for (const trigger::Value& value : had) {
+            config->choices.push_back(trigger::WeightedChoice{value, 1.0});
+        }
+        config->noRepeatWithin = 0; // see `setSlotWeights`
+    }
+    // Nor a live value that is no use where it goes (`trigger::liveSourceFits`): a tempo of 128 on
+    // a controller. Its share of a range is.
+    if (picked == GeneratorKind::Live && rule != nullptr && role &&
+        !trigger::liveSourceFits(config->source, rule->sendKind, *role)) {
+        config->source = trigger::LiveSource::BpmNormalised;
     }
 
     if (config == paletteConfig() && trigger::takesPool(config->kind)) {
@@ -267,6 +361,13 @@ void RulesController::setSlotRange(int slot, const std::string& text) {
         publishSelected();
         return;
     }
+    for (const double end : {range->first, range->second}) {
+        if (const std::optional<std::string> refusal = outOfRange(slot, end)) {
+            setStatus(*refusal, true);
+            publishSelected();
+            return;
+        }
+    }
     config->low = clampedInt(range->first);
     config->high = clampedInt(range->second);
     choseSlot(slot);
@@ -322,6 +423,12 @@ void RulesController::setSlotValues(int slot, const std::string& text) {
             return;
         }
         values.push_back(parseValue(part));
+    }
+    // A list of nothing draws 0, or white, and marked a number still to be chosen as chosen.
+    if (values.empty()) {
+        setStatus("A list needs at least one entry, with a comma between each.", true);
+        publishSelected();
+        return;
     }
     config->values = std::move(values);
     // Typing a list is saying the values come from a list, so the switch follows rather than
@@ -400,6 +507,13 @@ void RulesController::setSlotWeights(int slot, const std::string& text) {
             choice.value = *clip;
         }
         choices.push_back(choice);
+    }
+    if (choices.empty()) {
+        setStatus("Nothing typed: a weighted draw needs its values and how often each comes up, "
+                  "like 7:3, 12:1.",
+                  true);
+        publishSelected();
+        return;
     }
     config->choices = std::move(choices);
     // **No repeat guard on a weighted draw.** The guard refuses the last value and draws again,
@@ -581,10 +695,10 @@ void RulesController::pickColorMode(int index) {
 std::optional<std::pair<int, int>> RulesController::slotRange(int slot) {
     // What the whole of this slot's range *is*, for the slots where that is a fact rather than
     // a preference: a DMX level is a byte and a pan is a percentage of the fixture's own
-    // window. Nothing for an OSC segment or a MIDI value, where the operator's range is the
-    // only one that means anything.
+    // window, a velocity a byte that is a note off at 0. Nothing for an OSC message or for which
+    // note, where the operator's range is the only one that means anything.
     Rule::Config* rule = current();
-    if (rule == nullptr || rule->sendKind != trigger::Message::Kind::Dmx || slot < 0) {
+    if (rule == nullptr || rule->sendKind == trigger::Message::Kind::Osc || slot < 0) {
         return std::nullopt;
     }
     // By the slot's role in the one walk of the slots (`trigger::slotLayout`), rather than a walk
@@ -594,18 +708,12 @@ std::optional<std::pair<int, int>> RulesController::slotRange(int slot) {
     if (index >= layout.size()) {
         return std::nullopt;
     }
-    switch (layout[index].role) {
-    case trigger::SlotRole::Level: // a role's level, or a clip's intensity
-    case trigger::SlotRole::Red:
-    case trigger::SlotRole::Green:
-    case trigger::SlotRole::Blue:
-        return std::pair{0, 255};
-    case trigger::SlotRole::Pan:
-    case trigger::SlotRole::Tilt:
-        return std::pair{0, 100};
-    default:
-        return std::nullopt; // a palette is a list of colors, and a clip's range is the operator's
+    // None for a palette, which is a list of colors, nor for a clip, whose range is the operator's.
+    const std::optional<int> most = trigger::slotCeiling(rule->sendKind, layout[index].role);
+    if (!most || layout[index].role == trigger::SlotRole::Number) {
+        return std::nullopt;
     }
+    return std::pair{rule->sendKind == trigger::Message::Kind::MidiNote ? 1 : 0, *most};
 }
 
 trigger::Generator::Config* RulesController::paletteConfig() noexcept {
@@ -709,11 +817,16 @@ void RulesController::setPaletteHex(int index, const std::string& text) {
 
 void RulesController::pickSlotLive(int slot, int source) {
     Generator::Config* config = slotConfig(slot);
-    if (config == nullptr || source < 0 ||
-        static_cast<std::size_t>(source) >= trigger::kLiveSources.size()) {
+    const Rule::Config* rule = current();
+    if (config == nullptr || rule == nullptr || source < 0) {
         return;
     }
-    config->source = trigger::kLiveSources[static_cast<std::size_t>(source)];
+    const std::vector<trigger::LiveSource> choices =
+        liveChoices(trigger::slotLayout(*rule)[static_cast<std::size_t>(slot)], config->source);
+    if (static_cast<std::size_t>(source) >= choices.size()) {
+        return;
+    }
+    config->source = choices[static_cast<std::size_t>(source)];
     choseSlot(slot);
     commit();
 }

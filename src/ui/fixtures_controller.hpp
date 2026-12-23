@@ -4,6 +4,7 @@
 #include "core/fixtures/fixture_profile.hpp"
 #include "core/output/output_runner.hpp"
 #include "core/settings/settings.hpp"
+#include "ui/armed.hpp"
 #include "ui/delete_guard.hpp"
 #include "ui/file_dialog.hpp"
 
@@ -212,7 +213,8 @@ private:
     void commitLibrary();
     /// Applies what is being typed — in a text box or a number box — to the fixture it was typed
     /// for. Called before **every** action — see the constructor, where each callback is wired.
-    void commitDrafts();
+    /// False when what was typed was refused, which the status line then says.
+    bool commitDrafts();
 
     /// The number boxes, whose keystrokes are kept until they are entered — see `typed_`. The
     /// TEST level and the import's two are the window's, not a fixture's.
@@ -237,6 +239,15 @@ private:
     /// True, having said why in the status line, when PANIC is engaged — IDENTIFY and TEST
     /// send nothing then.
     bool refusedForPanic();
+    /// Nothing carries the patch: there is no Art-Net output, or none switched on. `noNode` says
+    /// which, and what to do; empty when one is.
+    bool refusedForNoNode();
+    std::string noNode() const;
+    void publishSummary();
+    /// A channel's × pressed: armed by the first, taken out by the second.
+    void pressChannelMark(int index);
+    /// Something else has been done since a channel's × was pressed once.
+    void disarmChannel();
     /// Says the fixture is left out of the show, and so that nothing went to it, when it is —
     /// the answer for IDENTIFY and TEST (`verb`) on one. True when it said so.
     bool refusedForOff(const dmx::Fixture& fixture, const char* verb);
@@ -322,7 +333,9 @@ private:
     /// The fixture whose × was pressed once, by id: the next press on it deletes it. Let go of by
     /// picking another, and by anything that writes the list afresh.
     std::string fixtureArmed_;
-    DeleteGuard channelMarks_;
+    Armed channelArmed_;
+    /// The last `commitDrafts` met something it would not take.
+    bool refused_ = false;
     DeleteGuard copyMarks_;
     /// Redraws since the summary line was last worked out — see `tick`.
     int summaryTicks_ = 0;

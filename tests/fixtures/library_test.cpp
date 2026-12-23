@@ -320,8 +320,10 @@ TEST_CASE("replacing a definition re-maps its fixtures and keeps everything the 
     next.modes[0].parts[0].push_back(ch(Role::Blue, "blue", 0));
     next.modes[0].parts[0][0].label = "intensity";
     next.modes.erase(next.modes.begin() + 1);
-    const std::vector<std::string> unlinked =
+    const takt4::fixtures::Replaced replaced =
         takt4::fixtures::replaceProfile(library, 0, next, patch);
+    CHECK(replaced.kept == 0); // nothing on a channel was set by hand
+    CHECK(replaced.lost.empty());
 
     CHECK(library.size() == 1);
     CHECK(library[0].id == id);
@@ -340,7 +342,7 @@ TEST_CASE("replacing a definition re-maps its fixtures and keeps everything the 
     CHECK(patch[0].profile.id == id);
     CHECK(patch[1].channels.size() == 4);
     // The fixture on the mode that went keeps its map and loses its link.
-    CHECK(unlinked == std::vector<std::string>{"Wash 3"});
+    CHECK(replaced.unlinked == std::vector<std::string>{"Wash 3"});
     CHECK(patch[2].channels == std::vector<Role>{Role::Pan, Role::Strobe});
     CHECK_FALSE(patch[2].profile.linked());
     // A fixture patched by hand is not touched.
@@ -355,6 +357,59 @@ TEST_CASE("replacing a definition re-maps its fixtures and keeps everything the 
         CHECK(takt4::fixtures::removeProfile(library, id, patch));
         CHECK(library.empty());
         CHECK_FALSE(takt4::fixtures::removeProfile(library, id, patch));
+    }
+}
+
+TEST_CASE("replacing a definition keeps the parked levels and roles set by hand",
+          "[fixtures][library]") {
+    // A shutter whose file does not say which level opens it is set to 255 by hand; a newer
+    // revision was picked, and the head was dark again with "brought up to date" said.
+    std::vector<FixtureProfile> library;
+    takt4::fixtures::addProfile(library, definition());
+    std::vector<Fixture> patch =
+        takt4::fixtures::makeFixtures(library[0], "A", 3, 0, 1, {}).fixtures;
+    REQUIRE(patch.size() == 3);
+    REQUIRE(patch[0].channels == std::vector<Role>{Role::Dimmer, Role::Red, Role::Green});
+    const std::vector<std::uint8_t> file = patch[0].parked;
+    patch[0].parked[1] = 200;           // a level
+    patch[0].channels[2] = Role::White; // a role
+    patch[1].parked[2] = 90;
+
+    // The new revision parks its dimmer elsewhere and puts another channel third.
+    FixtureProfile next = definition("r2");
+    next.modes[0].parts[0][0].parked = 17;
+    next.modes[0].parts[0][2] = ch(Role::Blue, "blue", 3);
+
+    SECTION("on the channels the new one has in the same place, and said where it has not") {
+        const takt4::fixtures::Replaced replaced =
+            takt4::fixtures::replaceProfile(library, 0, next, patch);
+        CHECK(replaced.unlinked.empty());
+        CHECK(replaced.kept == 1);
+        CHECK(replaced.lost == std::vector<std::string>{patch[0].name, patch[1].name});
+        CHECK(patch[0].parked == std::vector<std::uint8_t>{17, 200, 3});
+        CHECK(patch[0].channels == std::vector<Role>{Role::Dimmer, Role::Red, Role::Blue});
+        CHECK(patch[1].parked == std::vector<std::uint8_t>{17, file[1], 3});
+        // One nobody touched is the file's, whole.
+        CHECK(patch[2].parked == std::vector<std::uint8_t>{17, file[1], 3});
+    }
+    SECTION("a role as well as a level") {
+        next.modes[0].parts[0][2] = library[0].modes[0].parts[0][2];
+        const takt4::fixtures::Replaced replaced =
+            takt4::fixtures::replaceProfile(library, 0, next, patch);
+        CHECK(replaced.kept == 3);
+        CHECK(replaced.lost.empty());
+        CHECK(patch[0].channels[2] == Role::White);
+        CHECK(patch[1].parked[2] == 90);
+        CHECK(patch[1].channels[2] == Role::Green);
+    }
+    SECTION("and again, the next time") {
+        next.modes[0].parts[0][2] = library[0].modes[0].parts[0][2];
+        (void)takt4::fixtures::replaceProfile(library, 0, next, patch);
+        next.revision = "r3";
+        next.modes[0].parts[0][1].parked = 5;
+        CHECK(takt4::fixtures::replaceProfile(library, 0, next, patch).kept == 3);
+        CHECK(patch[0].parked[1] == 200);
+        CHECK(patch[1].parked[1] == 5);
     }
 }
 

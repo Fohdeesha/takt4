@@ -195,6 +195,8 @@ add_library(takt4_core STATIC
   rt/spsc_ring.hpp
   rt/thread_priority.cpp
   rt/thread_priority.hpp
+  settings/keeper.cpp
+  settings/keeper.hpp
   settings/presets.cpp
   settings/presets.hpp
   settings/rule_json.cpp

@@ -8,6 +8,7 @@
 #include "core/trigger/rule.hpp"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -371,6 +372,8 @@ struct Loaded {
     /// The format the file says it is in (`kFormatVersion`), for `Loaded`: 1 for a file that says
     /// none, as every file written before the version was read said 1.
     int version = 0;
+    /// The file's own bytes, for `Loaded`: what a save has to find there still (`Keeper`).
+    std::string bytes;
 };
 
 /// The settings format this takt4 writes, and the newest it reads whole. A file that says a
@@ -410,6 +413,9 @@ struct Startup {
     /// then — a notice alone is not a reason to write: one about rules a newer takt4 wrote, said
     /// over a file that read, rewrote the file at launch with those rules switched off.
     bool recovered = false;
+    /// What the file held when it was read, or nothing when it was not or is not to be saved over
+    /// unasked: for `Keeper::keep`.
+    std::optional<std::string> bytes;
 };
 
 /// Reads the settings for a launch, and **never lets a damaged file be lost**.
@@ -430,8 +436,12 @@ struct Startup {
 /// `keepBackup` leaves the backup as it is however the file reads: the last session ended before
 /// it had settled, and the file it started from may be why — the copy from the start before it is
 /// then the one worth keeping.
+///
+/// A file another program has open is asked for again for `patience`: a sync client or a virus
+/// scanner has it for a moment as a computer starts, and one try put takt4 on an empty show.
 Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::path& readFrom,
-                      bool keepBackup = false);
+                      bool keepBackup = false,
+                      std::chrono::milliseconds patience = std::chrono::milliseconds{2000});
 
 /// Writes `path`, creating the directory if it is not there — **atomically**: see
 /// `io::replaceFile`. The file on disk is always a whole settings file, the old one or the new

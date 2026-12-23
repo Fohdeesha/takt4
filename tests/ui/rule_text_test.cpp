@@ -128,12 +128,28 @@ TEST_CASE("rule text: numbers are spelled without trailing zeroes", "[ui][trigge
     CHECK(rule_text::spellNumber(1.5) == "1.5");
 }
 
-TEST_CASE("rule text: a rate says how often, not the multiplier", "[ui][trigger]") {
-    // The multiplier is on the interval, so 2 is half as often.
-    CHECK(rule_text::describeRate(1.0).empty());
-    CHECK(rule_text::describeRate(2.0) == "2× slower");
-    CHECK(rule_text::describeRate(0.5) == "2× faster");
-    CHECK(rule_text::describeRate(0.25) == "4× faster");
+TEST_CASE("rule text: a rate says what the rule fires on now", "[ui][trigger]") {
+    // It said the multiplier: "2× faster" on a rule that fires every bar and went on firing every
+    // bar, and "8× faster" on every 4 bars, which had become four times as often and no more.
+    Rule::Config rule;
+    rule.trigger = takt4::trigger::Trigger::Bar;
+    rule.every = 4;
+    CHECK(rule_text::describeRate(rule, 1.0).empty());
+    CHECK(rule_text::describeRate(rule, 2.0) == "now every 8 bars");
+    CHECK(rule_text::describeRate(rule, 0.5) == "now every 2 bars");
+    CHECK(rule_text::describeRate(rule, 0.25) == "now every bar");
+    CHECK(rule_text::describeRate(rule, 0.125) == "now every bar");
+    rule.every = 1;
+    CHECK(rule_text::describeRate(rule, 0.5).empty());
+    rule.trigger = takt4::trigger::Trigger::Beat;
+    CHECK(rule_text::describeRate(rule, 4.0) == "now every 4 beats");
+    rule.trigger = takt4::trigger::Trigger::Euclid;
+    rule.every = 8;
+    rule.pulses = 3;
+    CHECK(rule_text::describeRate(rule, 0.5) == "now 3 in 4");
+    // A rate has nothing to do on a trigger that counts nothing.
+    rule.trigger = takt4::trigger::Trigger::Downbeat;
+    CHECK(rule_text::describeRate(rule, 2.0).empty());
 }
 
 TEST_CASE("rule text: a rule is offered only the outputs it can reach", "[ui][trigger]") {
@@ -193,6 +209,9 @@ TEST_CASE("rule text: a Euclidean rule is drawn as its pattern", "[ui][trigger]"
     rule.every = 8;
     rule.pulses = 3;
     CHECK(rule_text::spellEuclid(rule) == "x..x..x.");
+    // At a rate, the pattern it plays: the same hits over fewer steps or more, another rhythm.
+    CHECK(rule_text::spellEuclid(rule, 0.5) == "x.xx");
+    CHECK(rule_text::describeWhen(rule, 0.5) == "3 in 8 beats · x..x..x. · now 3 in 4 · x.xx");
 
     rule.pulses = 0;
     CHECK(rule_text::spellEuclid(rule) == "........");
@@ -221,6 +240,12 @@ TEST_CASE("rule presets: the picker follows the address", "[ui][trigger]") {
         INFO("preset " << i);
         CHECK(rule_presets::rigPresetRules(i).empty() == (i == rule_presets::kLiberationPreset));
     }
+    // Resolume's resync, which starts its bar over: on a beat 1, not wherever the lock was taken.
+    const std::vector<takt4::trigger::Rule::Config> tempo = rule_presets::rigPresetRules(2);
+    REQUIRE(tempo.size() == 2);
+    CHECK(tempo[1].address == "/composition/tempocontroller/resync");
+    CHECK(tempo[1].trigger == takt4::trigger::Trigger::LockDownbeat);
+    CHECK(rule_text::describeWhen(tempo[1], 1.0) == "once after each lock, on its first beat 1");
     CHECK(std::string_view(rule_presets::kRigPresets[rule_presets::kLiberationPreset - 1])
               .rfind("Liberation", 0) == 0);
     CHECK(rule_presets::rigPresetRules(0).empty());
@@ -253,13 +278,13 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
               "on the lock, and when the tempo moves more than 0.5 % \xC2\xB7 no limit");
         // Slowed from a control surface: said where the trigger counts.
         CHECK(rule_text::describeWhen(rule, 16.0) ==
-              "every 2 beats from beat 2 of the bar · 16× slower");
+              "every 2 beats from beat 2 of the bar · now every 32 beats");
         // Every beat slowed to every other: the beat of the bar decides which, so it is said.
         rule.every = 1;
         CHECK(rule_text::describeWhen(rule, 1.0) == "every beat");
         CHECK(rule_text::describeWhen(rule, 2.0) ==
-              "every beat · 2× slower, from beat 2 of the bar");
-        CHECK(rule_text::describeWhen(rule, 0.5) == "every beat · 2× faster");
+              "every beat · now every 2 beats from beat 2 of the bar");
+        CHECK(rule_text::describeWhen(rule, 0.5) == "every beat");
         rule.every = 2;
         // A bar on a beat of its own, and the wait in the unit it was set in.
         rule.trigger = Trigger::Bar;
@@ -281,6 +306,11 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
         rule.delayBeats = 1.0;
         CHECK(rule_text::describeWhen(rule, 1.0) ==
               "every 2 bars, on beat 3, counting from the first · sent 1 bar later");
+        rule.delayBeats = 100.0; // over five minutes at 60 BPM, and held to them
+        CHECK(
+            rule_text::describeWhen(rule, 1.0) ==
+            "every 2 bars, on beat 3, counting from the first · sent 100 bars later, 5 minutes at "
+            "most");
         rule.delayOn = false; // switched off, what it holds is not what it does
         rule.onBeat = 1;
         rule.trigger = Trigger::Beat;
@@ -366,6 +396,16 @@ TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui
         rule.followUps = {release, cc, quick};
         CHECK(rule_text::describeThen(rule) ==
               "release after 1 beat · MIDI CC 21 after 2 bars · release after 50 ms");
+
+        // A note is on until something lets go of it, and says so while nothing does.
+        rule.sendKind = Message::Kind::MidiNote;
+        CHECK(rule_text::describeThen(rule).find("stays on") == std::string::npos);
+        rule.followUps = {cc};
+        CHECK(rule_text::describeThen(rule) ==
+              "MIDI CC 21 after 2 bars · the note stays on until stop");
+        rule.followUps.clear();
+        CHECK(rule_text::describeThen(rule) ==
+              "nothing — the note stays on until stop: + adds a release");
 
         // A movement's release is never sent, and a file's own effect for one is said.
         Rule::Config lights;

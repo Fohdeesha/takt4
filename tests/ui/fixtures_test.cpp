@@ -79,9 +79,30 @@ const takt4::tracking::StateSpaceModel& stateSpace() {
 /// An engine and a **stopped** output runner, which is everything either controller needs.
 /// Stopped is the point: the runner applies commands on the calling thread while it is not
 /// running, so a test can read back what the output thread was told.
+///
+/// With an Art-Net output, as a rig with lights on it has: IDENTIFY and TEST say so and send
+/// nothing without one. `Rig bare({})` is the one without.
 struct Rig {
+    explicit Rig(const std::vector<takt4::output::OutputTarget>& outputs = {node()})
+        : runner(*engine, configOf(outputs)) {}
+
+    static takt4::output::OutputTarget node() {
+        takt4::output::OutputTarget target;
+        target.id = "node";
+        target.name = "node";
+        target.kind = takt4::output::OutputTarget::Kind::ArtNet;
+        target.host = "127.0.0.1";
+        target.port = 6454;
+        return target;
+    }
+    static Transports::Config configOf(const std::vector<takt4::output::OutputTarget>& outputs) {
+        Transports::Config config;
+        config.outputs = outputs;
+        return config;
+    }
+
     std::unique_ptr<BeatEngine> engine = std::make_unique<BeatEngine>(weights(), stateSpace());
-    OutputRunner runner{*engine, Transports::Config{}};
+    OutputRunner runner;
 };
 
 /// Deletes the list's row `index` as an operator does: × once, which arms it, and once more after
@@ -91,6 +112,13 @@ void deleteRow(Window& window, int index) {
     window.invoke_removed_at(index);
     std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(50));
     window.invoke_removed_at(index);
+}
+
+/// A channel's ×, the same way: once to arm it, and once more to delete it.
+void deleteChannel(FixturesWindow& window, int index) {
+    window.invoke_channel_removed(index);
+    std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(50));
+    window.invoke_channel_removed(index);
 }
 
 /// Where a built-in mode sits in the window's dropdown, which puts "custom" at 0.
@@ -231,7 +259,9 @@ TEST_CASE("duplicating in a full patch never pushes a fixture out of its rules' 
     CHECK(patch.fixtures()[0].name == "par 1");
     CHECK(patch.fixtures()[1].name == "par 2");
     CHECK(patch.fixtures().back().id != patch.fixtures()[0].id); // the copy, at the end
-    CHECK(patch.fixtures().back().address == 4);                 // addressed after its original
+    // Its universe is full of pars, two channels short of room for one more: the last channel, and
+    // the overlap said.
+    CHECK(patch.fixtures().back().address == 512);
     CHECK(patch.window().get_status_error());
     CHECK(std::string(patch.window().get_status()).find("first 512") != std::string::npos);
 
@@ -340,7 +370,7 @@ TEST_CASE("a rig is patched through the window's callbacks", "[ui][dmx]") {
         CHECK(patch.fixtures()[2].channels[4] == Role::Unused);
         enterParked(window, 4, 200);
         CHECK(patch.fixtures()[2].parked[4] == 200);
-        window.invoke_channel_removed(11);
+        deleteChannel(window, 11);
         CHECK(patch.fixtures()[2].channels.size() == 11);
         // The parked levels stay the same length as the map, or a fixture patched later
         // would take its levels from the wrong channels.
@@ -361,7 +391,10 @@ TEST_CASE("a rig is patched through the window's callbacks", "[ui][dmx]") {
         window.invoke_duplicated_at(0);
         REQUIRE(patch.fixtures().size() == 4);
         CHECK(patch.fixtures()[1].name != "wash L");
-        CHECK(patch.fixtures()[1].address == 4); // straight after the par at 1-3
+        // On the first channels free after the par at 1-3: the other is at 4-6 and the head begins
+        // at 11. It went to 4 whatever was there, onto the other par, and each drove the other's.
+        CHECK(patch.fixtures()[1].address == 7);
+        CHECK(takt4::dmx::overlappingFixtures(patch.fixtures()).empty());
         CHECK(patch.fixtures()[1].group == "washes");
         // A fixture of its own: a rule aimed at the original does not reach the copy.
         CHECK_FALSE(patch.fixtures()[1].id.empty());
@@ -616,7 +649,7 @@ TEST_CASE("an imported fixture's channel names follow its channels through every
     window.invoke_picked(0);
 
     SECTION("a channel removed takes its name with it") {
-        window.invoke_channel_removed(1);
+        deleteChannel(window, 1);
         CHECK(patch.fixtures()[0].labels ==
               std::vector<std::string>{"dimmer", "green · Cell 1", "blue · Cell 1"});
         CHECK(patch.fixtures()[0].parked.size() == 3);
@@ -1178,6 +1211,29 @@ TEST_CASE("a patch loaded under an open role list waits for it to close", "[ui][
     // And closed, the rows are the loaded patch's.
     CHECK(channels->row_count() == 1);
     CHECK(channels->row_data(0)->role_index == roleIndexOf(Role::Dimmer));
+
+    SECTION("and one left open in a window left behind closes, and waits for nobody") {
+        // Opened, and then another program clicked: the list stayed open there, and everything a
+        // show controller loaded meanwhile waited for somebody to come back to it.
+        patch.setFixtures({takt4::dmx::fixtureFromMode("par", 2, 0, 1)});
+        settle();
+        REQUIRE(channels->row_count() == 4);
+        clickAt(window, kDoesColumn, comboY);
+        settle();
+        window.dispatch_window_active_changed_event(false);
+        for (int i = 0; i < 5; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            settle();
+        }
+        patch.setFixtures({takt4::dmx::fixtureFromMode("dim", 0, 0, 1)});
+        settle();
+        CHECK(channels->row_count() == 1);
+        // Come back to, and clicked where the entry was: nothing is there to pick.
+        window.dispatch_window_active_changed_event(true);
+        clickAt(window, kDoesColumn, entryY);
+        settle();
+        CHECK(patch.fixtures()[0].channels == std::vector<Role>{Role::Dimmer});
+    }
 }
 
 namespace {
@@ -1652,9 +1708,10 @@ TEST_CASE("Escape is still PANIC in the patch editor when what was clicked has g
         wheel(12);
     }
     SECTION("a channel deleted, and its row with it") {
-        for (int i = 0; i < 2 && patch.fixtures()[2].channels.size() == channels; ++i) {
-            shown.click(at::kKillChannelX, at::bandY(1));
-        }
+        shown.click(at::kKillChannelX, at::bandY(1));
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                    std::chrono::milliseconds(60));
+        shown.click(at::kKillChannelX, at::bandY(1));
         REQUIRE(patch.fixtures()[2].channels.size() == channels - 1);
     }
     SECTION("the whole sheet folded away") {
@@ -1858,6 +1915,8 @@ TEST_CASE("what is typed in the patch editor goes to the fixture it was typed fo
          [&] { return said("Channel ") && said(" for 3 s"); }},
         {"the first channel's x",
          [&] {
+             pastDoubleClick();
+             shown.click(at::kKillChannelX, at::bandY(0)); // armed, and what was typed taken
              pastDoubleClick();
              shown.click(at::kKillChannelX, at::bandY(0));
          },
@@ -2469,7 +2528,7 @@ TEST_CASE("nothing the patch editor does builds its rows again", "[ui][dmx]") {
     enterParked(window, 1, 50);
     window.invoke_channel_role_picked(3, roleIndexOf(Role::Dimmer));
     window.invoke_channel_added();
-    window.invoke_channel_removed(0);
+    deleteChannel(window, 0);
     window.invoke_mode_picked(modeIndexOf("RGB (3ch)"));
     window.invoke_mode_picked(modeIndexOf("moving head 16-bit (12ch)"));
     patch.pick(0);
@@ -2800,6 +2859,173 @@ TEST_CASE("a fixture's x arms it, and only a press after that deletes it", "[ui]
     }
     for (std::size_t row = 0; row < 4; ++row) {
         CHECK_FALSE(armed(row));
+    }
+}
+
+TEST_CASE("a channel's x arms it, and only a press after that takes it out", "[ui][dmx]") {
+    // A few pixels from TEST, one click took a channel out of the map, live, and every channel
+    // after it moved down a number, with no undo. Real clicks, each way of changing one's mind
+    // among them.
+    Rig rig;
+    FixturesController patch(rig.runner, rigOfFive());
+    const Patching shown(patch, at::kWidth, at::kHeight);
+    patch.pick(2);
+    shown.settle();
+    const std::vector<Role> before = patch.fixtures()[2].channels;
+    REQUIRE(before.size() == 12);
+    const auto armed = [&patch](std::size_t row) {
+        return patch.window().get_channels()->row_data(row)->armed;
+    };
+    const auto pastDoubleClick = [] {
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                    std::chrono::milliseconds(60));
+    };
+    const auto press = [&](int row) { shown.click(at::kKillChannelX, at::bandY(row)); };
+
+    press(3);
+    CHECK(armed(3));
+    CHECK(patch.fixtures()[2].channels == before);
+    // Which it is, by the number on the fixture's own display, and what happens to the rest.
+    CHECK(std::string(patch.window().get_status()).find("delete channel 14: ") !=
+          std::string::npos);
+    press(3); // the second click of a double-click
+    CHECK(armed(3));
+    CHECK(patch.fixtures()[2].channels == before);
+
+    SECTION("the press after it takes that channel, and no other") {
+        pastDoubleClick();
+        press(3);
+        std::vector<Role> after = before;
+        after.erase(after.begin() + 3);
+        CHECK(patch.fixtures()[2].channels == after);
+        for (std::size_t row = 0; row < after.size(); ++row) {
+            CHECK_FALSE(armed(row));
+        }
+        CHECK(std::string(patch.window().get_status()).empty());
+    }
+    SECTION("anything else pressed lets go of it, and the next press arms it again") {
+        struct Other {
+            const char* name;
+            std::function<void()> go;
+        };
+        const std::vector<Other> others = {
+            {"a channel's test", [&] { shown.click(at::kTestX, at::bandY(5)); }},
+            {"a box clicked into", [&] { shown.click(at::kNameX, at::kTopY); }},
+            {"the page", [&] { shown.click(at::kNothingX, at::kNothingY); }},
+            {"another channel's x", [&] { press(6); }},
+            {"another fixture, and back",
+             [&] {
+                 shown.click(at::kRowX, at::rowY(0));
+                 shown.click(at::kRowX, at::rowY(2));
+             }},
+            {"a list opened and shut",
+             [&] {
+                 shown.click(at::kRoleX, at::bandY(5));
+                 shown.type("\x1b");
+             }},
+        };
+        for (const Other& other : others) {
+            INFO(other.name);
+            shown.click(at::kNothingX, at::kNothingY);
+            pastDoubleClick();
+            press(3);
+            REQUIRE(armed(3));
+            other.go();
+            CHECK_FALSE(armed(3));
+            pastDoubleClick();
+            press(3);
+            CHECK(armed(3));
+            CHECK(patch.fixtures()[2].channels == before);
+        }
+    }
+}
+
+TEST_CASE("IDENTIFY and TEST say that nothing carries the patch, and light nothing", "[ui][dmx]") {
+    // With no Art-Net output the bars moved and the line said "Identifying": the first thing a new
+    // patch meets, over lights nothing was being sent to.
+    takt4::output::OutputTarget off = Rig::node();
+    off.enabled = false;
+    struct Case {
+        const char* name;
+        std::vector<takt4::output::OutputTarget> outputs;
+        const char* why;
+    };
+    const std::vector<Case> cases = {
+        {"none", {}, "no Art-Net output yet: add one in the main window"},
+        {"one, switched off", {off}, "the Art-Net output is switched off: tick it"},
+        {"one switched off and one on", {off, Rig::node()}, ""},
+    };
+    for (const Case& one : cases) {
+        INFO(one.name);
+        Rig rig(one.outputs);
+        FixturesController patch(rig.runner, {});
+        patch.add();
+        patch.pickMode(modeIndexOf("RGB (3ch)"));
+        patch.tick();
+        takt4::dmx::DmxEngine& engine = rig.runner.transports().dmx();
+        const auto said = [&patch] { return std::string(patch.window().get_status()); };
+        const bool reaches = std::string(one.why).empty();
+
+        patch.window().invoke_channel_tested(1);
+        CHECK(engine.levels(0)[1] == (reaches ? 255 : 0));
+        CHECK((said().find("Nothing reaches the lights") == std::string::npos) == reaches);
+        CHECK(said().find(one.why) != std::string::npos);
+        CHECK(patch.window().get_status_error() != reaches);
+
+        patch.window().invoke_identify();
+        CHECK((engine.running() > 0) == reaches);
+        CHECK((said().find("Nothing reaches the lights") == std::string::npos) == reaches);
+
+        // And the line under the list, for as long as it is so, in the colour of a thing to put
+        // right.
+        const std::string summary(patch.window().get_summary());
+        CHECK(summary.find(one.why) != std::string::npos);
+        CHECK(patch.window().get_summary_warns() != reaches);
+    }
+}
+
+TEST_CASE("a universe that is refused stops what was pressed over it", "[ui][dmx]") {
+    // "1:2" typed as the universe and + or IDENTIFY pressed: the line said it was not a universe,
+    // and the press went ahead on the one before, taking the line down with what it said itself.
+    Rig rig;
+    const std::vector<Fixture> original = rigOfFive();
+    FixturesController patch(rig.runner, original);
+    const Patching shown(patch, at::kWidth, at::kHeight);
+    struct Press {
+        const char* name;
+        std::function<void()> go;
+    };
+    const std::vector<Press> presses = {
+        {"+", [&] { shown.click(at::kAddX, at::kAddY); }},
+        {"copy", [&] { shown.click(at::kCopyX, at::rowY(2)); }},
+        {"identify", [&] { shown.click(at::kIdentifyX, at::kTopY); }},
+        {"test", [&] { shown.click(at::kTestX, at::bandY(3)); }},
+    };
+    for (const Press& press : presses) {
+        INFO(press.name);
+        shown.click(at::kNothingX, at::kNothingY);
+        patch.setFixtures(original);
+        patch.pick(2);
+        shown.settle();
+        shown.click(at::kUniverseX, at::kWhereRowY);
+        shown.clearBox();
+        shown.type("1:2");
+        const std::size_t lit =
+            rig.runner.transports().dmx().running(); // the case before's, still on
+        press.go();
+        shown.settle();
+        CHECK(std::string(patch.window().get_status()).find("A universe is a number") !=
+              std::string::npos);
+        CHECK(patch.window().get_status_error());
+        CHECK(patch.fixtures().size() == original.size());
+        CHECK(rig.runner.transports().dmx().running() == lit);
+        // Pressed again with nothing left to refuse, it does what it is for.
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                    std::chrono::milliseconds(60));
+        press.go();
+        shown.settle();
+        CHECK(std::string(patch.window().get_status()).find("A universe is a number") ==
+              std::string::npos);
     }
 }
 

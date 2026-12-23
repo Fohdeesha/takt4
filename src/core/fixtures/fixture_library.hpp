@@ -39,13 +39,28 @@ Comparison compareWithLibrary(const std::vector<FixtureProfile>& library,
 /// Adds `incoming` with a fresh id and its digest: its index. "Keep both" is this too.
 std::size_t addProfile(std::vector<FixtureProfile>& library, FixtureProfile incoming);
 
+/// What a replace did to the fixtures made from the entry.
+struct Replaced {
+    /// Those that keep their channels and are no longer linked, by name.
+    std::vector<std::string> unlinked;
+    /// How many parked levels and roles set by hand stayed as they were set.
+    std::size_t kept = 0;
+    /// The fixtures with one that could not be: its channel is not in the new file. By name.
+    std::vector<std::string> lost;
+};
+
 /// **Replace**: the entry's content becomes `incoming`'s and its id stays, so every fixture
 /// linked to it stays linked. Each is re-mapped from its mode — channels, parked levels and
 /// labels — keeping its name, group, universe, address, movement window and switch. A fixture
 /// whose mode is gone, refused, or no longer the shape it was (one start address or two) keeps
-/// its channels and loses its link instead. Their names, for the status line.
-std::vector<std::string> replaceProfile(std::vector<FixtureProfile>& library, std::size_t index,
-                                        FixtureProfile incoming, std::vector<dmx::Fixture>& patch);
+/// its channels and loses its link instead.
+///
+/// **And keeping what was set by hand**: a parked level or a role that is not the old file's, on a
+/// channel the new one has in the same place under the same name. A shutter whose open level the
+/// file did not say was set to 255, a newer revision was taken, and the head was dark again with
+/// "brought up to date" on the status line.
+Replaced replaceProfile(std::vector<FixtureProfile>& library, std::size_t index,
+                        FixtureProfile incoming, std::vector<dmx::Fixture>& patch);
 
 /// The entry's model as a list shows it — with its revision in brackets where another entry
 /// is the same fixture type (two kept side by side).

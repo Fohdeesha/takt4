@@ -377,6 +377,11 @@ struct Overlap {
 /// so; the patch editor shows the first of these.
 std::vector<Overlap> overlappingFixtures(const std::vector<Fixture>& patch);
 
+/// The first start address after channel `after` of `universe` with `channels` free ones from it,
+/// as the patch stands; or nothing, when no run that long is left before the universe ends.
+std::optional<std::uint16_t> freeRunAfter(const std::vector<Fixture>& patch, PortAddress universe,
+                                          std::uint16_t after, std::size_t channels);
+
 /// A ready-made channel map, for the patch editor's "mode" dropdown.
 ///
 /// Not a fixture library — there are thousands of fixtures and takt4 is not going to ship a

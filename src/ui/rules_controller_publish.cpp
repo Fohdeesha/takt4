@@ -154,6 +154,7 @@ void RulesController::publishList() {
         // The dot's ring: the live mute, from this class's own mirror (see `mutedSeen_`).
         const auto muted = mutedSeen_.find(config.id);
         row.muted = muted != mutedSeen_.end() && muted->second;
+        row.armed = !ruleArmedOn_.empty() && config.id == ruleArmedOn_;
         rows.push_back(std::move(row));
     }
     // And the card's own line for the one being edited, from the same `Rule` — here rather than
@@ -178,6 +179,7 @@ void RulesController::publishSelected() {
         window_->set_rule_enabled(false);
         window_->set_rule_muted(false);
         window_->set_rule_rate(slint::SharedString(""));
+        window_->set_can_halve(false);
         window_->set_rule_problem(slint::SharedString(""));
         window_->set_address(slint::SharedString(""));
         window_->set_conditions_on(false);
@@ -215,7 +217,6 @@ void RulesController::publishSelected() {
     window_->set_every(static_cast<int>(rule->every));
     window_->set_trigger_takes_pulses(trigger::takesPulses(rule->trigger));
     window_->set_pulses(static_cast<int>(rule->pulses));
-    window_->set_euclid_pattern(shared(spellEuclid(*rule)));
     publishBeatOfBar(*rule);
     // A's wait: its tick, its unit, and its amount in that unit — not while it is being typed in.
     window_->set_delay_on(rule->delayOn);
@@ -281,9 +282,7 @@ void RulesController::publishSelected() {
     // to read while it runs. See `mutedSeen_`.
     const auto muted = mutedSeen_.find(rule->id);
     window_->set_rule_muted(muted != mutedSeen_.end() && muted->second);
-    const auto rate = rateSeen_.find(rule->id);
-    const double factor = rate == rateSeen_.end() ? 1.0 : rate->second;
-    window_->set_rule_rate(shared(describeRate(factor)));
+    publishRate(*rule);
 
     publishFollowUps();
     publishSummaries();
@@ -361,6 +360,18 @@ void RulesController::publishBeatOfBar(const Rule::Config& rule) {
             : slint::SharedString(""));
 }
 
+double RulesController::rateOf(const Rule::Config& rule) const {
+    const auto rate = rateSeen_.find(rule.id);
+    return rate == rateSeen_.end() ? 1.0 : rate->second;
+}
+
+void RulesController::publishRate(const Rule::Config& rule) {
+    const double rate = rateOf(rule);
+    window_->set_rule_rate(shared(describeRate(rule, rate)));
+    window_->set_can_halve(steppedEvery(rule, rate) > 1);
+    window_->set_euclid_pattern(shared(spellEuclid(rule, rate)));
+}
+
 void RulesController::publishSummaries() {
     const Rule::Config* rule = current();
     if (rule == nullptr) {
@@ -370,9 +381,7 @@ void RulesController::publishSummaries() {
         window_->set_then_summary(slint::SharedString(""));
         return;
     }
-    const auto rate = rateSeen_.find(rule->id);
-    window_->set_when_summary(
-        shared(describeWhen(*rule, rate == rateSeen_.end() ? 1.0 : rate->second)));
+    window_->set_when_summary(shared(describeWhen(*rule, rateOf(*rule))));
     window_->set_only_if_summary(shared(describeOnlyIf(*rule)));
     window_->set_send_summary(shared(describeSend(*rule, targets_, patch_)));
     window_->set_then_summary(shared(describeThen(*rule)));
@@ -1090,10 +1099,6 @@ void RulesController::publishSlots() {
                                spellNumber(config.normaliseHigh));
         row.is_weighted = config.kind == GeneratorKind::Weighted;
         row.weights = shared(spellWeights(config.choices));
-        const auto sourceIndex =
-            std::find(trigger::kLiveSources.begin(), trigger::kLiveSources.end(), config.source) -
-            trigger::kLiveSources.begin();
-        row.live_index = static_cast<int>(sourceIndex);
         row.is_ramp = config.kind == GeneratorKind::Ramp;
         const auto shapeIndex =
             std::find(trigger::kRampShapes.begin(), trigger::kRampShapes.end(), config.shape) -
@@ -1176,7 +1181,8 @@ void RulesController::publishSlots() {
     // three must not drift apart; there is one walk now, and a test holds it to what a fire
     // records. Program change has nowhere to put a value and pitch bend is nothing but one; a
     // lighting effect has only the generators it uses.
-    for (const trigger::Slot& slot : trigger::slotLayout(*rule)) {
+    const std::vector<trigger::Slot> layout = trigger::slotLayout(*rule);
+    for (const trigger::Slot& slot : layout) {
         const Generator::Config& generator = trigger::slotGenerator(*rule, slot);
         switch (slot.role) {
         case trigger::SlotRole::Segment:
@@ -1233,6 +1239,25 @@ void RulesController::publishSlots() {
             push("tilt %", generator);
             break;
         }
+    }
+    // The live values each slot can use, and what the ones from 0 to 1 are spread over there. The
+    // lists are kept, or every redraw would hand the row a new one and shut it under the operator.
+    for (std::size_t i = 0; i < rows.size() && i < layout.size(); ++i) {
+        const trigger::LiveSource on = trigger::slotGenerator(*rule, layout[i]).source;
+        const std::vector<trigger::LiveSource> choices = liveChoices(layout[i], on);
+        std::shared_ptr<slint::VectorModel<slint::SharedString>>& listed = liveLists_[choices];
+        if (listed == nullptr) {
+            listed = std::make_shared<slint::VectorModel<slint::SharedString>>();
+            for (const trigger::LiveSource source : choices) {
+                listed->push_back(shared(std::string(trigger::labelOf(source))));
+            }
+        }
+        rows[i].live_sources = listed;
+        rows[i].live_index =
+            static_cast<int>(std::find(choices.begin(), choices.end(), on) - choices.begin());
+        rows[i].whole = shared(
+            "is 0 to " +
+            std::to_string(trigger::slotCeiling(rule->sendKind, layout[i].role).value_or(1)));
     }
     // **The names' column as wide as the longest name here**: in a column of seven characters
     // "velocity", "{button}" and "color wheel" were cut short. One width for every chip of the

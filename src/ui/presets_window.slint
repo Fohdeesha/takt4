@@ -5,7 +5,7 @@
 // `WindowController` owns it: the rows are its (`PresetRow`, written in place, never rebuilt —
 // see model_rows.hpp), the name box shows what it holds, and every button calls back to it.
 
-import { Btn, Entry, Scroller, Wf } from "weltformat.slint";
+import { Btn, Entry, Hands, Scroller, Wf } from "weltformat.slint";
 import { FocusSink } from "theme.slint";
 
 /// One preset in the list.
@@ -17,6 +17,8 @@ export struct PresetRow {
     /// since" once it differs. Empty for the rest.
     note: string,
     changed: bool,
+  /// LOAD has been pressed once over a show that is saved nowhere else: the next one replaces it.
+  load-armed: bool,
 }
 
 /// A sheet of this window: charcoal on the page, 16 px in from its edges.
@@ -85,6 +87,7 @@ export component PresetsWindow inherits Window {
   TouchArea {
     clicked => {
       sink.take();
+      Hands.touched();
     }
   }
 
@@ -134,9 +137,13 @@ export component PresetsWindow inherits Window {
             VerticalLayout {
               alignment: center;
               horizontal-stretch: 0;
+              // As wide as "replace", so nothing moves when it is armed.
+              min-width: 84px;
               Btn {
-                text: "load";
-                accessible-text: "load " + row.name;
+                text: row.load-armed ? "replace" : "load";
+                accessible-text: (row.load-armed ? "replace the show with " : "load ") + row.name;
+                active: row.load-armed;
+                asks: true;
                 height: 32px;
                 pad: 12px;
                 clicked => {

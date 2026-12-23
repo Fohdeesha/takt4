@@ -53,8 +53,9 @@ using Catch::Approx;
 using takt4::engine::BeatEngine;
 using takt4::output::OutputRunner;
 using takt4::output::Transports;
-using takt4::tests::ModelWatch;
 using takt4::testing::LoopbackReceiver;
+using takt4::tests::ModelWatch;
+using takt4::trigger::DelayUnit;
 using takt4::trigger::GeneratorKind;
 using takt4::trigger::Pool;
 using takt4::trigger::Rule;
@@ -1413,6 +1414,7 @@ TEST_CASE("Escape and M still work in the rule editor when what was clicked is s
     for (int k = 0; k < 12 && editor.rules()[0].trigger != Trigger::Bar; ++k) {
         editor.pickTrigger(k);
     }
+    editor.setEvery(2); // every bar has nothing to halve
     editor.show();
     auto& window = editor.window();
     auto& slintWindow = window.window();
@@ -1438,7 +1440,7 @@ TEST_CASE("Escape and M still work in the rule editor when what was clicked is s
     for (float y = 112.0f; y < 170.0f && !hit; y += 6.0f) {
         for (float x = 600.0f; x < 1000.0f && !hit; x += 8.0f) {
             click(x, y);
-            hit = std::string(window.get_rule_rate()) == "2\xC3\x97 faster" &&
+            hit = std::string(window.get_rule_rate()) == "now every bar" &&
                   editor.rules().front().trigger == Trigger::Bar;
         }
     }
@@ -2163,8 +2165,7 @@ TEST_CASE("a trigger sends a note on and a real note off, from one rule", "[ui][
     editor.pickSlotKind(1, static_cast<int>(GeneratorKind::Fixed));
     editor.setSlotFixed(1, "110");
 
-    // One follow-up: a release, which for a note is a note off on the note that fired.
-    editor.addFollowUp();
+    // One follow-up, which a note arrives with: a release, a note off on the note that fired.
     editor.pickFollowUnit(0, 0); // milliseconds
     editor.setFollowDelay(0, "1");
     REQUIRE(editor.rules().front().followUps.size() == 1);
@@ -2220,7 +2221,6 @@ TEST_CASE("a shuffled note is let go of on the note that was drawn", "[ui][trigg
     editor.pickSlotKind(1, static_cast<int>(GeneratorKind::Fixed));
     editor.setSlotFixed(1, "127");
 
-    editor.addFollowUp();
     editor.pickFollowUnit(0, 0); // milliseconds, so the release comes due without a tempo
     editor.setFollowDelay(0, "1");
 
@@ -3466,6 +3466,7 @@ TEST_CASE("the rate buttons are greyed out on a trigger with no count", "[ui][tr
     editor.add();
     editor.setAddress("/go");
     editor.pickTrigger(indexOf(Trigger::Bar));
+    editor.setEvery(2);
     auto& window = editor.window();
     window.show();
     window.window().dispatch_scale_factor_change_event(1.0f);
@@ -3487,7 +3488,7 @@ TEST_CASE("the rate buttons are greyed out on a trigger with no count", "[ui][tr
     for (float y = 112.0f; y < 170.0f && foundX < 0.0f; y += 6.0f) {
         for (float x = 600.0f; x < 1000.0f && foundX < 0.0f; x += 8.0f) {
             click(x, y);
-            if (std::string(window.get_rule_rate()) == "2× faster" &&
+            if (std::string(window.get_rule_rate()) == "now every bar" &&
                 editor.rules().front().trigger == Trigger::Bar) {
                 foundX = x;
                 foundY = y;
@@ -3498,6 +3499,11 @@ TEST_CASE("the rate buttons are greyed out on a trigger with no count", "[ui][tr
     REQUIRE(foundX >= 0.0f);
     editor.nudgeRate(2.0); // back to as written
     REQUIRE(std::string(window.get_rule_rate()).empty());
+    // On every one it has nothing left to halve, and is off there too.
+    editor.setEvery(1);
+    editor.tick();
+    click(foundX, foundY);
+    CHECK(rig.runner.triggers().rule(0).rate() == 1.0);
 
     editor.pickTrigger(indexOf(Trigger::Downbeat));
     editor.tick();
@@ -4689,8 +4695,7 @@ void buildNoteOff(RulesController& editor) {
     editor.setChannel(3);
     editor.pickSlotKind(0, static_cast<int>(GeneratorKind::Fixed));
     editor.setSlotFixed(0, "60");
-    editor.addFollowUp();
-    editor.pickFollowKind(0, 2); // "MIDI note off", past "release"
+    editor.pickFollowKind(0, 2); // the release it arrives with made "MIDI note off", past "release"
     editor.tick();
     Shown::settle();
 }
@@ -6477,6 +6482,606 @@ TEST_CASE("leaving the cooldown box for another rule keeps that rule's cooldown"
     REQUIRE(editor.selected() == 1);
     CHECK(a() == Approx(0.3));
     CHECK(b() == Approx(0.5));
+}
+
+namespace {
+
+int sendIndexOf(takt4::trigger::Message::Kind kind) {
+    return positionIn(takt4::trigger::kMessageKinds, kind);
+}
+int kindIndexOf(GeneratorKind kind) {
+    return positionIn(takt4::trigger::kGeneratorKinds, kind);
+}
+/// Past a double-click's time, for the press that means it.
+void pastDoubleClick() {
+    std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(60));
+}
+
+} // namespace
+
+TEST_CASE("a number typed into an empty MIDI box and rubbed out again chooses nothing",
+          "[ui][trigger]") {
+    // The box itself commits nothing then, but the last keystroke was kept as "", which the next
+    // action read as 0: TEST sent CC 0, bank select, to every MIDI output, and the rule went on.
+    using takt4::trigger::Message;
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    const auto build = [&] {
+        editor.setRules({});
+        editor.add();
+        editor.pickSend(sendIndexOf(Message::Kind::MidiCc));
+        editor.applyLayout(takt4::settings::MachineSettings{});
+        editor.tick();
+        Shown::settle();
+    };
+    build();
+    const Shown shown(editor, 1200.0f);
+    build();
+    auto& window = editor.window();
+    const auto chosen = [&editor] { return editor.rules().front().numberChosen; };
+    const Spot box = sweep(
+        300.0f, 990.0f, 30.0f, 300.0f, 900.0f, 8.0f,
+        [&](float x, float y) {
+            shown.click(x, y);
+            shown.type("7");
+            shown.enter();
+            return chosen() && std::string(window.get_slots()->row_data(0)->fixed) == "7";
+        },
+        [&] {
+            shown.click(4.0f, 4.0f);
+            build();
+        });
+    INFO("the number box at " << box.x << ", " << box.y);
+    REQUIRE(box.found());
+
+    for (const bool clickedAway : {false, true}) {
+        INFO("clicked away first: " << clickedAway);
+        build();
+        shown.click(box.x, box.y);
+        shown.type("3\b");
+        if (clickedAway) {
+            shown.click(4.0f, 4.0f);
+        }
+        window.invoke_rule_tested();
+        Shown::settle();
+        Shown::settle();
+        CHECK_FALSE(chosen());
+        CHECK(rig.runner.triggers().rule(0).fires() == 0);
+        CHECK(std::string(window.get_status()) == "TEST sends nothing: choose a controller number");
+        window.invoke_rule_duplicated_at(0); // and anything else done after it
+        CHECK_FALSE(chosen());
+    }
+
+    // A list and weights rubbed out: the same.
+    build();
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Shuffle));
+    window.invoke_slot_typed(0, 2, "");
+    window.invoke_slot_values_edited(0, "");
+    CHECK_FALSE(chosen());
+    CHECK(std::string(window.get_status()).find("at least one entry") != std::string::npos);
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Weighted));
+    window.invoke_slot_weights_edited(0, " , ");
+    CHECK_FALSE(chosen());
+    CHECK(std::string(window.get_status()).find("Nothing typed") != std::string::npos);
+}
+
+TEST_CASE("Escape out of one of B's readings throws away what was typed", "[ui][trigger]") {
+    // 95 typed, Escape, and then TEST or another rule: the next action set the 95 on the rule.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
+    const auto build = [&] {
+        editor.setRules({});
+        editor.add();
+        editor.setAddress("/a");
+        editor.setConditionsOn(true);
+        editor.setProbability(0.7);
+        editor.applyLayout(takt4::settings::MachineSettings{});
+        editor.window().set_only_if_folded(false);
+        editor.tick();
+        Shown::settle();
+    };
+    build();
+    const Shown shown(editor, 1200.0f);
+    build();
+    const auto probability = [&editor] { return editor.rules().front().conditions.probability; };
+    const Spot reading = sweep(
+        700.0f, 990.0f, 10.0f, 100.0f, 400.0f, 4.0f,
+        [&](float x, float y) {
+            shown.click(x, y);
+            shown.type("33");
+            shown.enter();
+            return probability() == Approx(0.33);
+        },
+        [&] {
+            shown.click(4.0f, 4.0f);
+            build();
+        });
+    INFO("the probability reading at " << reading.x << ", " << reading.y);
+    REQUIRE(reading.found());
+
+    build();
+    shown.click(reading.x, reading.y);
+    shown.type("95");
+    shown.escape();
+    CHECK_FALSE(rig.runner.panicked()); // it only left the box
+    editor.window().invoke_rule_tested();
+    CHECK(probability() == Approx(0.7));
+    // Typed and not thrown away, TEST takes it, as every action does.
+    shown.click(reading.x, reading.y);
+    shown.type("95");
+    editor.window().invoke_rule_tested();
+    CHECK(probability() == Approx(0.95));
+}
+
+TEST_CASE("a rule's name stays in its box, and goes to no other rule", "[ui][trigger]") {
+    // The box went back to the old name when it was let go of, and the next key typed there put the
+    // old name back on the rule.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    const auto build = [&] {
+        editor.setRules({});
+        editor.add();
+        editor.setAddress("/a");
+        editor.tick();
+        Shown::settle();
+    };
+    build();
+    const Shown shown(editor);
+    build();
+    auto& window = editor.window();
+    const Spot box = sweep(
+        420.0f, 760.0f, 40.0f, 16.0f, 60.0f, 6.0f,
+        [&](float x, float y) {
+            shown.click(x, y);
+            shown.type("Z");
+            shown.enter();
+            return editor.rules().front().name.find('Z') != std::string::npos;
+        },
+        [&] {
+            shown.click(4.0f, 4.0f);
+            build();
+        });
+    INFO("the name box at " << box.x << ", " << box.y);
+    REQUIRE(box.found());
+
+    build();
+    shown.click(box.x, box.y);
+    shown.clearBox();
+    shown.type("Front flash");
+    shown.click(4.0f, 4.0f);
+    Shown::settle();
+    CHECK(editor.rules().front().name == "Front flash");
+    CHECK(std::string(window.get_rule_name()) == "Front flash");
+    CHECK(std::string(window.get_rules()->row_data(0)->name) == "Front flash");
+    shown.click(box.x, box.y);
+    takt4::tests::endOfText(window.window());
+    shown.type("es");
+    shown.enter();
+    CHECK(editor.rules().front().name == "Front flashes");
+
+    // Typed and not entered, then an action: it is taken first, and to this rule.
+    shown.click(box.x, box.y);
+    takt4::tests::endOfText(window.window());
+    shown.type("!");
+    window.invoke_rule_added();
+    Shown::settle();
+    REQUIRE(editor.rules().size() == 2);
+    CHECK(editor.rules()[0].name == "Front flashes!");
+    CHECK(editor.rules()[1].name.find('!') == std::string::npos);
+    CHECK(std::string(window.get_rule_name()) == editor.rules()[1].name);
+
+    // A set loaded under the typing, by a show controller say: the typing goes with its rule.
+    build();
+    shown.click(box.x, box.y);
+    shown.type("half a na");
+    Rule::Config loaded;
+    loaded.id = "loaded";
+    loaded.name = "the loaded one";
+    loaded.address = "/b";
+    editor.setRules({loaded});
+    Shown::settle();
+    shown.click(4.0f, 4.0f);
+    Shown::settle();
+    window.invoke_rule_tested();
+    CHECK(editor.rules().front().name == "the loaded one");
+    // And with the box still held as it loads, the next key is typed into the loaded name.
+    build();
+    shown.click(box.x, box.y);
+    shown.type("half a na");
+    editor.setRules({loaded});
+    Shown::settle();
+    takt4::tests::endOfText(window.window());
+    shown.type("s");
+    shown.enter();
+    CHECK(editor.rules().front().name == "the loaded ones");
+}
+
+TEST_CASE("what cannot go in an address is refused in a slot, and TEST says what it cannot send",
+          "[ui][trigger]") {
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.setTargets(oneOfEach());
+    auto& window = editor.window();
+    const auto said = [&window] { return std::string(window.get_status()); };
+    editor.add();
+    editor.setAddress("/takt4/{name}");
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Fixed));
+    window.invoke_slot_fixed_edited(0, "front-wash");
+    REQUIRE(editor.rules().front().segments[0].fixed.text() == "front-wash");
+    window.invoke_slot_fixed_edited(0, "front wash");
+    CHECK(editor.rules().front().segments[0].fixed.text() == "front-wash");
+    CHECK(said().find("\"front wash\" cannot go in an address") != std::string::npos);
+    CHECK(std::string(window.get_slots()->row_data(0)->fixed) == "front-wash");
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Cycle));
+    window.invoke_slot_values_edited(0, "drums, front wash");
+    CHECK(said().find("\"front wash\"") != std::string::npos);
+    CHECK(editor.rules().front().segments[0].values.empty());
+    // The value beside it takes any text: it is an argument, not part of the address.
+    window.invoke_slot_fixed_edited(1, "front wash");
+    CHECK(editor.rules().front().value.fixed.text() == "front wash");
+
+    // One in a set from a file: the rule fires, and TEST says which of its values never goes out.
+    Rule::Config loaded = editor.rules().front();
+    loaded.segments[0].pool = takt4::trigger::Pool::List;
+    loaded.segments[0].values = {takt4::trigger::Value::ofText("drums"),
+                                 takt4::trigger::Value::ofText("front wash")};
+    editor.setRules({loaded});
+    window.invoke_rule_tested();
+    CHECK(said().find("TEST may send nothing: \"front wash\"") != std::string::npos);
+    // And with nothing else to draw, it says it will not fire, in the list too.
+    loaded.segments[0].values = {takt4::trigger::Value::ofText("front wash")};
+    editor.setRules({loaded});
+    CHECK(std::string(window.get_rules()->row_data(0)->problem).find("\"front wash\"") !=
+          std::string::npos);
+}
+
+TEST_CASE("a slot offers the live values that are any use in it, and the one it is on",
+          "[ui][trigger]") {
+    using takt4::trigger::LiveSource;
+    using takt4::trigger::Message;
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    auto& window = editor.window();
+    const auto offered = [&window](std::size_t slot) {
+        std::vector<std::string> names;
+        const auto model = window.get_slots()->row_data(slot)->live_sources;
+        for (std::size_t i = 0; i < model->row_count(); ++i) {
+            names.emplace_back(*model->row_data(i));
+        }
+        return names;
+    };
+    const auto on = [&](std::size_t slot) {
+        return offered(
+            slot)[static_cast<std::size_t>(window.get_slots()->row_data(slot)->live_index)];
+    };
+    editor.add();
+    editor.setAddress("/a");
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Live));
+    CHECK(offered(0).size() == takt4::trigger::kLiveSources.size()); // OSC carries anything
+    CHECK(on(0) == "BPM");
+    CHECK(std::string(window.get_slots()->row_data(0)->whole) == "is 0 to 1");
+
+    window.invoke_send_picked(sendIndexOf(Message::Kind::MidiCc));
+    // On BPM still, from before: shown, or the box would be empty over a rule sending 127.
+    CHECK(on(1) == "BPM");
+    window.invoke_slot_kind_picked(1, kindIndexOf(GeneratorKind::Fixed));
+    window.invoke_slot_kind_picked(1, kindIndexOf(GeneratorKind::Live));
+    CHECK(on(1) == "BPM normalised"); // not the tempo itself, which no controller reaches
+    CHECK(offered(1) == std::vector<std::string>{"BPM normalised", "beat in bar", "confidence",
+                                                 "meter", "intensity"});
+    CHECK(std::string(window.get_slots()->row_data(1)->whole) == "is 0 to 127");
+    // And the entry picked is the one shown at that place.
+    window.invoke_slot_live_picked(1, 2);
+    CHECK(editor.rules().front().value.source == LiveSource::Confidence);
+    CHECK(on(1) == "confidence");
+    // The same list, not another like it: a row handed a new one on every redraw shuts it.
+    const auto before = window.get_slots()->row_data(1)->live_sources;
+    editor.tick();
+    window.invoke_slot_live_picked(1, 0);
+    CHECK(window.get_slots()->row_data(1)->live_sources == before);
+}
+
+TEST_CASE("a kind, a trigger or an effect just picked starts on something that works",
+          "[ui][trigger]") {
+    using takt4::trigger::Message;
+    using takt4::trigger::Value;
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    auto& window = editor.window();
+    const auto rule = [&editor]() -> const Rule::Config& { return editor.rules().front(); };
+    const auto fresh = [&](Message::Kind kind) {
+        editor.setRules({});
+        editor.add();
+        window.invoke_send_picked(sendIndexOf(kind));
+    };
+
+    SECTION("a euclidean pattern is a pattern") {
+        fresh(Message::Kind::Osc);
+        window.invoke_trigger_picked(indexOf(Trigger::Euclid));
+        CHECK(rule().every == 8);
+        CHECK(rule().pulses == 3);
+        // One already typed is kept.
+        window.invoke_every_changed(16);
+        window.invoke_pulses_changed(5);
+        window.invoke_trigger_picked(indexOf(Trigger::Beat));
+        window.invoke_trigger_picked(indexOf(Trigger::Euclid));
+        CHECK(rule().every == 16);
+        CHECK(rule().pulses == 5);
+    }
+    SECTION("a strobe blinks more than once, and a fade after it does not") {
+        fresh(Message::Kind::Dmx);
+        window.invoke_effect_picked(
+            positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Strobe));
+        CHECK(rule().dmx.cycles == 4.0);
+        window.invoke_effect_picked(
+            positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Path));
+        CHECK(rule().dmx.cycles == 1.0);
+        window.invoke_effect_cycles_edited("3"); // the operator's own
+        window.invoke_effect_picked(
+            positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Strobe));
+        CHECK(rule().dmx.cycles == 3.0);
+    }
+    SECTION("a ramp or a shuffle covers what the slot carries") {
+        struct Case {
+            Message::Kind kind;
+            std::size_t slot;
+            int low;
+            int high;
+        };
+        for (const Case& one :
+             {Case{Message::Kind::MidiNote, 1, 1, 127}, Case{Message::Kind::MidiCc, 1, 0, 127},
+              Case{Message::Kind::MidiPitchBend, 0, 0, 16383},
+              Case{Message::Kind::Dmx, 0, 0, 255}}) {
+            for (const GeneratorKind picked :
+                 {GeneratorKind::Ramp, GeneratorKind::Shuffle, GeneratorKind::Random}) {
+                INFO(takt4::trigger::labelOf(one.kind) << ", " << takt4::trigger::labelOf(picked));
+                fresh(one.kind);
+                if (one.kind == Message::Kind::Dmx) {
+                    window.invoke_effect_picked(
+                        positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Level));
+                }
+                window.invoke_slot_kind_picked(static_cast<int>(one.slot), kindIndexOf(picked));
+                const auto row = *window.get_slots()->row_data(one.slot);
+                // A shuffle holds every value it draws, 4096 at most: of a bend, those around rest.
+                const bool part =
+                    one.kind == Message::Kind::MidiPitchBend && picked == GeneratorKind::Shuffle;
+                CHECK(row.low == (part ? 6144 : one.low));
+                CHECK(row.high == (part ? 10239 : one.high));
+            }
+        }
+    }
+    SECTION("weights start from what the slot had") {
+        const auto weights = [&window](std::size_t slot) {
+            return std::string(window.get_slots()->row_data(slot)->weights);
+        };
+        const int weighted = kindIndexOf(GeneratorKind::Weighted);
+        fresh(Message::Kind::Osc);
+        window.invoke_slot_fixed_edited(0, "5");
+        window.invoke_slot_kind_picked(0, weighted);
+        CHECK(weights(0) == "5:1");
+        fresh(Message::Kind::MidiNote);
+        window.invoke_slot_kind_picked(1, weighted);
+        CHECK(weights(1) == "100:1"); // the velocity it had, and not 0, which is a note off
+        // A number nobody has chosen is still not chosen.
+        window.invoke_slot_kind_picked(0, weighted);
+        CHECK_FALSE(rule().numberChosen);
+        CHECK(rule().number.choices.empty());
+        // A list, then a range.
+        fresh(Message::Kind::MidiCc);
+        window.invoke_slot_kind_picked(1, kindIndexOf(GeneratorKind::Cycle));
+        window.invoke_slot_values_edited(1, "10, 20");
+        window.invoke_slot_kind_picked(1, weighted);
+        CHECK(weights(1) == "10:1, 20:1");
+        fresh(Message::Kind::MidiCc);
+        window.invoke_slot_kind_picked(1, kindIndexOf(GeneratorKind::Shuffle));
+        window.invoke_slot_kind_picked(1, weighted);
+        CHECK(weights(1) == "0:1, 127:1");
+        // A color, which nothing but a color can seed.
+        fresh(Message::Kind::Dmx);
+        window.invoke_effect_picked(
+            positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Color));
+        window.invoke_slot_fixed_edited(0, "#ff2040");
+        window.invoke_slot_kind_picked(
+            0, positionIn(takt4::trigger::kColorGeneratorKinds, GeneratorKind::Weighted));
+        CHECK(weights(0) == "#ff2040:1");
+    }
+    SECTION("a note is let go of a beat later, and nothing else is") {
+        fresh(Message::Kind::MidiNote);
+        REQUIRE(rule().followUps.size() == 1);
+        CHECK_FALSE(rule().followUps[0].kind.has_value());
+        CHECK(rule().followUps[0].unit == DelayUnit::Beats);
+        CHECK(rule().followUps[0].delayBeats == 1.0);
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiCc)); // tried, and another
+        CHECK(rule().followUps.empty());
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiNote));
+        window.invoke_follow_delay_edited(0, "2"); // touched, so it is the operator's
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiCc));
+        CHECK(rule().followUps.size() == 1);
+        // Taken away, D says what that means.
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiNote));
+        window.invoke_follow_up_removed(0);
+        REQUIRE(rule().followUps.empty());
+        CHECK(std::string(window.get_then_summary()).find("stays on until stop") !=
+              std::string::npos);
+    }
+}
+
+TEST_CASE("a number past what the slot carries is refused, and says what it takes",
+          "[ui][trigger]") {
+    // A note range 100 - 200 was taken without a word and sent note 127 three times in four.
+    using takt4::trigger::Message;
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    auto& window = editor.window();
+    const auto said = [&window] { return std::string(window.get_status()); };
+    const auto rule = [&editor]() -> const Rule::Config& { return editor.rules().front(); };
+    editor.add();
+    window.invoke_send_picked(sendIndexOf(Message::Kind::MidiNote));
+    window.invoke_slot_fixed_edited(0, "60");
+    window.invoke_slot_fixed_edited(1, "90");
+    window.invoke_slot_fixed_edited(1, "200");
+    CHECK(rule().value.fixed.asInt() == 90);
+    CHECK(said() == "200 cannot be sent: a velocity is a whole number from 0 to 127.");
+    window.invoke_slot_fixed_edited(1, "0.5"); // which went out as 1
+    CHECK(rule().value.fixed.asInt() == 90);
+    window.invoke_slot_fixed_edited(0, "-1");
+    CHECK(rule().number.fixed.asInt() == 60);
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Shuffle));
+    window.invoke_slot_range_edited(0, "36 - 43");
+    window.invoke_slot_range_edited(0, "100 - 200");
+    CHECK(rule().number.low == 36);
+    CHECK(rule().number.high == 43);
+    CHECK(said().find("a note number is a whole number from 0 to 127") != std::string::npos);
+    window.invoke_slot_values_edited(0, "36, 38, 300");
+    CHECK(said().find("300") != std::string::npos);
+    CHECK(rule().number.pool == takt4::trigger::Pool::Range);
+    window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Weighted));
+    window.invoke_slot_weights_edited(0, "36:1, 300:2");
+    CHECK(said().find("300") != std::string::npos);
+
+    // What each kind carries: a bend's is its own, and OSC's is anything.
+    window.invoke_send_picked(sendIndexOf(Message::Kind::MidiPitchBend));
+    window.invoke_slot_fixed_edited(0, "12000");
+    CHECK(rule().value.fixed.asInt() == 12000);
+    window.invoke_send_picked(sendIndexOf(Message::Kind::Osc));
+    editor.setAddress("/a");
+    window.invoke_slot_fixed_edited(0, "-70000.5");
+    CHECK(rule().value.fixed.asFloat() == Approx(-70000.5f));
+    window.invoke_send_picked(sendIndexOf(Message::Kind::Dmx));
+    window.invoke_effect_picked(
+        positionIn(takt4::dmx::kEffectKinds, takt4::dmx::EffectKind::Position));
+    window.invoke_slot_fixed_edited(0, "50");
+    window.invoke_slot_fixed_edited(0, "150");
+    CHECK(rule().dmx.pan.fixed.asInt() == 50);
+    CHECK(said() == "150 cannot be sent: a pan is a whole number from 0 to 100.");
+
+    // A release's velocity, and a wait longer than takt4 keeps.
+    window.invoke_send_picked(sendIndexOf(Message::Kind::MidiNote));
+    window.invoke_follow_up_added();
+    window.invoke_follow_value_edited(0, "64");
+    window.invoke_follow_value_edited(0, "300");
+    CHECK(rule().followUps[0].value.asInt() == 64);
+    window.invoke_follow_unit_picked(0, positionIn(takt4::trigger::kDelayUnits, DelayUnit::Bars));
+    window.invoke_follow_delay_edited(0, "8");
+    window.invoke_follow_delay_edited(0, "1000");
+    CHECK(rule().followUps[0].delayBeats == 8.0);
+    CHECK(said() == "1000 bars is longer than takt4 waits: 5 minutes at most.");
+    window.invoke_delay_toggled(true);
+    window.invoke_delay_unit_picked(
+        positionIn(takt4::trigger::kDelayUnits, DelayUnit::Milliseconds));
+    window.invoke_delay_edited("300000");
+    window.invoke_delay_edited("300001");
+    CHECK(rule().delaySeconds == Approx(300.0));
+}
+
+TEST_CASE("the halve button stops at every one, and a pattern is drawn as it plays",
+          "[ui][trigger]") {
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    auto& window = editor.window();
+    editor.add();
+    editor.setAddress("/a");
+    window.invoke_trigger_picked(indexOf(Trigger::Bar));
+    CHECK_FALSE(window.get_can_halve()); // a new rule: every bar
+    window.invoke_every_changed(4);
+    CHECK(window.get_can_halve());
+    window.invoke_rule_rate_changed(0.5f);
+    CHECK(std::string(window.get_rule_rate()) == "now every 2 bars");
+    window.invoke_rule_rate_changed(0.5f);
+    CHECK(std::string(window.get_rule_rate()) == "now every bar");
+    CHECK_FALSE(window.get_can_halve());
+    window.invoke_rule_rate_changed(0.5f); // from a control surface, where nothing is off
+    window.invoke_rule_rate_changed(2.0f);
+    CHECK(std::string(window.get_rule_rate()) == "now every 2 bars");
+    CHECK(rig.runner.triggers().rule(0).effectiveEvery() == 2);
+    // The count typed under a rate: what it comes to, at once.
+    window.invoke_every_changed(8);
+    CHECK(std::string(window.get_rule_rate()) == "now every 4 bars");
+
+    window.invoke_rule_rate_changed(2.0f);
+    window.invoke_trigger_picked(indexOf(Trigger::Euclid));
+    window.invoke_pulses_changed(3);
+    REQUIRE(editor.rules().front().every == 8);
+    CHECK(std::string(window.get_euclid_pattern()) == "x..x..x.");
+    window.invoke_rule_rate_changed(0.5f);
+    CHECK(std::string(window.get_euclid_pattern()) == "x.xx");
+    CHECK(std::string(window.get_rule_rate()) == "now 3 in 4");
+}
+
+TEST_CASE("a rule's x over several picked rules asks before it takes them all", "[ui][trigger]") {
+    // Every rule of a preset arrives picked: "clips on 3 layers" added, x pressed on the one that
+    // was not wanted, and all three went, with no way back.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    auto& window = editor.window();
+    const Shown shown(editor);
+    const auto armed = [&window](std::size_t row) {
+        return window.get_rules()->row_data(row)->armed;
+    };
+    const auto rig3 = [&] {
+        editor.setRules({});
+        editor.setTargets(oneOfEach()); // or each row says why it reaches nothing, and is taller
+        window.invoke_rig_added(1);
+        editor.tick();
+        Shown::settle();
+        REQUIRE(editor.rules().size() == 3);
+    };
+    rig3();
+    // The second row's x, under its row: found with one rule picked, where one press deletes.
+    const Spot cross = sweep(
+        200.0f, 300.0f, 4.0f, 130.0f, 150.0f, 6.0f,
+        [&](float x, float y) {
+            window.invoke_rule_picked(1);
+            pastDoubleClick();
+            shown.click(x, y);
+            return editor.rules().size() == 2;
+        },
+        [&] { rig3(); });
+    INFO("the second row's x at " << cross.x << ", " << cross.y);
+    REQUIRE(cross.found());
+
+    rig3();
+    pastDoubleClick();
+    shown.click(cross.x, cross.y);
+    CHECK(editor.rules().size() == 3);
+    CHECK(armed(1));
+    CHECK_FALSE(armed(0));
+    CHECK(std::string(window.get_status()).find("delete all 3 picked triggers") !=
+          std::string::npos);
+    shown.click(cross.x, cross.y); // the second click of a double-click
+    CHECK(editor.rules().size() == 3);
+
+    SECTION("the press after it deletes them") {
+        pastDoubleClick();
+        shown.click(cross.x, cross.y);
+        CHECK(editor.rules().empty());
+    }
+    SECTION("the row clicked first is the one that goes") {
+        const std::string gone = editor.rules()[1].id;
+        shown.click(120.0f, cross.y);
+        CHECK_FALSE(armed(1));
+        CHECK(std::string(window.get_status()).empty());
+        pastDoubleClick();
+        shown.click(cross.x, cross.y);
+        REQUIRE(editor.rules().size() == 2);
+        CHECK(editor.rules()[0].id != gone);
+        CHECK(editor.rules()[1].id != gone);
+    }
+    SECTION("anything else touched lets go of it") {
+        for (const auto& [x, y] : {std::pair{4.0f, 4.0f}, std::pair{600.0f, 34.0f}}) {
+            INFO("clicked " << x << ", " << y);
+            shown.click(4.0f, 4.0f);
+            pastDoubleClick();
+            shown.click(cross.x, cross.y);
+            REQUIRE(armed(1));
+            shown.click(x, y);
+            CHECK_FALSE(armed(1));
+            pastDoubleClick();
+            shown.click(cross.x, cross.y);
+            CHECK(editor.rules().size() == 3);
+        }
+    }
 }
 
 TEST_CASE("a number typed into B's reading goes to its own rule when another is clicked",

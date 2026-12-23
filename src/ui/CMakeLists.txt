@@ -52,6 +52,7 @@ endif()
 add_library(takt4_ui STATIC
   app.cpp
   app.hpp
+  armed.hpp
   crash_report.cpp
   crash_report.hpp
   delete_guard.cpp

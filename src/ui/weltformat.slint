@@ -235,12 +235,26 @@ export component Keycap inherits Rectangle {
 ///
 /// A click takes the keyboard to a `FocusSink` before it does anything, which is what makes a
 /// text box being typed into let go and commit (see `FocusSink`).
+/// **Something was touched.** Every control here says so as it is pressed, stepped or typed into, and
+/// so does a window's background, before it says what for. It is how a button waiting for a second
+/// press is let go of by anything else done in its window, without forty callbacks each remembering
+/// to; a button that is asking (`Btn.asks`) leaves it out, or its own second press would let go of it.
+export global Hands {
+    callback touched();
+    /// A box was let go of with nothing entered: Escape put back what it held, or what was typed was
+    /// rubbed out to it again. `text` is what stood in it — whoever keeps what is typed as it is
+    /// typed, for its next action to commit, has that to forget.
+    callback dropped(text: string);
+}
+
 export component Btn inherits Rectangle {
     in property <string> text;
     in property <bool> enabled: true;
     in property <bool> primary;
     in property <bool> active;
     in property <bool> danger;
+    /// It does what it says on a second press: see `Hands`.
+    in property <bool> asks;
     /// The key that does the same thing, drawn as a keycap after the label.
     in property <string> hint;
     /// What a screen reader says it is, where the label is a mark: "add a fixture" for "+",
@@ -341,6 +355,9 @@ export component Btn inherits Rectangle {
             // (`RulesController::commitTyping`, `FixturesController::commitDrafts`,
             // `WindowController::applyDrafts`).
             sink.take();
+            if (!root.asks) {
+                Hands.touched();
+            }
             root.clicked();
         }
     }
@@ -381,6 +398,7 @@ export component FoldArrow inherits Rectangle {
     touch := TouchArea {
         clicked => {
             sink.take();
+            Hands.touched();
             root.clicked();
         }
     }
@@ -477,6 +495,7 @@ export component Tick inherits Rectangle {
         focus-on-tab-navigation: false;
         key-pressed(event) => {
             if (event.text == " " && root.usable && !event.repeat) {
+                Hands.touched();
                 root.toggled(!root.checked);
                 return accept;
             }
@@ -488,6 +507,7 @@ export component Tick inherits Rectangle {
         enabled: root.usable;
         clicked => {
             keyboard.focus();
+            Hands.touched();
             root.toggled(!root.checked);
         }
     }
@@ -635,7 +655,18 @@ export component Pick inherits Rectangle {
         mouse-cursor: pointer;
         clicked => {
             keyboard.focus();
+            Hands.touched();
             root.show-list();
+        }
+    }
+
+    private property <bool> left-behind;
+    Timer {
+        interval: 10ms;
+        running: root.left-behind;
+        triggered => {
+            root.left-behind = false;
+            list.close();
         }
     }
 
@@ -672,6 +703,15 @@ export component Pick inherits Rectangle {
         }
 
         list-keys := FocusScope {
+            // **A list left open in a window left behind is closed.** The operator opened it and went to
+            // another program, and it stayed open there, holding off everything that would rewrite
+            // what it lists: every change from a show controller, refused as busy until somebody came
+            // back. A moment later rather than here, inside Slint's own telling of the focus.
+            focus-lost(reason) => {
+                if (reason == FocusReason.window-activation) {
+                    root.left-behind = true;
+                }
+            }
             // The entry lit, kept in sight as the keys move it.
             function reveal() {
                 if (root.lit * root.item-height + scroller.content-y < 0) {
@@ -903,6 +943,13 @@ export component Entry inherits Rectangle {
             input.text = root.value;
         }
     }
+    /// Moved on when what the box is about is another thing altogether — a set loaded under it. What
+    /// was being typed was for the old one, and goes; the next key is typed into what is here now.
+    in property <int> about;
+    changed about => {
+        input.text = root.value;
+        root.typed-in = false;
+    }
 
     // Under everything, so a click on the box's padding still reaches the text.
     hover := TouchArea {
@@ -968,6 +1015,8 @@ export component Entry inherits Rectangle {
                 sink.take();
                 if (root.typed-in && self.text != root.value) {
                     root.committed(self.text);
+                } else if (root.typed-in) {
+                    Hands.dropped(self.text);
                 }
                 root.typed-in = false;
                 root.finished();
@@ -976,7 +1025,13 @@ export component Entry inherits Rectangle {
             key-pressed(event) => {
                 if (event.text == Key.Escape) {
                     root.reverting = root.revert-on-escape;
+                    if (root.reverting) {
+                        Hands.dropped(self.text);
+                    }
                     root.escaped();
+                    if (root.reverting) {
+                        Hands.dropped(root.value); // what a `Count` tells its owner on the way out
+                    }
                     sink.take();
                     return accept;
                 }
@@ -991,7 +1046,9 @@ export component Entry inherits Rectangle {
                 return reject;
             }
             changed has-focus => {
-                if (!self.has-focus) {
+                if (self.has-focus) {
+                    Hands.touched();
+                } else {
                     if (root.entered) {
                         root.entered = false;
                     } else if (root.reverting) {
@@ -1000,6 +1057,8 @@ export component Entry inherits Rectangle {
                     } else {
                         if (root.typed-in && self.text != root.value) {
                             root.committed(self.text);
+                        } else if (root.typed-in) {
+                            Hands.dropped(self.text);
                         }
                         root.finished();
                     }
@@ -1065,6 +1124,7 @@ export component Count inherits Rectangle {
         let from = root.number(box.shown) ? round(box.shown.to-float()) : root.value;
         let stepped = max(root.minimum, min(root.maximum, from + by));
         if (stepped != root.value) {
+            Hands.touched();
             // Said as typed first, then entered: a step is a keystroke that commits itself.
             root.typed(stepped);
             root.edited(stepped);
@@ -1261,6 +1321,7 @@ export component Track inherits Rectangle {
         let stepped = root.step > 0 ? round((v - root.minimum) / root.step) * root.step + root.minimum : v;
         let clamped = clamp(stepped, root.minimum, root.maximum);
         if (clamped != root.value) {
+            Hands.touched();
             root.moved(clamped);
         }
     }
@@ -1479,6 +1540,7 @@ export component SpanTrack inherits Rectangle {
     }
 
     function send(end: int, v: float) {
+        Hands.touched();
         let stepped = root.step > 0 ? round((v - root.minimum) / root.step) * root.step + root.minimum : v;
         if (end == 1) {
             let clamped = clamp(stepped, root.minimum, root.asked-high - root.least-span);

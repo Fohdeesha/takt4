@@ -637,7 +637,9 @@ TEST_CASE("a settings file from a newer takt4 is read, and not saved over", "[se
         startup.notice.find("settings.json is from a newer takt4, so changes here are not saved by "
                             "themselves.") == 0);
     CHECK(startup.notice.find("settings format 6") != std::string::npos);
-    CHECK(startup.notice.find("EXPORT") != std::string::npos);
+    CHECK(startup.notice.find("SAVE saves them, and keeps that file beside the new one") !=
+          std::string::npos);
+    CHECK_FALSE(startup.bytes); // nothing known of it, so a SAVE does keep it
     CHECK(readBytes(file) == newer);
     // The copy kept at a good start is the file as it is, unknown fields and all.
     CHECK(readBytes(takt4::settings::backupFile(file)) == newer);

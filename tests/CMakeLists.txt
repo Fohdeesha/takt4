@@ -81,6 +81,7 @@ add_executable(takt4_tests
   output/transports_test.cpp
   remote/remote_test.cpp
   rt/alloc_guard_test.cpp
+  settings/keeper_test.cpp
   settings/presets_test.cpp
   settings/rule_json_test.cpp
   settings/settings_test.cpp
@@ -281,6 +282,7 @@ if(TAKT4_BUILD_UI)
     ui/refused_frame_test.cpp
     ui/file_dialog_test.cpp
     ui/fixtures_test.cpp
+    ui/armed_test.cpp
     ui/import_test.cpp
     ui/input_session_test.cpp
     ui/main.cpp

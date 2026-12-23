@@ -217,14 +217,27 @@ std::string spellWeights(const std::vector<trigger::WeightedChoice>& choices) {
     return text;
 }
 
-std::string describeRate(double factor) {
-    if (factor == 1.0) {
+std::uint32_t steppedEvery(const Rule::Config& rule, double rate) {
+    // `Rule::effectiveEvery`, for a rule only this side holds.
+    trigger::Rule live(rule);
+    live.setRate(rate);
+    return live.effectiveEvery();
+}
+
+std::string describeRate(const Rule::Config& rule, double rate) {
+    if (!trigger::takesEvery(rule.trigger)) {
         return {};
     }
-    if (factor > 1.0) {
-        return spellNumber(factor) + "× slower";
+    const std::uint32_t now = steppedEvery(rule, rate);
+    if (now == std::max<std::uint32_t>(1, rule.every)) {
+        return {}; // a ÷2 on every one is every one
     }
-    return spellNumber(1.0 / factor) + "× faster";
+    if (rule.trigger == trigger::Trigger::Euclid) {
+        return "now " + std::to_string(rule.pulses) + " in " + std::to_string(now);
+    }
+    const char* const one = rule.trigger == trigger::Trigger::Bar ? "bar" : "beat";
+    return now == 1 ? std::string("now every ") + one
+                    : "now every " + std::to_string(now) + " " + one + "s";
 }
 
 std::string join(const std::vector<std::string>& names) {
@@ -459,11 +472,11 @@ std::string describeFollowUp(const trigger::FollowUp& entry, const Rule::Config&
     return "the same address";
 }
 
-std::string spellEuclid(const Rule::Config& rule) {
+std::string spellEuclid(const Rule::Config& rule, double rate) {
     if (!trigger::takesPulses(rule.trigger)) {
         return {};
     }
-    const std::uint32_t steps = std::max<std::uint32_t>(1, rule.every);
+    const std::uint32_t steps = steppedEvery(rule, rate);
     if (steps > 64) {
         return std::to_string(rule.pulses) + " in " + std::to_string(steps);
     }
@@ -476,6 +489,15 @@ std::string spellEuclid(const Rule::Config& rule) {
 }
 
 namespace {
+
+/// Whether a wait of `amount` beats or bars can come to more than takt4 waits at a tempo people
+/// play at (`trigger::kMaxFireDelaySeconds`): at 60 BPM, a beat a second.
+bool longerThanAWait(trigger::DelayUnit unit, double amount) {
+    const double beats = unit == trigger::DelayUnit::Bars    ? amount * 4.0
+                         : unit == trigger::DelayUnit::Beats ? amount
+                                                             : 0.0;
+    return beats > trigger::kMaxFireDelaySeconds;
+}
 
 /// "4 bars", "1 beat": a count and its unit, singular where it is one.
 std::string counted(double count, const char* one, const char* many) {
@@ -520,6 +542,9 @@ std::string describeWhen(const Rule::Config& rule, double rate) {
     case trigger::Trigger::Downbeat:
         text = "every downbeat";
         break;
+    case trigger::Trigger::LockDownbeat:
+        text = "once after each lock, on its first beat 1";
+        break;
     case trigger::Trigger::Euclid:
         text = std::to_string(rule.pulses) + " in " + counted(every, "beat", "beats") + " · " +
                spellEuclid(rule);
@@ -543,13 +568,16 @@ std::string describeWhen(const Rule::Config& rule, double rate) {
                     : std::string("no limit"));
         break;
     }
-    if (trigger::takesEvery(rule.trigger) && rate != 1.0) {
-        text += " · " + describeRate(rate);
+    if (const std::string now = describeRate(rule, rate); !now.empty()) {
+        text += " · " + now;
         // Every beat, made every 2 by a live rate: which two is the beat of the bar the words
         // above leave out when every is 1 (`Rule::effectiveEvery`, `TriggerEngine::beatSatisfies`).
-        const double scaled = std::clamp(std::round(every * rate), 1.0, 65536.0);
-        if (rule.trigger == trigger::Trigger::Beat && every == 1 && scaled > 1.0) {
-            text += ", from beat " + beat + " of the bar";
+        if (rule.trigger == trigger::Trigger::Beat && every == 1) {
+            text += " from beat " + beat + " of the bar";
+        }
+        // And what a pattern's fewer or more steps sound like: the same hits, another rhythm.
+        if (rule.trigger == trigger::Trigger::Euclid) {
+            text += " · " + spellEuclid(rule, rate);
         }
     }
     // And the wait, in the unit it was set in: "sent 0.5 beats later", "sent 120 ms later".
@@ -560,7 +588,8 @@ std::string describeWhen(const Rule::Config& rule, double rate) {
                  : rule.delayUnit == trigger::DelayUnit::Bars
                      ? counted(rule.delayBeats, "bar", "bars")
                      : counted(rule.delayBeats, "beat", "beats")) +
-                " later";
+                " later" +
+                (longerThanAWait(rule.delayUnit, rule.delayBeats) ? ", 5 minutes at most" : "");
     }
     return text;
 }
@@ -638,8 +667,15 @@ std::string describeSend(const Rule::Config& rule, const std::vector<output::Out
 }
 
 std::string describeThen(const Rule::Config& rule) {
+    // **A note is held until something lets go of it**, and a rule with no release never does.
+    const bool held =
+        rule.sendKind == trigger::Message::Kind::MidiNote &&
+        std::none_of(rule.followUps.begin(), rule.followUps.end(), [](const trigger::FollowUp& f) {
+            return !f.kind || *f.kind == trigger::Message::Kind::MidiNoteOff;
+        });
     if (rule.followUps.empty()) {
-        return "nothing — this trigger sends once and is done";
+        return held ? "nothing — the note stays on until stop: + adds a release"
+                    : "nothing — this trigger sends once and is done";
     }
     std::string text;
     for (const trigger::FollowUp& entry : rule.followUps) {
@@ -679,6 +715,12 @@ std::string describeThen(const Rule::Config& rule) {
         }
         text += text.empty() ? "" : " · ";
         text += what + " after " + when;
+        if (longerThanAWait(entry.unit, entry.delayBeats)) {
+            text += ", 5 minutes at most";
+        }
+    }
+    if (held) {
+        text += " · the note stays on until stop";
     }
     return text;
 }

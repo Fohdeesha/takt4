@@ -85,32 +85,67 @@ std::size_t addProfile(std::vector<FixtureProfile>& library, FixtureProfile inco
     return library.size() - 1;
 }
 
-std::vector<std::string> replaceProfile(std::vector<FixtureProfile>& library, std::size_t index,
-                                        FixtureProfile incoming, std::vector<dmx::Fixture>& patch) {
-    std::vector<std::string> unlinked;
+Replaced replaceProfile(std::vector<FixtureProfile>& library, std::size_t index,
+                        FixtureProfile incoming, std::vector<dmx::Fixture>& patch) {
+    Replaced out;
     if (index >= library.size()) {
-        return unlinked;
+        return out;
     }
     incoming.id = library[index].id;
     incoming.digest = digestOf(incoming);
-    library[index] = std::move(incoming);
+    const FixtureProfile before = std::exchange(library[index], std::move(incoming));
     const FixtureProfile& profile = library[index];
     for (dmx::Fixture& fixture : patch) {
         if (fixture.profile.id != profile.id) {
             continue;
         }
         const ProfileMode* mode = findMode(profile, fixture.profile.mode);
+        const ProfileMode* was = findMode(before, fixture.profile.mode);
         const std::size_t shape = shapeOf(fixture);
         const int part = fixture.profile.part;
-        if (mode != nullptr && mode->importable() && mode->parts.size() == shape && part >= 1 &&
-            static_cast<std::size_t>(part) <= shape) {
-            applyMode(fixture, profile, *mode, part);
-        } else {
+        if (mode == nullptr || !mode->importable() || mode->parts.size() != shape || part < 1 ||
+            static_cast<std::size_t>(part) > shape) {
             fixture.profile = dmx::Fixture::ProfileLink{};
-            unlinked.push_back(fixture.name);
+            out.unlinked.push_back(fixture.name);
+            continue;
+        }
+        const dmx::Fixture as = fixture;
+        applyMode(fixture, profile, *mode, part);
+        if (was == nullptr || static_cast<std::size_t>(part) > was->parts.size()) {
+            continue;
+        }
+        // Only against the file it was made from: a channel map edited past recognition is one
+        // whose places say nothing about the new file's.
+        const std::vector<ProfileChannel>& then = was->parts[static_cast<std::size_t>(part - 1)];
+        const std::vector<ProfileChannel>& now = mode->parts[static_cast<std::size_t>(part - 1)];
+        if (then.size() != as.channels.size()) {
+            continue;
+        }
+        bool lost = false;
+        for (std::size_t i = 0; i < then.size(); ++i) {
+            const std::uint8_t parked = i < as.parked.size() ? as.parked[i] : std::uint8_t{0};
+            const bool level = parked != then[i].parked;
+            const bool role = as.channels[i] != then[i].role;
+            if (!level && !role) {
+                continue;
+            }
+            if (i >= now.size() || now[i].label != then[i].label) {
+                lost = true;
+                continue;
+            }
+            if (level) {
+                fixture.parked[i] = parked;
+            }
+            if (role) {
+                fixture.channels[i] = as.channels[i];
+            }
+            out.kept += (level ? 1U : 0U) + (role ? 1U : 0U);
+        }
+        if (lost) {
+            out.lost.push_back(fixture.name);
         }
     }
-    return unlinked;
+    return out;
 }
 
 std::string displayName(const std::vector<FixtureProfile>& library, const FixtureProfile& profile) {

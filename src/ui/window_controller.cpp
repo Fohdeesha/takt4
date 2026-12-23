@@ -11,6 +11,7 @@
 #include "core/dmx/artnet_packet.hpp"
 #include "core/engine/beat_engine.hpp"
 #include "core/engine/control.hpp"
+#include "core/io/atomic_file.hpp"
 #include "core/io/utf8.hpp"
 #include "core/output/midi_ports.hpp"
 #include "core/sandbox.hpp"
@@ -259,6 +260,9 @@ std::vector<std::string_view> splitTargets(std::string_view text) {
 /// destination that has a conventional answer, where the host does not.
 constexpr std::uint16_t kNewTargetPort = 9000;
 
+/// How long SAVE waits for the file system before the window goes on without it.
+constexpr std::chrono::milliseconds kSaveByHand{1500};
+
 /// How long between looks for an input that is not there, while stopped (`lookForMissingInput`).
 constexpr double kLookSeconds = 30.0;
 
@@ -375,6 +379,40 @@ std::string addressOf(const OutputRow& row, const std::vector<std::string>& midi
     // Every node is fed every universe the patch uses since 2026-09-25: a node sends on the
     // universes it is set up for and ignores the rest, so there is no list to ask for.
     return artnet ? "artnet " + where : where;
+}
+
+/// What keeps a row from being an output, in a few words: "70o0" is not a port, no MIDI device
+/// picked.
+std::string rowTrouble(const OutputRow& row) {
+    if (row.kind_index == static_cast<int>(output::OutputTarget::Kind::Midi) ||
+        row.kind_index == static_cast<int>(output::OutputTarget::Kind::MidiClock)) {
+        return "no MIDI device is picked";
+    }
+    const std::string host(trim(std::string_view(row.host)));
+    const std::string port(trim(std::string_view(row.port)));
+    if (host.empty()) {
+        return "no address is typed";
+    }
+    int number = 0;
+    const auto [end, error] = std::from_chars(port.data(), port.data() + port.size(), number);
+    if (!port.empty() && (error != std::errc{} || end != port.data() + port.size() || number < 1 ||
+                          number > 65535)) {
+        return "\"" + port + "\" is not a port (1 to 65535)";
+    }
+    return "\"" + std::string(row.address) + "\" is not an address";
+}
+
+/// Where an output sends, as an operator would say it: "10.0.0.5:7000", or the MIDI device's name.
+std::string whereTo(const output::OutputTarget& target) {
+    switch (target.kind) {
+    case output::OutputTarget::Kind::Midi:
+    case output::OutputTarget::Kind::MidiClock:
+        return target.device;
+    case output::OutputTarget::Kind::Link:
+        return "Link";
+    default:
+        return target.host + ":" + std::to_string(target.port);
+    }
 }
 
 /// A whole destination back into the fields that edit it, as far as the text allows.
@@ -588,6 +626,7 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
     for (const output::OutputTarget& target : settings.preset.outputs) {
         targetDrafts_.push_back(rowOf(target, deviceNames_));
     }
+    appliedTargets_ = settings.preset.outputs;
     publishTargetRows();
 
     // A pick from the pickers is the operator's choice, which is what makes it the one saved
@@ -681,6 +720,17 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
                           });
     });
     window_->on_import_settings([this] {
+        // **A show that is saved nowhere else is not replaced by one press.** A second within a few
+        // seconds is the one that means it; anything else done meanwhile lets go of the first.
+        if (showUnsaved() && !replacing_.press("import", nowSeconds())) {
+            setStatus("This show is not saved as a preset or a file. Press IMPORT again to replace "
+                      "it, or EXPORT it first.",
+                      true);
+            (void)replacing_.press("import", nowSeconds()); // `setStatus` lets go of it
+            window_->set_import_armed(true);
+            return;
+        }
+        disarmReplacing();
         fileDialogs_.open("Import takt4 settings", FileKind::Preset,
                           [this](const FileChoice& choice) {
                               if (!choice.problem.empty()) {
@@ -690,12 +740,41 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
                               importFrom(choice.path);
                           });
     });
+    // Anything else touched in this window lets go of a press waiting for its second.
+    window_->global<Hands>().on_touched([this] {
+        disarmReplacing();
+        disarmOutput();
+    });
     // A double-click on × is one deletion: the row below moves up under the pointer and
     // would take the second click (`DeleteGuard`).
+    // **And two presses delete it**, as they do a preset and a fixture: the × is beside the delay's
+    // number, which is clicked to type in, and with the row went the id every rule is routed by.
     window_->on_output_removed([this](int index) {
-        if (outputMarks_.press(index)) {
-            removeTarget(index);
+        if (!outputMarks_.press(index) || index < 0 ||
+            static_cast<std::size_t>(index) >= targetDrafts_.size()) {
+            return;
         }
+        const OutputRow& row = targetDrafts_[static_cast<std::size_t>(index)];
+        const std::string id(row.id);
+        if (outputArmed_.press(id, nowSeconds())) {
+            removeTarget(index);
+            return;
+        }
+        const auto routed =
+            std::count_if(rules_.begin(), rules_.end(), [&id](const trigger::Rule::Config& rule) {
+                return std::find(rule.outputs.begin(), rule.outputs.end(), id) !=
+                       rule.outputs.end();
+            });
+        const std::string name(!std::string(row.name).empty() ? row.name : row.address);
+        setStatus("Press \xC3\x97 again to delete " +
+                      (name.empty() ? std::string("this output") : "\"" + name + "\"") +
+                      (routed == 0
+                           ? std::string(".")
+                           : ": " + std::to_string(routed) +
+                                 (routed == 1 ? " rule is" : " rules are") + " routed to it."),
+                  true);
+        (void)outputArmed_.press(id, nowSeconds()); // `setStatus` lets go of it
+        publishTargetRows();
     });
     window_->on_output_enabled_changed([this](int index, bool on) { setTargetEnabled(index, on); });
     window_->on_output_namespace_changed(
@@ -2661,14 +2740,47 @@ void WindowController::applyTargets() {
     std::vector<OutputRow> rows;
     std::vector<output::OutputTarget> targets;
     std::string bad;
+    std::map<std::string, std::string> typed;
+    // **A row that is not an address goes on as it last was.** A port mistyped as "70o0" stopped a
+    // working output on the spot, with the row still ticked, and three seconds later the settings
+    // were saved without it — its delay and the id every rule is routed by gone with it.
+    const auto unfinished = [&](const OutputRow& draft) {
+        const std::string id(draft.id);
+        const output::OutputTarget* const before = output::findTarget(appliedTargets_, id);
+        std::string why = rowTrouble(draft);
+        if (before != nullptr) {
+            output::OutputTarget kept = *before;
+            if (!std::string(draft.name).empty()) {
+                kept.name = std::string(draft.name);
+            }
+            kept.enabled = draft.enabled;
+            kept.delaySeconds = static_cast<double>(draft.delay_ms) / 1000.0;
+            if (kept.kind == output::OutputTarget::Kind::Osc) {
+                kept.sendsNamespace = draft.sends_namespace;
+            }
+            why +=
+                draft.enabled ? ": still sending to " + whereTo(kept) : ": it was " + whereTo(kept);
+            targets.push_back(std::move(kept));
+        }
+        if (before != nullptr || !std::string(draft.address).empty()) {
+            // On the status line too when something was typed; a row being filled in says it
+            // itself.
+            if (bad.empty() && !std::string(draft.address).empty()) {
+                bad = (std::string(draft.name).empty() ? std::string{}
+                                                       : std::string(draft.name) + ": ") +
+                      why;
+            }
+            typed[id] = std::move(why);
+        }
+        rows.push_back(draft);
+    };
     for (const OutputRow& draft : targetDrafts_) {
         const std::string name(draft.name);
         const std::string address(draft.address);
         const std::vector<std::string_view> parts = splitTargets(address);
         if (parts.empty()) {
-            // A row just added, or one whose address has been cleared. Kept — it is being
-            // filled in — and nothing is sent for it.
-            rows.push_back(draft);
+            // A row just added, with nothing sent for it — or one whose address has been cleared.
+            unfinished(draft);
             continue;
         }
 
@@ -2682,10 +2794,7 @@ void WindowController::applyTargets() {
             parsed.push_back(std::move(target));
         }
         if (parsed.empty()) {
-            if (bad.empty()) {
-                bad = address;
-            }
-            rows.push_back(draft);
+            unfinished(draft);
             continue;
         }
 
@@ -2765,17 +2874,14 @@ void WindowController::applyTargets() {
     // plugged in, and the rows find their places in the new list.
     const bool listed = listDevicesFor(targets);
     if (listed) {
-        for (OutputRow& row : rows) {
-            if (row.kind_index == static_cast<int>(output::OutputTarget::Kind::Midi) ||
-                row.kind_index == static_cast<int>(output::OutputTarget::Kind::MidiClock)) {
-                splitAddress(row, deviceNames_);
-            }
-        }
+        placeDevices(rows);
     }
     targetDrafts_ = std::move(rows);
     if (listed) {
         publishPortLists();
     }
+    appliedTargets_ = targets;
+    typedProblems_ = std::move(typed);
     // Waited for, so an output that will not open is said now — the runner runs for the
     // application's whole life, so a plain `post` is always answered a round later. When even
     // the wait runs out, `tick` is what notices the answer; see `outputErrorShown_`.
@@ -2787,7 +2893,7 @@ void WindowController::applyTargets() {
     }
     std::string complaint;
     if (!bad.empty()) {
-        complaint = "outputs: \"" + bad + "\" is not a target, so it was left out.";
+        complaint = "outputs: " + bad + ".";
     } else if (!duplicate.empty()) {
         complaint = "outputs: two are called \"" + duplicate +
                     "\". Rename one so the rule editor can tell them apart.";
@@ -2861,8 +2967,13 @@ void WindowController::publishTargetRows() {
     int on = 0;
     int failing = 0;
     for (OutputRow& row : targetDrafts_) {
+        // What is wrong with what is typed first: nothing else can be put right before it.
+        const auto wrong = typedProblems_.find(std::string(row.id));
         const auto found = rowProblems_.find(std::string(row.id));
-        row.problem = shared(found == rowProblems_.end() ? std::string{} : found->second);
+        row.problem = shared(wrong != typedProblems_.end() ? wrong->second
+                             : found == rowProblems_.end() ? std::string{}
+                                                           : found->second);
+        row.armed = outputArmed_.is(std::string(row.id));
         const auto late = rowLate_.find(std::string(row.id));
         row.late = shared(late == rowLate_.end() ? std::string{} : late->second);
         on += row.enabled ? 1 : 0;
@@ -3730,27 +3841,32 @@ bool WindowController::saveNow() {
     // the ANSI code page and either throws or produces bytes Slint aborts on for a folder
     // called "Shows – 2026".
     const std::string text = settings::toJson(currentSettings());
-    if (!settings::saveText(text, path)) {
-        setStatus("Could not write " + io::pathText(path), true);
+    if (path != autosaveFile_ && path != heldAutosave_) {
+        if (!settings::saveText(text, path)) {
+            setStatus("Could not write " + io::pathText(path), true);
+            return false;
+        }
+        setStatus("Saved to " + io::pathText(path), false);
+        return true;
+    }
+    // By the one that writes it (`settings::Keeper`), and waited for only so long: a folder on a
+    // share that has gone away would hold the window, PANIC and all.
+    const std::uint64_t ticket = keeper_.save(text);
+    if (!keeper_.wait(ticket, kSaveByHand)) {
+        savingSince_ = nowSeconds();
+        setStatus("Saving to " + io::pathText(path) + ": its folder is not answering yet.", true);
         return false;
     }
-    // The autosave's idea of what is on disk, when this was its file: otherwise it would
-    // write the same bytes again a few seconds later.
-    if (path == autosaveFile_) {
-        savedText_ = text;
-        pendingText_.clear();
-        // And whatever kept the autosave from it is over.
-        (void)clearTrouble(StatusLine::Trouble::Autosave);
-        window_->set_not_saved(false);
+    const std::optional<settings::Keeper::Result> out = takeSaved(nowSeconds());
+    if (!out || !out->ok) {
+        setStatus("Could not write " + io::pathText(path) + ": " +
+                      (out ? out->problem : std::string("nothing came of it")) + ".",
+                  true);
+        return false;
     }
-    // A file held from the autosave is this takt4's own once it has been saved over on purpose:
-    // kept saved from here, and on the way out — which otherwise went on skipping it, and lost
-    // what was changed after the SAVE.
-    if (!heldAutosave_.empty() && path == heldAutosave_) {
-        enableAutosave(std::exchange(heldAutosave_, {}), autosaveQuietSeconds_);
-        savedText_ = text;
+    if (out->aside.empty()) {
+        setStatus("Saved to " + io::pathText(path), false);
     }
-    setStatus("Saved to " + io::pathText(path), false);
     return true;
 }
 
@@ -3764,13 +3880,22 @@ bool WindowController::exportTo(const std::filesystem::path& path) {
         return false;
     }
     setStatus("Exported to " + io::pathText(path), false);
+    keptShow_ = currentSettings().preset;
     return true;
 }
 
-void WindowController::enableAutosave(std::filesystem::path file, double quietSeconds) {
+void WindowController::enableAutosave(std::filesystem::path file, double quietSeconds,
+                                      std::optional<std::string> known) {
     window_->set_autosave_held(false);
     autosaveFile_ = std::move(file);
     autosaveQuietSeconds_ = std::max(0.0, quietSeconds);
+    if (!known && !autosaveFile_.empty()) {
+        std::string ignored;
+        known = io::readFile(autosaveFile_, ignored);
+    }
+    nothingSavedYet_ = !known.has_value();
+    savingSince_ = -1.0;
+    keeper_.keep(autosaveFile_, std::move(known));
     // What the file holds now, as far as this window can know: the settings it was built
     // from, as it would write them. A difference from this is a change worth saving.
     savedText_ = autosaveFile_.empty() ? std::string{} : settings::toJson(currentSettings());
@@ -3781,6 +3906,8 @@ void WindowController::enableAutosave(std::filesystem::path file, double quietSe
 void WindowController::holdAutosave(std::filesystem::path file, double quietSeconds) {
     window_->set_autosave_held(true);
     heldAutosave_ = std::move(file);
+    // Nothing known of what is in it: a SAVE puts it aside rather than over it.
+    keeper_.keep(heldAutosave_, std::nullopt);
     autosaveQuietSeconds_ = std::max(0.0, quietSeconds);
 }
 
@@ -3799,7 +3926,122 @@ void WindowController::report(const std::string& text, bool error) {
     logStatus(text, error);
 }
 
+std::optional<settings::Keeper::Result> WindowController::takeSaved(double now) {
+    std::optional<settings::Keeper::Result> out = keeper_.result();
+    if (!out) {
+        // Handed over and not back: a share that has gone away, most often. Said while it lasts.
+        constexpr double kNotAnswering = 5.0;
+        if (savingSince_ >= 0.0 && now - savingSince_ >= kNotAnswering && keeper_.busy()) {
+            raiseTrouble(StatusLine::Trouble::Autosave,
+                         "Changes are not being kept: the folder of " +
+                             io::pathText(keeper_.file()) + " is not answering.");
+            window_->set_not_saved(true);
+        }
+        return out;
+    }
+    savingSince_ = -1.0;
+    if (!out->ok) {
+        // Said for as long as it is so, and in words that tell an operator the rig is not being
+        // kept, which is the thing they have to act on.
+        raiseTrouble(StatusLine::Trouble::Autosave,
+                     "Changes are not being kept: could not write " + io::pathText(keeper_.file()) +
+                         " (" + out->problem + "). Trying again every few seconds.");
+        window_->set_not_saved(true);
+        autosaveFailedAt_ = now;
+        return out;
+    }
+    autosaveFailedAt_ = -1.0;
+    nothingSavedYet_ = false;
+    savedText_ = out->text;
+    if (pendingText_ == savedText_) {
+        pendingText_.clear();
+    }
+    window_->set_not_saved(false);
+    // **A file held from the autosave is this takt4's own once it has been saved over on purpose**:
+    // kept saved from here, and on the way out — which otherwise went on skipping it, and lost
+    // what was changed after the SAVE.
+    if (!heldAutosave_.empty()) {
+        autosaveFile_ = std::exchange(heldAutosave_, {});
+        window_->set_autosave_held(false);
+    }
+    if (clearTrouble(StatusLine::Trouble::Autosave)) {
+        setStatus("Settings saved to " + io::pathText(keeper_.file()) + " again.", false);
+    }
+    if (!out->aside.empty()) {
+        setStatus("Saved. " + io::pathText(keeper_.file().filename()) +
+                      " held something this takt4 did not write: kept beside it as " +
+                      io::pathText(out->aside.filename()) + ".",
+                  true);
+    }
+    return out;
+}
+
+bool WindowController::saveOnExit(std::chrono::milliseconds limit) {
+    if (autosaveFile_.empty()) {
+        return true; // held, or nowhere to: nothing is written unasked
+    }
+    (void)takeSaved(nowSeconds());
+    const std::string text = settings::toJson(currentSettings());
+    if (text == savedText_ && !nothingSavedYet_ && !keeper_.busy() && autosaveFailedAt_ < 0.0) {
+        return true;
+    }
+    if (!keeper_.wait(keeper_.save(text), limit)) {
+        return false;
+    }
+    const std::optional<settings::Keeper::Result> out = takeSaved(nowSeconds());
+    return out && out->ok;
+}
+
+bool WindowController::showUnsaved() {
+    const settings::Preset show = currentSettings().preset;
+    if (keptShow_ && show == *keptShow_) {
+        return false;
+    }
+    // Nothing built yet: no rule, no fixture, and no output but Link, which every show has.
+    const bool empty =
+        show.rules.empty() && show.fixtures.empty() &&
+        std::all_of(show.outputs.begin(), show.outputs.end(), [](const output::OutputTarget& out) {
+            return out.kind == output::OutputTarget::Kind::Link;
+        });
+    if (empty) {
+        return false;
+    }
+    // Or it is one of the presets, as it was saved in another session: this window is not told
+    // which preset the settings it started from came from.
+    const std::string text = settings::presetJson(show);
+    for (const std::string& name : presetNames()) {
+        std::string ignored;
+        const std::optional<std::string> file =
+            io::readFile(settings::presetFile(presetsFolder_, name), ignored);
+        if (file && *file == text) {
+            keptShow_ = show;
+            return false;
+        }
+    }
+    return true;
+}
+
+void WindowController::disarmOutput() {
+    if (outputArmed_.any()) {
+        outputArmed_.clear();
+        publishTargetRows();
+    }
+}
+
+void WindowController::disarmReplacing() {
+    if (!replacing_.any()) {
+        return;
+    }
+    replacing_.clear();
+    window_->set_import_armed(false);
+    publishPresets();
+}
+
 void WindowController::autosave(double now) {
+    (void)takeSaved(now);
+    if (savingSince_ >= 0.0) {
+        return; // one at a time: what has changed since goes with the next
+    }
     // A full disk or a folder gone read-only is retried every ten seconds, not twice a second:
     // each attempt is a file created and thrown away.
     constexpr double kRetrySeconds = 10.0;
@@ -3826,23 +4068,8 @@ void WindowController::autosave(double now) {
     if (autosaveFailedAt_ >= 0.0 && now - autosaveFailedAt_ < kRetrySeconds) {
         return;
     }
-    if (!settings::saveText(pendingText_, autosaveFile_)) {
-        // Said once, when it starts failing — and in words that tell an operator the rig is
-        // not being kept, which is the thing they have to act on.
-        raiseTrouble(StatusLine::Trouble::Autosave, "Changes are not being kept: could not write " +
-                                                        io::pathText(autosaveFile_) +
-                                                        ". Trying again every few seconds.");
-        window_->set_not_saved(true);
-        autosaveFailedAt_ = now;
-        return;
-    }
-    if (clearTrouble(StatusLine::Trouble::Autosave)) {
-        window_->set_not_saved(false);
-        setStatus("Settings saved to " + io::pathText(autosaveFile_) + " again.", false);
-    }
-    autosaveFailedAt_ = -1.0;
-    savedText_ = std::move(pendingText_);
-    pendingText_.clear();
+    (void)keeper_.save(pendingText_);
+    savingSince_ = now;
 }
 
 bool WindowController::importFrom(const std::filesystem::path& path) {
@@ -3960,6 +4187,7 @@ bool WindowController::importFile(const std::filesystem::path& path, const std::
     // construction onwards (see the constructor), so an import that changed only the
     // transports would leave the boxes showing the old rig.
     targetDrafts_.clear();
+    appliedTargets_ = loaded.preset.outputs;
     ++outputsGeneration_; // another rig under the boxes: see `outputsGeneration_`
     const bool listed = listDevicesFor(loaded.preset.outputs);
     for (const output::OutputTarget& target : loaded.preset.outputs) {
@@ -4020,6 +4248,7 @@ bool WindowController::importFile(const std::filesystem::path& path, const std::
         *said = wrong + "loaded " + what + ": " + contents; // a preset's: there is no input in it
     }
     showIsPreset(preset); // a whole file imported is no preset: ""
+    keptShow_ = currentSettings().preset; // it is in the file it came from
     return true;
 }
 
@@ -4031,6 +4260,7 @@ void WindowController::showIsPreset(const std::string& name) {
         loadedShow_.reset();
     } else {
         loadedShow_ = currentSettings().preset;
+        keptShow_ = loadedShow_;
     }
     // **And the presets window says so, however it came about** — a remote LOAD or an IMPORT
     // included: its line went on saying what its own last button did, over a show that was by
@@ -4109,11 +4339,13 @@ void WindowController::openPresets() {
     if (!presetsWindow_) {
         presetsWindow_ = PresetsWindow::create();
         PresetsWindow& presets = **presetsWindow_;
+        presets.global<Hands>().on_touched([this] { disarmReplacing(); });
         presets.set_presets(presetRows_.model());
         presets.set_address(slint::SharedString(oscControl_.config().prefix + "/ctl/preset"));
         // The box shows what this holds, written back as it is typed — weltformat's `Entry` never
         // sets its own value.
         presets.on_name_typed([this](const slint::SharedString& text) {
+            disarmReplacing();
             presetName_ = std::string(text);
             publishPresets();
         });
@@ -4126,7 +4358,19 @@ void WindowController::openPresets() {
         presets.on_load_clicked([this](int row) {
             presetArmed_.clear();
             if (row >= 0 && static_cast<std::size_t>(row) < presetList_.size()) {
-                (void)loadPreset(presetList_[static_cast<std::size_t>(row)]);
+                const std::string name = presetList_[static_cast<std::size_t>(row)];
+                // A LOAD from across the room goes straight through (`carryOut`): nobody there can
+                // be asked.
+                if (showUnsaved() && !replacing_.press("load " + name, nowSeconds())) {
+                    (*presetsWindow_)
+                        ->set_said("This show is not saved as a preset. Press REPLACE to load " +
+                                   shared(name) + " over it, or save it first.");
+                    (*presetsWindow_)->set_said_is_error(true);
+                    publishPresets();
+                    return;
+                }
+                disarmReplacing();
+                (void)loadPreset(name);
                 presetsSay();
             }
             publishPresets();
@@ -4139,7 +4383,8 @@ void WindowController::openPresets() {
                 static_cast<std::size_t>(row) >= presetList_.size()) {
                 return;
             }
-            const std::string& name = presetList_[static_cast<std::size_t>(row)];
+            disarmReplacing();
+            const std::string name = presetList_[static_cast<std::size_t>(row)];
             if (presetArmed_ != name) {
                 presetArmed_ = name;
             } else {
@@ -4151,10 +4396,12 @@ void WindowController::openPresets() {
         });
         presets.on_closed([this] {
             presetArmed_.clear();
+            disarmReplacing();
             (*presetsWindow_)->hide();
         });
         presets.window().on_close_requested([this] {
             presetArmed_.clear();
+            disarmReplacing();
             return slint::CloseRequestResponse::HideWindow;
         });
         // The size it was drawn for, before the first show — Slint opens a window at its
@@ -4180,6 +4427,7 @@ void WindowController::publishPresets() {
         PresetRow row;
         row.name = slint::SharedString(io::validUtf8(name));
         row.armed = name == presetArmed_;
+        row.load_armed = replacing_.is("load " + name);
         // Which of them the show is, and whether it has changed since: the window never said,
         // though a show controller is told both (`remote::Status::loadedPreset`).
         if (!loadedPreset_.empty() && name == loadedPreset_) {
@@ -4322,13 +4570,17 @@ void WindowController::retryControls(double now) {
         publishMidiControl();
     }
     // The MIDI inputs listened to, looked for on the machine: one pulled out is said to be, and
-    // opened again under everything listening to it when it is back (`recheckMidiInputs`). Only
-    // while any is open or lost — the list costs a few milliseconds of this thread.
+    // opened again under everything listening to it when it is back (`recheckMidiInputs`). And both
+    // lists, for the pickers. A few milliseconds of this thread, every few seconds.
     if (now >= inputsCheckAt_) {
         inputsCheckAt_ = now + controlRetrySeconds_;
+        const MidiPorts listed = midiPortLister_ ? midiPortLister_()
+                                                 : MidiPorts{output::listMidiInputPorts(),
+                                                             output::listMidiOutputPorts()};
         if (inputs_.openPorts() > 0 || !inputs_.lostPorts().empty()) {
-            recheckMidiInputs(output::listMidiInputPorts());
+            recheckMidiInputs(listed.inputs);
         }
+        relistMidi(listed);
     }
     // The card the CDJs were joined on, looked for on the machine: gone — a cable plugged back
     // in, a new link-local address — and the network leaves and joins again on the card they are
@@ -4343,6 +4595,35 @@ void WindowController::retryControls(double now) {
     // the card joined on is the one looked for.
     if (timing_ == Timing::ProLink && !followed_.running() && now >= cdjCardsAt_) {
         listCdjCards(now);
+    }
+}
+
+void WindowController::relistMidi(const MidiPorts& listed) {
+    // **A MIDI device plugged in is one of the pickers' choices within a few seconds, running or
+    // not.** The lists were read at the start and by RESCAN alone, which is refused while an input
+    // is open: picking a pad plugged in mid-show took a STOP, and the rig dark with it. Not under
+    // a list the operator has open, which is given new choices once it is closed.
+    if ((listed.inputs == midiInputPorts_ && listed.outputs == midiPorts_) ||
+        window_->get_hand_on()) {
+        return;
+    }
+    midiInputPorts_ = listed.inputs;
+    midiPorts_ = listed.outputs;
+    if (listDevicesFor(runner_.snapshot().outputs)) {
+        placeDevices(targetDrafts_); // each row on its own device, wherever that now is in the list
+        publishPortLists();
+        publishTargetRows();
+    } else {
+        publishPortLists();
+    }
+}
+
+void WindowController::placeDevices(std::vector<OutputRow>& rows) const {
+    for (OutputRow& row : rows) {
+        if (row.kind_index == static_cast<int>(output::OutputTarget::Kind::Midi) ||
+            row.kind_index == static_cast<int>(output::OutputTarget::Kind::MidiClock)) {
+            splitAddress(row, deviceNames_);
+        }
     }
 }
 
@@ -4565,6 +4846,8 @@ void WindowController::setStatus(const std::string& text, bool error) {
     if (constructing_ && error) {
         startupErrors_.push_back(text); // shown together once the window is up; see there
     }
+    disarmReplacing(); // something else has been done
+    disarmOutput();
     line_.say(text, error, nowSeconds());
     logStatus(text, error);
 }
@@ -4772,6 +5055,17 @@ void WindowController::redraw() {
     publishTriggers();
     // Above the early return too: a rig is mostly built with the tracker stopped, and that is
     // exactly the work a crash would otherwise take with it. See `enableAutosave`.
+    // A second press nobody made.
+    if (outputArmed_.lapse(nowSeconds())) {
+        publishTargetRows();
+    }
+    if (replacing_.lapse(nowSeconds())) {
+        window_->set_import_armed(false);
+        publishPresets();
+    }
+    if (!heldAutosave_.empty() && savingSince_ >= 0.0) {
+        (void)takeSaved(nowSeconds()); // a SAVE its folder had not answered
+    }
     if (!autosaveFile_.empty() && ticks_ % kAutosaveCheckTicks == 0) {
         autosave(nowSeconds());
     }

@@ -675,6 +675,71 @@ TEST_CASE("a pinned lock is held up rather than set", "[tracking][tempo]") {
     }
 }
 
+TEST_CASE("the locks earned are counted, and a pin let go of earns none", "[tracking][tempo]") {
+    // What a rule on "the first beat 1 after a lock" watches: the first lock, one at another tempo,
+    // one taken again after being lost, and the first after a silence. Not the one that comes back
+    // where it was after the operator lets a pin go: a host would start its bar over for nothing.
+    TempoTracker::Options options = testOptions();
+    options.lockAfter = 25;
+    options.unlockAfter = 75;
+    options.confidenceThreshold = 0.15;
+    options.confidenceSmoothing = 5.0;
+    TempoTracker tracker(kFramePeriod, options);
+    std::uint64_t index = 0;
+    const auto earned = [&tracker] { return tracker.state().locksEarned; };
+
+    CHECK(earned() == 0);
+    settle(tracker, index, 23, 0.8, 5);
+    REQUIRE_FALSE(tracker.state().locked);
+    CHECK(earned() == 0);
+    settle(tracker, index, 23, 0.8, 30);
+    REQUIRE(tracker.state().locked);
+    CHECK(earned() == 1);
+    settle(tracker, index, 23, 0.8, 200);
+    CHECK(earned() == 1); // held, not earned again
+
+    SECTION("a pin, let go of, and the same tempo locked again") {
+        tracker.setLockPinned(true);
+        settle(tracker, index, 23, 0.8, 50);
+        tracker.setLockPinned(false);
+        REQUIRE_FALSE(tracker.state().locked);
+        settle(tracker, index, 23, 0.8, 100);
+        REQUIRE(tracker.state().locked);
+        CHECK(earned() == 1);
+        // And one lost after that, as any other.
+        settle(tracker, index, 31, 0.8, 200);
+        REQUIRE(tracker.state().locked);
+        CHECK(earned() == 2);
+    }
+    SECTION("a pin let go of onto another record") {
+        tracker.setLockPinned(true);
+        settle(tracker, index, 31, 0.8, 200);
+        CHECK(earned() == 1);
+        tracker.setLockPinned(false);
+        settle(tracker, index, 31, 0.8, 100);
+        REQUIRE(tracker.state().locked);
+        CHECK(earned() == 2);
+    }
+    SECTION("a pin let go of, a silence, and the same tempo again") {
+        tracker.setLockPinned(true);
+        tracker.setLockPinned(false);
+        tracker.setNoSignal(true);
+        tracker.setNoSignal(false);
+        settle(tracker, index, 23, 0.8, 100);
+        REQUIRE(tracker.state().locked);
+        CHECK(earned() == 2);
+    }
+    SECTION("lost, and the same tempo taken again") {
+        settle(tracker, index, 31, 0.8, options.unlockAfter);
+        REQUIRE_FALSE(tracker.state().locked);
+        CHECK(earned() == 1);
+        settle(tracker, index, 23, 0.8, 100);
+        REQUIRE(tracker.state().locked);
+        REQUIRE(tracker.state().bpm == Approx(bpmOf(23)).epsilon(0.02));
+        CHECK(earned() == 2);
+    }
+}
+
 TEST_CASE("a pinned lock goes on refining the tempo from the beats", "[tracking][tempo]") {
     // What the pin is actually holding on to. Locked, the published tempo comes from the
     // spacing of the beats and resolves to a fraction of a BPM; unlocked, it falls back to

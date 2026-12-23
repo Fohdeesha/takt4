@@ -49,6 +49,8 @@ struct Context {
     /// when this comes true. True in a context built by hand, a test's, which is about a rig
     /// that has its lock; the output thread always says.
     bool acquired = true;
+    /// `tracking::TempoState::locksEarned`; at a beat, the locks earned before it.
+    std::uint64_t locksEarned = 0;
     /// Zero before the filter has an opinion, which is not the same as 4. Nothing here
     /// assumes a meter, and a rule counting bars has to cope with not knowing one.
     std::uint32_t meter = 0;

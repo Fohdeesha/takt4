@@ -1182,7 +1182,11 @@ void OutputRunner::apply(const OutputCommand& command) {
                 // Relative multiplies what the rule is already at, which is what lets a
                 // "twice as often" button be pressed twice; absolute replaces it, which is
                 // what a fader and a reset both want.
-                rule.setRate(command.relative ? rule.rate() * command.factor : command.factor);
+                if (command.relative) {
+                    rule.nudgeRate(command.factor);
+                } else {
+                    rule.setRate(command.factor);
+                }
             });
             break;
         case OutputCommand::Kind::Patch: {
@@ -1502,6 +1506,7 @@ trigger::Context OutputRunner::contextAt(double now) const {
     context.locked = state.locked;
     // Nothing a rule watches fires before a lock has been earned — see `Context::acquired`.
     context.acquired = state.acquired;
+    context.locksEarned = state.locksEarned;
     context.meter = state.beatsPerBar;
     context.beatInBar = state.beatInBar;
     context.beats = state.beats;
@@ -1549,6 +1554,7 @@ void OutputRunner::fireBeat(const ScheduledBeat& beat, double now) {
     context.confidence = beat.event.confidence;
     context.locked = beat.event.locked;
     context.acquired = beat.event.acquired;
+    context.locksEarned = beat.event.locksEarned;
     context.meter = beat.event.beatsPerBar;
     context.beatInBar = beat.event.beatInBar;
     context.beats = beat.beats;

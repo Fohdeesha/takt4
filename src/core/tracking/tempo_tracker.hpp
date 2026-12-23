@@ -35,6 +35,11 @@ struct TempoState {
     /// clocks before it. A lock lost later does not clear it — an
     /// unlock in the middle of a track is the tracker being unsure, not the rig going dark.
     bool acquired = false;
+    /// **How many locks have been earned** since the run started: the first, one at another tempo,
+    /// and one taken again after being lost. Not the lock that comes back at the same tempo after
+    /// the operator lets a pin go: that is the same record, and nothing was found. What a rule on
+    /// the first beat 1 after a lock watches (`trigger::Trigger::LockDownbeat`).
+    std::uint64_t locksEarned = 0;
     /// The input has had no signal for a while (`BeatEngine::Options::noSignalSeconds`). The
     /// lock is dropped with it and `acquired` cleared; the tempo shown is the last one, held.
     bool noSignal = false;
@@ -122,6 +127,8 @@ struct BeatEvent {
     bool locked = false;
     /// `TempoState::acquired` at this beat: whether it may fire the rig.
     bool acquired = false;
+    /// `TempoState::locksEarned` **before** this beat: a lock earned on it is the next beat's.
+    std::uint64_t locksEarned = 0;
     double confidence = 0.0;
     double contrast = 0.0; ///< `TempoState::contrast` at this beat
     /// True on the first beat published under a snap's new bar phase. Link's
@@ -875,6 +882,7 @@ private:
     /// out from under it — or zero. The next lock taken at another tempo is the next record,
     /// whose octave shift goes as a replacing lock's does.
     double tempoLetGo_ = 0.0;
+    std::uint64_t locksBefore_ = 0; ///< `TempoState::locksEarned` as this frame began
     /// The furthest the manual shift goes either way: two octaves, a quarter or four times the
     /// tracked tempo. Past that it is not an octave preference but a tempo nothing can be
     /// playing, and unbounded ÷2 presses — or a tap of a wildly wrong tempo with the fold off —

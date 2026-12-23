@@ -59,7 +59,7 @@ If the DJ already has the tempo, takt4 can just follow it instead of listening.
 If you just need a solid BPM feed for an Ableton Link session, DJ equipment, or similar, you're done. However takt4 has a powerful built in triggering system if you want to drive gear from your music feed (lighting, lasers, video, samplers, etc).
 Enter the rule editor (the **triggers** window). **+** adds a rule. Each rule has four sections:
 
-- **A when**: every N beats or bars, the downbeat, an onset, a tempo change, an intensity change, etc
+- **A when**: every N beats or bars, the downbeat, the first beat 1 after a lock, an onset, a tempo change, an intensity change, etc
   - Bars fire **on beat** 1 to 16 of the bar
   - Tick **then wait** to send it so many ms, beats or bars after the trigger
 - **B only if**: confidence, probability, intensity, BPM range, other filters 
@@ -242,8 +242,10 @@ address                         send                                 does
 ## Saving
 
 - Everything saves by itself to `settings.json`, next to `takt4.exe` (or `takt4.app`)
+- If another computer or program changed that file in the meantime, its version is kept next to it as `settings.json.other-` and the date
 - **export** / **import** carry everything, input and controls included. Import replaces it all
 - **presets** saves just the show (rules, outputs, lights, tempo) under a name, and loads it running or stopped
+- Loading or importing over a show you haven't saved anywhere takes a second press. From a show controller it goes straight through
 - A rule's mute and ÷2 / ×2 aren't saved
 
 ## How well it tracks

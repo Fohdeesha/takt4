@@ -104,6 +104,8 @@ std::string_view labelOf(Trigger trigger) noexcept {
         return "manual (M key)";
     case Trigger::Euclid:
         return "euclidean pattern";
+    case Trigger::LockDownbeat:
+        return "first beat 1 after a lock";
     }
     return "";
 }
@@ -128,6 +130,8 @@ std::string_view nameOf(Trigger trigger) noexcept {
         return "manual";
     case Trigger::Euclid:
         return "euclid";
+    case Trigger::LockDownbeat:
+        return "lock-downbeat";
     }
     return "";
 }
@@ -165,6 +169,7 @@ bool takesCooldown(Trigger trigger) noexcept {
     case Trigger::Bar:
     case Trigger::Downbeat:
     case Trigger::Euclid:
+    case Trigger::LockDownbeat: // once a lock already
         return false;
     }
     return false;
@@ -449,6 +454,112 @@ bool fillAddress(std::string_view address, const Value* values, std::size_t coun
     return true;
 }
 
+std::string notInAnAddress(const std::string& text) {
+    if (text.find('/') == std::string::npos && output::addressIsLegal("/" + text)) {
+        return {};
+    }
+    return "\"" + text +
+           "\" cannot go in an address: plain letters, digits, - and _ do, and a space, a comma or "
+           "any of / # * ? [ ] { } does not";
+}
+
+namespace {
+
+/// What `segment` can draw of values it was given, spelled as an address spells them. Nothing for
+/// one that makes its own: a range, a ramp and a live value are numbers, and a number always fits.
+std::vector<std::string> textsOf(const Generator::Config& segment) {
+    std::vector<std::string> texts;
+    const auto add = [&texts](const Value& value) { value.appendTo(texts.emplace_back()); };
+    if (segment.kind == GeneratorKind::Fixed) {
+        add(segment.fixed);
+    } else if (segment.kind == GeneratorKind::Weighted) {
+        for (const WeightedChoice& choice : segment.choices) {
+            add(choice.value);
+        }
+    } else if (takesPool(segment.kind) && segment.pool == Pool::List) {
+        for (const Value& value : segment.values) {
+            add(value);
+        }
+    }
+    return texts;
+}
+
+/// The number a slot that goes out as 0 to `full` sends. **A live value that is a part of a whole
+/// is spread over the slot**: "BPM normalised" and "confidence" run from 0 to 1, which rounded to a
+/// whole number was 0 at every tempo below the middle — a controller following the tempo stood at 0
+/// all night. The intensity's three steps too, where the slot is an amount (`isAmount`) rather than
+/// which note or program.
+int drawNumber(Generator& generator, const Context& context, int full, bool isAmount = true) {
+    const Value drawn = generator.next(context);
+    const Generator::Config& config = generator.config();
+    if (config.kind == GeneratorKind::Live) {
+        const bool part =
+            config.source == LiveSource::BpmNormalised || config.source == LiveSource::Confidence;
+        const bool step = isAmount && config.source == LiveSource::Intensity;
+        if (part || step) {
+            const double whole = step ? static_cast<double>(features::Intensity::Intense) : 1.0;
+            const double share = static_cast<double>(drawn.asFloat()) / whole;
+            return static_cast<int>(std::lround(std::clamp(share, 0.0, 1.0) * full));
+        }
+    }
+    return std::clamp(drawn.asInt(), 0, full);
+}
+
+} // namespace
+
+std::string badSegment(const Generator::Config& segment) {
+    for (const std::string& text : textsOf(segment)) {
+        if (std::string why = notInAnAddress(text); !why.empty()) {
+            return why;
+        }
+    }
+    return {};
+}
+
+std::optional<int> slotCeiling(Message::Kind kind, SlotRole role) noexcept {
+    switch (role) {
+    case SlotRole::Number:
+        return kMidiMax;
+    case SlotRole::Value:
+        return isMidi(kind) ? std::optional<int>(valueCeiling(kind)) : std::nullopt;
+    case SlotRole::Level:
+    case SlotRole::Red:
+    case SlotRole::Green:
+    case SlotRole::Blue:
+        return kDmxMax;
+    case SlotRole::Pan:
+    case SlotRole::Tilt:
+        return 100;
+    case SlotRole::Segment:
+    case SlotRole::Color:
+    case SlotRole::Clip:
+        break;
+    }
+    return std::nullopt;
+}
+
+bool liveSourceFits(LiveSource source, Message::Kind kind, SlotRole role) noexcept {
+    const std::optional<int> ceiling = slotCeiling(kind, role);
+    if (!ceiling) {
+        return true;
+    }
+    switch (source) {
+    case LiveSource::Bpm:
+        return *ceiling >= kDmxMax;
+    case LiveSource::Beat:
+    case LiveSource::Bar:
+        return *ceiling > kDmxMax;
+    case LiveSource::BeatInBar:
+    case LiveSource::Meter:
+        return isMidi(kind);
+    case LiveSource::BpmNormalised:
+    case LiveSource::Confidence:
+    case LiveSource::Intensity:
+        break;
+    }
+    return true;
+}
+
 Rule::Rule(Config config)
     : config_(std::move(config)), enabled_(config_.enabled),
       value_(seeded(config_.value, config_.seed, kValueRole)),
@@ -559,6 +670,18 @@ void Rule::validate() {
     std::string trial;
     if (!fillAddress(config_.address, zeroes.data(), zeroes.size(), trial)) {
         problem_ = "not a legal OSC address once filled in: " + config_.address;
+        return;
+    }
+    // And a slot with nothing it can fill the address with never fires: "front wash" typed as a
+    // name looked healthy, with its count at zero. One such among others in a list is only skipped.
+    for (const Generator::Config& segment : config_.segments) {
+        const std::vector<std::string> texts = textsOf(segment);
+        if (!texts.empty() && std::all_of(texts.begin(), texts.end(), [](const std::string& text) {
+                return !notInAnAddress(text).empty();
+            })) {
+            problem_ = notInAnAddress(texts.front());
+            return;
+        }
     }
 }
 
@@ -639,6 +762,8 @@ void Rule::carryFrom(const Rule& previous) {
     if (config_.trigger == previous.config_.trigger) {
         lastBpmSeen_ = previous.lastBpmSeen_;
         lastLockedSeen_ = previous.lastLockedSeen_;
+        locksSeen_ = previous.locksSeen_;
+        lockWaiting_ = previous.lockWaiting_;
         lastIntensitySeen_ = previous.lastIntensitySeen_;
     }
     lastFired_ = previous.lastFired_;
@@ -664,6 +789,8 @@ void Rule::reset() noexcept {
     probability_.reseed(mixSeed(config_.seed, kProbabilityRole));
     lastBpmSeen_ = -1.0;
     lastLockedSeen_ = -1;
+    locksSeen_.reset();
+    lockWaiting_ = false;
     lastIntensitySeen_ = -1;
     lastFired_ = -1.0;
     fires_ = 0;
@@ -671,6 +798,13 @@ void Rule::reset() noexcept {
     // show as somebody left it half way through a set".
     muted_ = false;
     rate_ = 1.0;
+}
+
+void Rule::nudgeRate(double factor) noexcept {
+    if (factor < 1.0 && takesEvery(config_.trigger) && effectiveEvery() == 1) {
+        return;
+    }
+    setRate(rate_ * factor);
 }
 
 void Rule::setRate(double rate) noexcept {
@@ -746,6 +880,32 @@ void Rule::takeChange(const Context& context) noexcept {
     if (config_.trigger == Trigger::TempoChange) {
         (muted_ ? lastBpmMuted_ : lastBpmSeen_) = context.bpm;
     }
+    lockWaiting_ = false;
+}
+
+void Rule::watchLock(const Context& context) noexcept {
+    if (!context.acquired) {
+        // Hunting: nothing earned yet, and what comes will be one more than this.
+        locksSeen_ = context.locksEarned;
+        lockWaiting_ = false;
+        return;
+    }
+    // Only upwards: the beat a lock is earned on carries the count from before it, and may reach
+    // the rules a round after the state that says so.
+    if (locksSeen_ && context.locksEarned > *locksSeen_) {
+        lockWaiting_ = true;
+    }
+    locksSeen_ = std::max(locksSeen_.value_or(context.locksEarned), context.locksEarned);
+}
+
+bool Rule::lockWaitsFor(const Context& context) const noexcept {
+    return lockWaiting_ && context.locked && context.beatInBar == 1 &&
+           context.locksEarned >= locksSeen_.value_or(0);
+}
+
+void Rule::forgetLock() noexcept {
+    locksSeen_ = 0;
+    lockWaiting_ = false;
 }
 
 bool Rule::conditionsHold(const Context& context) noexcept {
@@ -824,14 +984,13 @@ std::optional<Message> Rule::fire(const Context& context) {
             // The clamped number, not what the generator offered: what went on the wire is
             // what the chip beside the generator should say, or a note pushed back into
             // range would read on screen as the note that was sent.
-            message.number = std::clamp(number_.next(context).asInt(), 0, kMidiMax);
+            message.number = drawNumber(number_, context, kMidiMax, /*isAmount=*/false);
             lastSlots_.push_back(Value::ofInt(message.number));
         }
         if (sendsValue(config_.sendKind)) {
             // Pitch bend is 14-bit and everything else is a data byte, so the ceiling is the
             // kind's rather than a constant — clamping a bend to 127 would pin it hard left.
-            message.value =
-                std::clamp(value_.next(context).asInt(), 0, valueCeiling(config_.sendKind));
+            message.value = drawNumber(value_, context, valueCeiling(config_.sendKind));
             lastSlots_.push_back(Value::ofInt(message.value));
         }
     }
@@ -870,7 +1029,7 @@ dmx::Payload Rule::buildPayload(const Context& context) {
     // already gives: a generator whose value never leaves should not be spending a shuffle's
     // bag on it, and recording one anyway pairs every chip after it with the wrong generator.
     if (dmx::takesRole(send.effect)) {
-        const int level = std::clamp(dmxLevel_.next(context).asInt(), 0, kDmxMax);
+        const int level = drawNumber(dmxLevel_, context, kDmxMax);
         payload.level = static_cast<std::uint8_t>(level);
         lastSlots_.push_back(Value::ofInt(level));
     }
@@ -880,8 +1039,7 @@ dmx::Payload Rule::buildPayload(const Context& context) {
             // *drawn* values go into `lastSlots`, clamped, so each chip's readout is the byte
             // that went on the wire and the three of them add up to the swatch beside them.
             const auto component = [&context](Generator& generator) {
-                return static_cast<std::uint8_t>(
-                    std::clamp(generator.next(context).asInt(), 0, kDmxMax));
+                return static_cast<std::uint8_t>(drawNumber(generator, context, kDmxMax));
             };
             payload.color.r = component(dmxRed_);
             payload.color.g = component(dmxGreen_);
@@ -916,13 +1074,13 @@ dmx::Payload Rule::buildPayload(const Context& context) {
         payload.clip = drawsNothing ? std::uint16_t{0} : static_cast<std::uint16_t>(index + 1);
         lastSlots_.push_back(Value::ofText(drawsNothing ? std::string("no clip")
                                                         : dmx::liberation::formatIndex(index)));
-        const int level = std::clamp(dmxLevel_.next(context).asInt(), 0, kDmxMax);
+        const int level = drawNumber(dmxLevel_, context, kDmxMax);
         payload.level = static_cast<std::uint8_t>(level);
         lastSlots_.push_back(Value::ofInt(level));
     }
     if (send.effect == dmx::EffectKind::Position) {
-        const int pan = std::clamp(dmxPan_.next(context).asInt(), 0, 100);
-        const int tilt = std::clamp(dmxTilt_.next(context).asInt(), 0, 100);
+        const int pan = drawNumber(dmxPan_, context, 100);
+        const int tilt = drawNumber(dmxTilt_, context, 100);
         payload.pan = static_cast<float>(pan / kPercent);
         payload.tilt = static_cast<float>(tilt / kPercent);
         lastSlots_.push_back(Value::ofInt(pan));

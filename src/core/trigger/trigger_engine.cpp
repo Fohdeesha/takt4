@@ -554,12 +554,25 @@ void TriggerEngine::flushFollowUpsTo(std::uint64_t outputs) {
     pending_.resize(kept);
 }
 
+void TriggerEngine::setListening(bool on) noexcept {
+    if (on && !listening_) {
+        for (Rule& rule : rules_) {
+            rule.forgetLock();
+        }
+    }
+    listening_ = on;
+}
+
 void TriggerEngine::onBeat(const Context& context) {
     if (panicked_ || !listening_) {
         return;
     }
     for (Rule& rule : rules_) {
         if (!rule.enabled() || !rule.valid()) {
+            continue;
+        }
+        if (rule.config().trigger == Trigger::LockDownbeat) {
+            onBeatAfterLock(rule, context);
             continue;
         }
         if (!beatSatisfies(rule, context)) {
@@ -569,6 +582,14 @@ void TriggerEngine::onBeat(const Context& context) {
             continue;
         }
         dispatch(rule, context);
+    }
+}
+
+void TriggerEngine::onBeatAfterLock(Rule& rule, const Context& context) {
+    rule.watchLock(context); // a lock and this beat may both have come since the last round
+    if (rule.lockWaitsFor(context) && rule.conditionsHold(context)) {
+        dispatch(rule, context);
+        rule.takeChange(context);
     }
 }
 
@@ -582,6 +603,13 @@ void TriggerEngine::advance(const Context& context) {
         case Trigger::LockChange:
         case Trigger::IntensityChange:
             break;
+        case Trigger::LockDownbeat:
+            // Sent on a beat (`onBeat`); only kept up with here.
+            rule.watchLock(context);
+            if (!rule.enabled() || !rule.valid() || !listening_) {
+                rule.takeChange(context);
+            }
+            continue;
         default:
             continue;
         }
@@ -626,8 +654,14 @@ void TriggerEngine::onBarDeclared(const Context& context) {
     }
     for (Rule& rule : rules_) {
         const Trigger trigger = rule.config().trigger;
-        if ((trigger != Trigger::Bar && trigger != Trigger::Downbeat) || !rule.enabled() ||
-            !rule.valid()) {
+        if (!rule.enabled() || !rule.valid()) {
+            continue;
+        }
+        if (trigger == Trigger::LockDownbeat) {
+            onBeatAfterLock(rule, context);
+            continue;
+        }
+        if (trigger != Trigger::Bar && trigger != Trigger::Downbeat) {
             continue;
         }
         if (!beatSatisfies(rule, context) || !rule.conditionsHold(context)) {

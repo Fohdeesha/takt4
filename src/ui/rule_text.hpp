@@ -76,13 +76,13 @@ std::string spellClipWeights(const std::vector<trigger::WeightedChoice>& choices
 /// a clip.
 std::optional<trigger::Value> parseClipValue(std::string_view text);
 
-/// The live interval multiplier in the words an operator thinks in, or **empty** at 1.
-///
-/// The multiplier is on the *interval*, so 2 is half as often — which is exactly backwards
-/// from how it reads as a number, and is why this says "half as often" rather than "×2". A
-/// rule nobody has touched says nothing at all, because a permanent "×1" beside every rule in
-/// the list would be noise.
-std::string describeRate(double factor);
+/// **What ÷2 and ×2 have made of the rule**: "now every 2 bars", "now 3 in 4" — or empty while it
+/// is as written, which a ÷2 on every bar leaves it. It said "2× faster" there, and "8× faster" for
+/// an every 4 pressed three times, which fires four times as often.
+std::string describeRate(const Rule::Config& rule, double rate);
+
+/// The count `rule` fires on at that rate: `trigger::Rule::effectiveEvery`.
+std::uint32_t steppedEvery(const Rule::Config& rule, double rate);
 
 /// A comma-separated list, as the routing field shows it back.
 std::string join(const std::vector<std::string>& names);
@@ -202,8 +202,8 @@ std::string describeFollowUp(const trigger::FollowUp& entry, const Rule::Config&
 ///
 /// Two numbers are not a rhythm anybody can read, and this is the cheapest way to make them
 /// one — it is the same `euclidHit` the engine fires on, so the picture cannot disagree with
-/// the playing.
-std::string spellEuclid(const Rule::Config& rule);
+/// the playing. At the steps `rate` has made of it: ÷2 on 3 in 8 plays 3 in 4, "x.xx".
+std::string spellEuclid(const Rule::Config& rule, double rate = 1.0);
 
 // --- what a folded section says ------------------------------------------------------------
 //

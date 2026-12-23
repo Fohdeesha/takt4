@@ -83,6 +83,7 @@ std::optional<BeatGrid::Grid> BeatGrid::follow(const GridReading& reading) noexc
         haveGood_ = true;
         coasting_ = false;
         // A lock since START, or since the source last went quiet: the rig may fire from here.
+        state_.locksEarned += state_.acquired ? 0 : 1;
         state_.locked = true;
         state_.acquired = true;
         state_.noSignal = false;
@@ -356,6 +357,7 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         beat->event.beatsPerBar = state_.beatsPerBar;
         beat->event.locked = state_.locked;
         beat->event.acquired = state_.acquired;
+        beat->event.locksEarned = state_.locksEarned;
         beat->event.confidence = state_.confidence;
         beat->event.contrast = state_.contrast;
         beat->state = state_;

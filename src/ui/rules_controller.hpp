@@ -5,6 +5,7 @@
 #include "core/output/output_runner.hpp"
 #include "core/settings/settings.hpp"
 #include "core/trigger/rule.hpp"
+#include "ui/armed.hpp"
 #include "ui/delete_guard.hpp"
 #include "ui/model_rows.hpp"
 #include "ui/rule_presets.hpp"
@@ -16,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -430,6 +432,7 @@ private:
         /// A's beat of the bar and its wait (2026-10-06).
         kBeatOfBarBox,
         kDelayBox,
+        kNameBox,
     };
     /// A keystroke in a box; `index` is the row and `field` which box of it — the numbering is
     /// the markup's (`slot-typed`, `follow-typed`, `palette-typed`, `rule-typed`). See `typing_`.
@@ -515,6 +518,23 @@ private:
     /// than the operator's choice: a DMX level is a byte, a pan is a percentage. Nothing for an
     /// OSC segment or a MIDI value. What a slot switched to shuffle seeds its range from.
     std::optional<std::pair<int, int>> slotRange(int slot);
+    /// Why slot `slot` cannot send `number`: past what it carries, or not a whole number. What it
+    /// sent instead was the nearest it could, with the box still showing what was typed.
+    std::optional<std::string> outOfRange(int slot, double number) const;
+    /// What a box refused over: "a CC number", "a velocity".
+    std::string slotNoun(int slot) const;
+    /// The live values worth offering in a slot, in the order its list shows them — with the one it
+    /// is on, whatever that is.
+    std::vector<trigger::LiveSource> liveChoices(const trigger::Slot& slot,
+                                                 trigger::LiveSource on) const;
+    /// ÷2 and ×2's words, whether ÷2 has anything left to do, and the pattern as it plays.
+    void publishRate(const trigger::Rule::Config& rule);
+    double rateOf(const trigger::Rule::Config& rule) const;
+    /// A rule's × pressed. One rule goes at once; several, a preset just added among them, ask
+    /// first: they go with no way back, and every rule of a preset arrives picked.
+    void pressRuleMark(int index);
+    /// Something else has been done since.
+    void disarmRules();
     /// The THEN SEND rows, and the list of kinds this rule's send kind allows one to be.
     void publishFollowUps();
     /// The line each section's heading reads while it is folded — what it holds — for the rule
@@ -580,6 +600,16 @@ private:
     Repeater<SlotRow> slotRows_;
     /// A rule row's ×, and a follow-up row's: a double-click on either is one deletion.
     DeleteGuard ruleMarks_;
+    /// The × that would take several rules, pressed once: that row's id and the ids that would go.
+    Armed ruleArmed_;
+    std::string ruleArmedOn_;
+    /// The rule picking "MIDI note" gave a release, by id: taken off again, untouched, when it is
+    /// switched to something that is not held.
+    std::string releaseGivenTo_;
+    /// The live values' lists, one for each set of them a slot can be offered.
+    std::map<std::vector<trigger::LiveSource>,
+             std::shared_ptr<slint::VectorModel<slint::SharedString>>>
+        liveLists_;
     DeleteGuard copyMarks_;
     DeleteGuard followMarks_;
     /// The palette swatches. A model of its own rather than a field of `SlotRow`, because a

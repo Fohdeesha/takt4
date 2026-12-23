@@ -968,6 +968,29 @@ TEST_CASE("a file that cannot be read says why, in plain words, where it was ask
     CHECK(patch.library().empty());
 }
 
+TEST_CASE("IMPORT is not done over a universe it would not take", "[ui][dmx][import]") {
+    // "1:2" typed and IMPORT pressed: the fixtures went onto the universe before, over the message
+    // saying what was typed was not one.
+    Rig rig;
+    FixturesController patch(rig.runner, onePar());
+    auto& window = patch.window();
+    patch.openImport();
+    patch.importFile(diabloS());
+    window.invoke_import_universe_typed("1:2"); // typed, not entered
+    window.invoke_import_confirmed();
+    CHECK(patch.importing());
+    CHECK(patch.fixtures().size() == 1);
+    CHECK(patch.library().empty());
+    CHECK(window.get_status_error());
+    CHECK_THAT(std::string(window.get_status()), ContainsSubstring("A universe is a number"));
+    // Typed properly, it goes there.
+    window.invoke_import_universe_typed("3");
+    window.invoke_import_confirmed();
+    CHECK_FALSE(patch.importing());
+    REQUIRE(patch.fixtures().size() == 2);
+    CHECK(patch.fixtures()[1].universe == 3);
+}
+
 TEST_CASE("what is typed into the import's boxes is what IMPORT makes", "[ui][dmx][import]") {
     // A count typed and never entered, then IMPORT clicked: the click commits it before IMPORT
     // reads it, as every action in this window commits what was typed first.

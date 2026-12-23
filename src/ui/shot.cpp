@@ -495,11 +495,6 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         colorKinds->push_back(slint::SharedString(std::string(trigger::labelOf(kind))));
     }
     window.set_color_generator_kinds(colorKinds);
-    auto sources = std::make_shared<slint::VectorModel<slint::SharedString>>();
-    for (const trigger::LiveSource source : trigger::kLiveSources) {
-        sources->push_back(slint::SharedString(std::string(trigger::labelOf(source))));
-    }
-    window.set_live_sources(sources);
     auto hosts = std::make_shared<slint::VectorModel<slint::SharedString>>();
     for (const rule_presets::HostPreset& preset : rule_presets::kHostPresets) {
         hosts->push_back(slint::SharedString(preset.label));
@@ -724,7 +719,7 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         window.set_effect_unit(2);        // bars
         window.set_effect_curve_index(0); // linear
         window.set_rule_muted(true);
-        window.set_rule_rate(slint::SharedString("2× faster"));
+        window.set_rule_rate(slint::SharedString("now every 2 bars"));
         window.set_send_summary(slint::SharedString("color on heads, lasers"));
 
         auto palette = std::make_shared<slint::VectorModel<PaletteEntry>>();
@@ -826,9 +821,9 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         window.set_beat_of_bar(2);
         window.set_beat_of_bar_word(slint::SharedString("from beat"));
         window.set_beat_of_bar_after(slint::SharedString("of the bar"));
-        window.set_rule_rate(slint::SharedString("16× slower"));
+        window.set_rule_rate(slint::SharedString("now every 64 beats"));
         window.set_when_summary(
-            slint::SharedString("every 2 beats from beat 2 of the bar · 16× slower"));
+            slint::SharedString("every 2 beats from beat 2 of the bar · now every 64 beats"));
     } else if (state == "log") {
         window.set_log_open(true);
     } else if (state == "qlc") {

@@ -358,6 +358,29 @@ std::vector<Overlap> overlappingFixtures(const std::vector<Fixture>& patch) {
     return out;
 }
 
+std::optional<std::uint16_t> freeRunAfter(const std::vector<Fixture>& patch, PortAddress universe,
+                                          std::uint16_t after, std::size_t channels) {
+    std::array<bool, kChannelsPerUniverse + 1> taken{};
+    for (const Fixture& fixture : patch) {
+        if (fixture.universe != universe) {
+            continue;
+        }
+        for (std::size_t c = fixture.address;
+             c <= lastChannelOf(fixture) && c <= kChannelsPerUniverse; ++c) {
+            taken[c] = true;
+        }
+    }
+    const std::size_t wanted = std::max<std::size_t>(channels, 1);
+    std::size_t run = 0;
+    for (std::size_t c = std::size_t{after} + 1; c <= kChannelsPerUniverse; ++c) {
+        run = taken[c] ? 0 : run + 1;
+        if (run == wanted) {
+            return static_cast<std::uint16_t>(c + 1 - wanted);
+        }
+    }
+    return std::nullopt;
+}
+
 std::span<const FixtureMode> builtinModes() noexcept {
     return kModes;
 }

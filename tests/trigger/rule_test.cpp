@@ -699,6 +699,194 @@ TEST_CASE("a rule's generators are its own", "[trigger][rule]") {
     }
 }
 
+TEST_CASE("a live value that is a part of a whole is spread over the slot it is sent in",
+          "[trigger][rule]") {
+    // "BPM normalised" and "confidence" run from 0 to 1, and a MIDI or lighting slot is a whole
+    // number: a controller following the tempo sent 0 at 90, at 128 and at 174 BPM.
+    using takt4::trigger::LiveSource;
+    using takt4::trigger::SlotRole;
+    Context context;
+    context.bpm = 128.0;
+    context.confidence = 0.5;
+    context.intensity = takt4::features::Intensity::Normal;
+    context.meter = 4;
+    context.beatInBar = 3;
+    const auto live = [](LiveSource source) {
+        Generator::Config config;
+        config.kind = GeneratorKind::Live;
+        config.source = source;
+        config.normaliseLow = 60.0;
+        config.normaliseHigh = 180.0;
+        return config;
+    };
+    const auto midi = [&](Message::Kind kind, LiveSource source) {
+        Rule::Config config;
+        config.id = "live";
+        config.sendKind = kind;
+        config.number.kind = GeneratorKind::Fixed;
+        config.numberChosen = true;
+        config.value = live(source);
+        return Rule(config).fire(context)->value;
+    };
+    CHECK(midi(Message::Kind::MidiCc, LiveSource::BpmNormalised) == 72); // 68 of 120, of 127
+    CHECK(midi(Message::Kind::MidiCc, LiveSource::Confidence) == 64);
+    CHECK(midi(Message::Kind::MidiCc, LiveSource::Intensity) == 64); // the middle of three
+    CHECK(midi(Message::Kind::MidiCc, LiveSource::BeatInBar) == 3);  // a count is what it is
+    CHECK(midi(Message::Kind::MidiPitchBend, LiveSource::BpmNormalised) == 9284);
+    context.intensity = takt4::features::Intensity::Intense;
+    context.bpm = 200.0; // past the end of the range
+    CHECK(midi(Message::Kind::MidiCc, LiveSource::Intensity) == 127);
+    CHECK(midi(Message::Kind::MidiCc, LiveSource::BpmNormalised) == 127);
+
+    // Which program or which note is not an amount: the intensity picks one of three.
+    Rule::Config program;
+    program.id = "program";
+    program.sendKind = Message::Kind::MidiProgramChange;
+    program.number = live(LiveSource::Intensity);
+    program.numberChosen = true;
+    CHECK(Rule(program).fire(context)->number == 2);
+
+    // A lamp and a move: 255 and a hundred parts.
+    context.bpm = 120.0;
+    Rule::Config lamp;
+    lamp.id = "lamp";
+    lamp.sendKind = Message::Kind::Dmx;
+    lamp.dmx.fixtures = {"par"};
+    lamp.dmx.effect = takt4::dmx::EffectKind::Level;
+    lamp.dmx.level = live(LiveSource::BpmNormalised);
+    CHECK(Rule(lamp).fire(context)->payload.level == 128);
+    lamp.dmx.effect = takt4::dmx::EffectKind::Color;
+    lamp.dmx.colorMode = takt4::trigger::ColorMode::Mix;
+    lamp.dmx.green = live(LiveSource::Intensity);
+    CHECK(Rule(lamp).fire(context)->payload.color.g == 255);
+    lamp.dmx.effect = takt4::dmx::EffectKind::Position;
+    lamp.dmx.pan = live(LiveSource::BpmNormalised);
+    CHECK(Rule(lamp).fire(context)->payload.pan == Catch::Approx(0.5f));
+
+    // OSC carries the float as it is: Resolume's tempo is one.
+    Rule::Config osc;
+    osc.id = "osc";
+    osc.address = "/tempo";
+    osc.value = live(LiveSource::BpmNormalised);
+    CHECK(Rule(osc).fire(context)->argument.asFloat() == Catch::Approx(0.5f));
+
+    // And every source the editor offers a slot moves there, over an hour of a set.
+    const auto drawn = [&](Message::Kind kind, SlotRole role, LiveSource source,
+                           const Context& at) {
+        Rule::Config config;
+        config.id = "all";
+        config.sendKind = kind;
+        config.numberChosen = true;
+        config.number.kind = GeneratorKind::Fixed;
+        config.dmx.fixtures = {"par"};
+        config.dmx.effect = role == SlotRole::Pan ? takt4::dmx::EffectKind::Position
+                                                  : takt4::dmx::EffectKind::Level;
+        for (const takt4::trigger::Slot& slot : takt4::trigger::slotLayout(config)) {
+            if (slot.role == role) {
+                takt4::trigger::slotGenerator(config, slot) = live(source);
+            }
+        }
+        const std::optional<Message> sent = Rule(config).fire(at);
+        REQUIRE(sent.has_value());
+        return role == SlotRole::Number  ? sent->number
+               : role == SlotRole::Value ? sent->value
+               : role == SlotRole::Level ? static_cast<int>(sent->payload.level)
+                                         : static_cast<int>(sent->payload.pan * 100.0f);
+    };
+    int offered = 0;
+    for (const auto& [kind, role] : {std::pair{Message::Kind::MidiNote, SlotRole::Number},
+                                     std::pair{Message::Kind::MidiCc, SlotRole::Value},
+                                     std::pair{Message::Kind::MidiPitchBend, SlotRole::Value},
+                                     std::pair{Message::Kind::Dmx, SlotRole::Level},
+                                     std::pair{Message::Kind::Dmx, SlotRole::Pan}}) {
+        for (const LiveSource source : takt4::trigger::kLiveSources) {
+            if (!takt4::trigger::liveSourceFits(source, kind, role)) {
+                continue;
+            }
+            ++offered;
+            INFO(takt4::trigger::labelOf(kind) << ", " << takt4::trigger::labelOf(source));
+            Context early;
+            early.bpm = 90.0;
+            early.confidence = 0.4;
+            early.intensity = takt4::features::Intensity::Normal;
+            early.meter = 3;
+            early.beatInBar = 1;
+            early.beats = 3000;
+            early.bars = 1000;
+            Context late = early;
+            late.bpm = 140.0;
+            late.confidence = 0.8;
+            late.intensity = takt4::features::Intensity::Intense;
+            late.meter = 4;
+            late.beatInBar = 4;
+            late.beats = 7200;
+            late.bars = 1800;
+            CHECK(drawn(kind, role, source, early) != drawn(kind, role, source, late));
+        }
+    }
+    CHECK(offered == 5 + 5 + 8 + 4 + 3);
+}
+
+TEST_CASE("a value that cannot go in an address is said, and a slot with nothing else never fires",
+          "[trigger][rule]") {
+    // "front wash" typed as a name: every fire was thrown away, under a healthy green dot.
+    using takt4::trigger::notInAnAddress;
+    for (const char* bad :
+         {"front wash", "a,b", "a/b", "#1", "50*", "why?", "[x]", "{y}", "\xC3\xA9"}) {
+        INFO(bad);
+        CHECK(notInAnAddress(bad).find(bad) != std::string::npos);
+    }
+    for (const char* good : {"front-wash", "front_wash", "7", "3.5", "A1!", "layer.2"}) {
+        INFO(good);
+        CHECK(notInAnAddress(good).empty());
+    }
+    Rule::Config config;
+    config.id = "named";
+    config.address = "/takt4/{name}";
+    config.segments.resize(1);
+    Generator::Config& name = config.segments[0];
+    name.kind = GeneratorKind::Fixed;
+    name.fixed = Value::ofText("front wash");
+    CHECK(Rule(config).problem().find("\"front wash\" cannot go in an address") !=
+          std::string::npos);
+    name.fixed = Value::ofText("front-wash");
+    CHECK(Rule(config).valid());
+    CHECK(Rule(config).fire(Context{})->address == "/takt4/front-wash");
+
+    // One among others is skipped, and said by whoever asks; none that will do is no rule.
+    name.kind = GeneratorKind::Cycle;
+    name.pool = takt4::trigger::Pool::List;
+    name.values = {Value::ofText("drums"), Value::ofText("front wash")};
+    CHECK(Rule(config).valid());
+    CHECK(takt4::trigger::badSegment(name).find("\"front wash\"") != std::string::npos);
+    name.values = {Value::ofText("back wash"), Value::ofText("front wash")};
+    CHECK_FALSE(Rule(config).valid());
+    // Behind another kind's choices, what a list held is not drawn.
+    name.kind = GeneratorKind::Random;
+    name.pool = takt4::trigger::Pool::Range;
+    CHECK(Rule(config).valid());
+    CHECK(takt4::trigger::badSegment(name).empty());
+}
+
+TEST_CASE("a halving stops where the rule fires on every one", "[trigger][rule]") {
+    // It built up unseen, and the doublings after it did nothing until it was used up.
+    Rule::Config config;
+    config.id = "bars";
+    config.address = "/bars";
+    config.trigger = Trigger::Bar;
+    config.every = 4;
+    Rule rule(config);
+    for (int press = 0; press < 5; ++press) {
+        rule.nudgeRate(0.5);
+    }
+    CHECK(rule.effectiveEvery() == 1);
+    CHECK(rule.rate() == 0.25);
+    rule.nudgeRate(2.0);
+    CHECK(rule.effectiveEvery() == 2);
+    rule.nudgeRate(2.0);
+    CHECK(rule.rate() == 1.0);
+}
+
 TEST_CASE("every trigger has a name that reads back", "[trigger][rule]") {
     for (const Trigger trigger : takt4::trigger::kTriggers) {
         INFO("trigger " << static_cast<int>(trigger));

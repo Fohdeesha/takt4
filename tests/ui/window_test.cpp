@@ -704,7 +704,7 @@ TEST_CASE("a mixed rig's output rows fit the window at its narrowest", "[ui]") {
         CHECK(std::abs(midi[3].second - osc[4].second) <= 3); // to the port box's right edge
     }
     // The delay heading over the slider and its reading, not over the × column.
-    CHECK(std::abs(middleOf(headings[5]) - (kWidth - 26 - 24 - 6 - 239 / 2.0f)) <= 3.0f);
+    CHECK(std::abs(middleOf(headings[5]) - (kWidth - 26 - 32 - 6 - 239 / 2.0f)) <= 3.0f);
 }
 
 TEST_CASE("a delay slider follows its row after it has been dragged", "[ui]") {
@@ -3571,9 +3571,10 @@ TEST_CASE("outputs are parsed, and a bad one does not lose the good ones", "[ui]
 
     SECTION("halfway through typing, the ones that already worked survive") {
         controller.acceptTarget(2, "wall", "127.0.0.1:");
-        CHECK(live().oscTargets == 1);
+        CHECK(live().oscTargets == 2); // the one being typed as it was, too
+        CHECK(live().targets[2].port == 57001);
         CHECK(controller.statusIsError());
-        CHECK(std::string(controller.window().get_status()).find("not a target") !=
+        CHECK(std::string(controller.window().get_status()).find("is not an address") !=
               std::string::npos);
         // And the half-typed row is still there, exactly as it was typed. Losing it would
         // be the field clearing itself under somebody mid-address.
@@ -3626,15 +3627,19 @@ TEST_CASE("outputs are parsed, and a bad one does not lose the good ones", "[ui]
     }
 
     SECTION("switching a row to MIDI leaves it unfinished rather than broken") {
-        // Nothing is sent until a device is picked, and that is not an error to report: the
-        // row is being filled in. Naming a device it cannot open is a different thing, and
-        // is reported — see "a MIDI target is a row like any other".
+        // It goes on as it was until a device is picked, and says so in its row — no error for the
+        // status line, the row being filled in. Naming a device it cannot open is a different
+        // thing, and is reported — see "a MIDI target is a row like any other".
         controller.setTargetKind(1, 1);
         const auto rows = controller.window().get_outputs_list();
         REQUIRE(rows->row_count() == 3);
         CHECK(rows->row_data(1)->kind_index == 1);
         CHECK(std::string(rows->row_data(1)->address).empty());
-        CHECK(live().targets.size() == 2);
+        REQUIRE(live().targets.size() == 3);
+        CHECK(live().targets[1].kind == takt4::output::OutputTarget::Kind::Osc);
+        CHECK(live().targets[1].port == 57000);
+        CHECK(std::string(rows->row_data(1)->problem) ==
+              "no MIDI device is picked: still sending to 127.0.0.1:57000");
         CHECK_FALSE(controller.statusIsError());
     }
 
@@ -3714,9 +3719,14 @@ TEST_CASE("outputs are parsed, and a bad one does not lose the good ones", "[ui]
         CHECK(live().oscTargets == 0);
     }
 
-    SECTION("and clearing the rows clears the outputs, all but Link") {
+    SECTION("a row cleared goes on as it was, and removing the rows clears the outputs but Link") {
         controller.acceptTarget(1, "", "");
-        controller.acceptTarget(2, "", "");
+        REQUIRE(live().targets.size() == 3);
+        CHECK(live().targets[1].port == 57000);
+        CHECK(std::string(controller.window().get_outputs_list()->row_data(1)->problem) ==
+              "no address is typed: still sending to 127.0.0.1:57000");
+        controller.removeTarget(2);
+        controller.removeTarget(1);
         REQUIRE(live().targets.size() == 1);
         CHECK(live().targets[0].kind == takt4::output::OutputTarget::Kind::Link);
         CHECK(live().oscTargets == 0);
@@ -4415,7 +4425,7 @@ TEST_CASE("an outage that looks for the devices again finds its interface there 
         }
         // **Its box still names it**, as missing, with its channels: both were blank, and nothing
         // on the window said which input takt4 was looking for.
-        const auto picked = [&controller](const auto& model, int index) {
+        const auto picked = [](const auto& model, int index) {
             return index >= 0 && static_cast<std::size_t>(index) < model->row_count()
                        ? std::string(*model->row_data(static_cast<std::size_t>(index)))
                        : std::string("(nothing)");
@@ -5270,6 +5280,24 @@ TEST_CASE("a saved OSC prefix that is not an address does not stop the window op
     CHECK(std::string(controller->window().get_status()).find("\"vj\"") != std::string::npos);
 }
 
+namespace {
+
+/// The redraws an autosave takes, and the moment its writer has the file for: twice over, since
+/// what changed while one was under way goes with the next.
+void savedByItself(WindowController& controller) {
+    for (int round = 0; round < 3; ++round) {
+        for (std::uint64_t i = 0; i < 4 * WindowController::kAutosaveCheckTicks; ++i) {
+            controller.tick();
+        }
+        REQUIRE(waitFor([&] { return !controller.keeper().busy(); }));
+    }
+    for (std::uint64_t i = 0; i < WindowController::kAutosaveCheckTicks; ++i) {
+        controller.tick();
+    }
+}
+
+} // namespace
+
 TEST_CASE("the settings are saved on their own a moment after a change", "[ui][settings]") {
     // The file was written on a clean exit and on SAVE, and a crash, a power cut or Windows
     // shutting down with the window open lost the whole session. No exit and no button here —
@@ -5281,18 +5309,14 @@ TEST_CASE("the settings are saved on their own a moment after a change", "[ui][s
     controller.enableAutosave(file, 0.0);
 
     // Nothing has changed since it was switched on, so nothing is written however long it runs.
-    for (std::uint64_t i = 0; i < 4 * WindowController::kAutosaveCheckTicks; ++i) {
-        controller.tick();
-    }
+    savedByItself(controller);
     CHECK_FALSE(std::filesystem::exists(file));
 
     takt4::trigger::Rule::Config strobe;
     strobe.id = "strobe";
     strobe.address = "/composition/layers/1/clips/1/connect";
     controller.setRules({strobe});
-    for (std::uint64_t i = 0; i < 4 * WindowController::kAutosaveCheckTicks; ++i) {
-        controller.tick();
-    }
+    savedByItself(controller);
     REQUIRE(std::filesystem::exists(file));
     const takt4::settings::Settings back = takt4::settings::load(file);
     REQUIRE(back.preset.rules.size() == 1);
@@ -5301,9 +5325,7 @@ TEST_CASE("the settings are saved on their own a moment after a change", "[ui][s
     // And a slider moved while the tracker is stopped is saved as moved, not as it was before
     // (the save read the engine, which takes the change only at Start).
     controller.window().invoke_fold_min_changed(91.0f);
-    for (std::uint64_t i = 0; i < 4 * WindowController::kAutosaveCheckTicks; ++i) {
-        controller.tick();
-    }
+    savedByItself(controller);
     CHECK_THAT(takt4::settings::load(file).preset.tempo.minBpm, WithinAbs(91.0, 1e-6));
 }
 
@@ -5330,7 +5352,7 @@ TEST_CASE("the autosave builds the settings' text only when they have changed", 
     strobe.id = "strobe";
     strobe.address = "/composition/layers/1/clips/1/connect";
     controller.setRules({strobe});
-    looks(4);
+    savedByItself(controller);
     CHECK(controller.autosaveTexts() == 2);
     REQUIRE(std::filesystem::exists(file));
     CHECK(takt4::settings::load(file).preset.rules.size() == 1);
@@ -5338,7 +5360,7 @@ TEST_CASE("the autosave builds the settings' text only when they have changed", 
     // And a change to any one field of a rule is one.
     strobe.every = 2;
     controller.setRules({strobe});
-    looks(4);
+    savedByItself(controller);
     CHECK(controller.autosaveTexts() == 3);
     CHECK(takt4::settings::load(file).preset.rules.at(0).every == 2u);
 }
@@ -5370,20 +5392,30 @@ TEST_CASE("a settings file held from the autosave is kept saved from the first S
     strobe.id = "strobe";
     strobe.address = "/composition/layers/1/clips/1/connect";
     controller.setRules({strobe});
-    for (std::uint64_t i = 0; i < 4 * WindowController::kAutosaveCheckTicks; ++i) {
-        controller.tick();
-    }
+    savedByItself(controller);
     CHECK(contents() == newer);
 
-    // SAVE writes over it, as the start said it would, and from then on it is kept saved.
+    // SAVE writes its own, as the start said it would, with the newer one kept beside it, and from
+    // then on it is kept saved.
     REQUIRE(controller.saveNow());
+    {
+        const std::string status(controller.window().get_status());
+        INFO(status);
+        const std::size_t at = status.find("settings.json.other-");
+        REQUIRE(at != std::string::npos);
+        const std::filesystem::path kept =
+            file.parent_path() / status.substr(at, status.find_last_of('.') - at);
+        REQUIRE(std::filesystem::exists(kept));
+        std::ifstream in(kept, std::ios::binary);
+        CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == newer);
+        in.close();
+        std::filesystem::remove(kept);
+    }
     CHECK(controller.autosaving());
     CHECK_FALSE(controller.window().get_autosave_held());
     CHECK(takt4::settings::load(file).preset.rules.size() == 1);
     controller.window().invoke_fold_min_changed(91.0f);
-    for (std::uint64_t i = 0; i < 4 * WindowController::kAutosaveCheckTicks; ++i) {
-        controller.tick();
-    }
+    savedByItself(controller);
     CHECK_THAT(takt4::settings::load(file).preset.tempo.minBpm, WithinAbs(91.0, 1e-6));
 }
 
@@ -5785,7 +5817,17 @@ TEST_CASE("removing an output row does not leave the keyboard dead", "[ui]") {
     bool removed = false;
     for (float y = kHeight - 140.0f; y > 380.0f && !removed; y -= 4.0f) {
         clickAt(window, removeX, y);
-        removed = controller.window().get_outputs_list()->row_count() == 2;
+        const auto rows = controller.window().get_outputs_list();
+        bool asked = false;
+        for (std::size_t i = 0; i < rows->row_count(); ++i) {
+            asked = asked || rows->row_data(i)->armed;
+        }
+        if (asked) { // the × said it would: the press after it does
+            std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                        std::chrono::milliseconds(60));
+            clickAt(window, removeX, y);
+        }
+        removed = rows->row_count() == 2;
     }
     REQUIRE(removed);
     press(window, kEscape);
@@ -6019,6 +6061,9 @@ TEST_CASE("typing a host and then removing the row above it keeps the host on it
     for (const char c : std::string("127.0.0.9")) {
         press(window, std::string(1, c));
     }
+    clickAt(window, kWidth - 34.0f, at[1]); // armed
+    REQUIRE(rows->row_data(1)->armed);
+    std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() + std::chrono::milliseconds(60));
     clickAt(window, kWidth - 34.0f, at[1]);
     // What the event loop does next, in the order it does it: the box's late commit, then a
     // redraw — which would otherwise build the moved row again before the commit could land.
@@ -6040,6 +6085,155 @@ TEST_CASE("typing a host and then removing the row above it keeps the host on it
     CHECK(find("B").host == "127.0.0.9");  // the output it was typed for
     CHECK(find("C").host == cHost);        // and not the one that moved up under the box
     nothingReal.check();
+}
+
+TEST_CASE(
+    "an output's x arms it, says how many rules reach it, and only a press after that deletes it",
+    "[ui]") {
+    // Beside the delay's number, which is clicked to type in: one click took the output away with
+    // the id every rule is routed to it by, and an output added again reached none of them.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const takt4::testing::LoopbackReceiver deckEnd;
+    takt4::settings::Settings saved;
+    takt4::output::OutputTarget deck;
+    REQUIRE(takt4::output::parseOutputTarget("deck = 127.0.0.1:" + std::to_string(deckEnd.port()),
+                                             deck));
+    deck.id = "deck-id";
+    saved.preset.outputs = {deck};
+    takt4::trigger::Rule::Config rule;
+    rule.id = "r1";
+    rule.name = "to the deck";
+    rule.outputs = {"deck-id"};
+    saved.preset.rules = {rule};
+    WindowController controller(tracker, saved);
+    constexpr float kWidth = 1000.0f;
+    constexpr float kHeight = 1100.0f;
+    layOut(controller, kWidth, kHeight);
+    auto& window = controller.window().window();
+    const auto settle = [&controller] {
+        controller.tick();
+        slint::platform::update_timers_and_animations();
+    };
+    const auto rows = controller.window().get_outputs_list();
+    REQUIRE(rows->row_count() == 2);
+    const std::vector<float> at = outputRowsAt(controller, kHeight);
+    REQUIRE(at[1] > 0.0f);
+    const auto press = [&] {
+        clickAt(window, kWidth - 34.0f, at[1]);
+        settle();
+    };
+    const auto pastDoubleClick = [] {
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                    std::chrono::milliseconds(60));
+    };
+
+    press();
+    press(); // a double-click
+    CHECK(rows->row_count() == 2);
+    CHECK(rows->row_data(1)->armed);
+    CHECK(controller.statusIsError());
+    CHECK(std::string(controller.window().get_status()).find("1 rule is routed to it") !=
+          std::string::npos);
+
+    // Anything else touched lets go of it: a box, the page, the delay's slider.
+    for (const auto& [x, y] :
+         {std::pair{110.0f, at[1]}, std::pair{5.0f, 5.0f}, std::pair{kWidth - 200.0f, at[1]}}) {
+        INFO("clicked " << x << ", " << y);
+        clickAt(window, 5.0f, 5.0f); // from nothing armed
+        settle();
+        pastDoubleClick();
+        press();
+        REQUIRE(rows->row_count() == 2);
+        REQUIRE(rows->row_data(1)->armed);
+        clickAt(window, x, y);
+        settle();
+        CHECK_FALSE(rows->row_data(1)->armed);
+        pastDoubleClick();
+        press();
+        CHECK(rows->row_count() == 2); // armed again, not deleted
+    }
+
+    // And a press after it, with nothing between, deletes it.
+    clickAt(window, 5.0f, 5.0f);
+    settle();
+    pastDoubleClick();
+    press();
+    REQUIRE(rows->row_data(1)->armed);
+    pastDoubleClick();
+    press();
+    CHECK(rows->row_count() == 1);
+}
+
+TEST_CASE("a MIDI device plugged in is offered within seconds, running or not, and no output moves "
+          "to another device for it",
+          "[ui][midi]") {
+    // The lists were read at the start and by RESCAN alone, which is refused while an input is
+    // open: a pad plugged in mid-show could be picked only by stopping the show.
+    LiveTracker tracker(kWeights, kStateSpace);
+    takt4::settings::Settings saved;
+    takt4::output::OutputTarget synth;
+    synth.id = "synth-id";
+    synth.name = "keys";
+    synth.kind = takt4::output::OutputTarget::Kind::Midi;
+    synth.device = "synth";
+    saved.preset.outputs = {synth};
+    WindowController controller(tracker, saved);
+    controller.setControlRetrySeconds(0.0);
+    auto& window = controller.window();
+    WindowController::MidiPorts machine{{"pad A"}, {"synth"}};
+    controller.setMidiPortLister([&machine] { return machine; });
+    constexpr float kWidth = 1000.0f;
+    constexpr float kHeight = 1100.0f;
+    layOut(controller, kWidth, kHeight);
+    const std::vector<float> at = outputRowsAt(controller, kHeight);
+    REQUIRE(at[1] > 0.0f);
+    const auto listed = [](const auto& model) {
+        std::vector<std::string> out;
+        for (std::size_t i = 1; i < model->row_count(); ++i) {
+            out.emplace_back(*model->row_data(i));
+        }
+        return out;
+    };
+    const auto shownDevice = [&window] {
+        const auto rows = window.get_outputs_list();
+        const auto index = static_cast<std::size_t>(rows->row_data(1)->device_index);
+        return std::string(*window.get_output_devices()->row_data(index));
+    };
+    controller.tick();
+    REQUIRE(listed(window.get_output_devices()) == std::vector<std::string>{"synth"});
+    REQUIRE(listed(window.get_midi_in_ports()) == std::vector<std::string>{"pad A"});
+    REQUIRE(shownDevice() == "synth");
+
+    // Plugged in, and listed by the machine ahead of the one in use.
+    machine = {{"pad 0", "pad A"}, {"drum machine", "synth"}};
+    // Not under a hand on the row: its delay's slider held.
+    const slint::LogicalPosition slider({kWidth - 200.0f, at[1]});
+    window.window().dispatch_pointer_move_event(slider);
+    window.window().dispatch_pointer_press_event(slider, slint::PointerEventButton::Left);
+    slint::platform::update_timers_and_animations();
+    REQUIRE(window.get_hand_on());
+    controller.tick();
+    CHECK(listed(window.get_output_devices()) == std::vector<std::string>{"synth"});
+    window.window().dispatch_pointer_release_event(slider, slint::PointerEventButton::Left);
+    slint::platform::update_timers_and_animations();
+    REQUIRE_FALSE(window.get_hand_on());
+    controller.tick();
+    CHECK(listed(window.get_output_devices()) == std::vector<std::string>{"drum machine", "synth"});
+    CHECK(listed(window.get_midi_in_ports()) == std::vector<std::string>{"pad 0", "pad A"});
+    CHECK(shownDevice() == "synth");
+
+    // Renamed: the row goes with its device, and what it sends to is still the synth.
+    controller.setTargetName(1, "lead", true);
+    controller.tick();
+    const auto targets = seen(controller).targets;
+    REQUIRE(targets.size() == 2);
+    CHECK(targets[1].device == "synth");
+    CHECK(shownDevice() == "synth");
+
+    // Pulled out: still the row's device, said not to be there.
+    machine = {{"pad A"}, {"drum machine"}};
+    controller.tick();
+    CHECK(shownDevice() == "synth \xE2\x80\x94 not plugged in");
 }
 
 TEST_CASE("an output's on tick follows its row when the rows change under it", "[ui]") {
@@ -6818,7 +7012,7 @@ TEST_CASE("a delay reading takes a typed number, and Escape leaves it as it was"
     // column, typing a number and Enter, until the deck's delay is that number. Each miss is
     // followed by a click on the background — never Escape, which with no box open is PANIC.
     // Below the latency reading, which is in the same column and would take the number too.
-    constexpr float kReadingX = 940.0f;
+    constexpr float kReadingX = 932.0f;
     constexpr float kBackgroundX = 985.0f;
     float readingY = -1.0f;
     for (float y = 1000.0f; y < 1270.0f && readingY < 0.0f; y += 3.0f) {
@@ -7174,7 +7368,12 @@ TEST_CASE("a MIDI row's device dropdown follows its row after the device list ch
                 now.device == "takt4 test B") {
                 deviceX = x;
             } else if (now.kind != takt4::output::OutputTarget::Kind::Midi ||
-                       now.device != "takt4 test C") {
+                       now.device != "takt4 test C" ||
+                       probe.window()
+                               .get_outputs_list()
+                               ->row_data(static_cast<std::size_t>(deck))
+                               ->kind_index !=
+                           static_cast<int>(takt4::output::OutputTarget::Kind::Midi)) {
                 probe.setOscTargets(lines);
                 settle();
                 settle();
@@ -8523,7 +8722,7 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     const int clockRow = deckRow + 17 + 8 + 17;
     click(41.0f, linkRow);
     expect({"on 0 0"}, "Link's on box");
-    const auto linkInk = occupied(shot, linkRow - 14, linkRow + 13, 150, 500, kSheet, 5);
+    const auto linkInk = occupied(shot, linkRow - 14, linkRow + 13, 150, 490, kSheet, 5);
     INFO("Link row: " << spans(linkInk));
     REQUIRE_FALSE(linkInk.empty());
     click(middleOf(linkInk.back()), linkRow);
@@ -14701,6 +14900,8 @@ TEST_CASE("changes that are not being kept are said beside SAVE for as long as i
     // Said once on the status line, which the next START, preset load or remote command took: from
     // then on nothing showed that a rig was no longer being saved.
     LiveTracker tracker(kWeights, kStateSpace);
+    // An input of its own: on a machine with none, the line leads with that.
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
     WindowController controller(tracker);
     const takt4::test::TempDir dir;
     // The file SAVE and the autosave both write, with a folder where it has to be.
@@ -14852,4 +15053,296 @@ TEST_CASE("the status line opens the whole of what it says and what it said befo
     REQUIRE(window.get_messages_open());
     clickAt(window.window(), 780.0f, 100.0f);
     CHECK_FALSE(window.get_messages_open());
+}
+
+TEST_CASE("an output mistyped goes on as it was, and is still in the settings", "[ui]") {
+    // A port typed as "70o0" stopped a working output on the spot with its row still ticked, and
+    // three seconds later the settings were saved without it: its delay and the id every rule is
+    // routed by went with it.
+    LiveTracker tracker(kWeights, kStateSpace);
+    takt4::settings::Settings saved;
+    takt4::output::OutputTarget media;
+    REQUIRE(takt4::output::parseOutputTarget("media = 127.0.0.1:57000", media));
+    media.id = "o-media";
+    media.delaySeconds = -0.2;
+    saved.preset.outputs = {media};
+    WindowController controller(tracker, saved);
+    const int row = rowNamed(controller, "media");
+    REQUIRE(row > 0);
+    const auto rowNow = [&] {
+        return *controller.window().get_outputs_list()->row_data(static_cast<std::size_t>(row));
+    };
+    controller.setTargetPort(row, "70o0", true);
+    CHECK(std::string(rowNow().port) == "70o0"); // as it was typed
+    CHECK(std::string(rowNow().problem) ==
+          "\"70o0\" is not a port (1 to 65535): still sending to 127.0.0.1:57000");
+    CHECK(controller.window().get_outputs_failing() == 1); // and counted, on the folded heading
+    CHECK(std::string(controller.window().get_status()).find("media: \"70o0\" is not a port") !=
+          std::string::npos);
+    const auto kept = [&] { return outputNamed(controller, "media"); };
+    CHECK(kept().port == 57000);
+    {
+        const takt4::settings::Settings out = controller.currentSettings();
+        const takt4::output::OutputTarget* const there =
+            takt4::output::findTarget(out.preset.outputs, "o-media");
+        REQUIRE(there != nullptr);
+        CHECK(there->port == 57000);
+        CHECK(there->delaySeconds == media.delaySeconds);
+    }
+    // What the row says besides its address is still taken: its delay, its switch, its name.
+    controller.setTargetDelay(row, -50.0f);
+    CHECK(kept().delaySeconds == Catch::Approx(-0.05));
+    controller.setTargetEnabled(row, false);
+    CHECK_FALSE(kept().enabled);
+    CHECK(std::string(rowNow().problem) ==
+          "\"70o0\" is not a port (1 to 65535): it was 127.0.0.1:57000");
+    controller.setTargetEnabled(row, true);
+    // Put right, it goes where it says.
+    controller.setTargetPort(row, "57010", true);
+    CHECK(kept().port == 57010);
+    CHECK(kept().id == "o-media");
+    CHECK(std::string(rowNow().problem).empty());
+    CHECK(std::string(controller.window().get_status()).find("not a port") == std::string::npos);
+    // And mistyped again it goes on as that, not as it was at first.
+    controller.setTargetHost(row, "", true);
+    CHECK(kept().port == 57010);
+    CHECK(std::string(rowNow().problem) == "no address is typed: still sending to 127.0.0.1:57010");
+    // A row that never was an output has nothing to go on as.
+    controller.addTarget();
+    const int added = static_cast<int>(controller.window().get_outputs_list()->row_count()) - 1;
+    controller.removeTarget(row);
+    controller.setTargetPort(added - 1, "0", true);
+    const auto last =
+        *controller.window().get_outputs_list()->row_data(static_cast<std::size_t>(added - 1));
+    CHECK(std::string(last.problem).find("\"0\" is not a port") == 0);
+}
+
+TEST_CASE("a takt4 left idle does not write its old show over one edited elsewhere",
+          "[ui][settings]") {
+    // The same settings file run from two computers. The way out wrote it whether or not anything
+    // had changed, and never looked at what was there.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const takt4::test::TempDir dir;
+    const std::filesystem::path file = dir.path() / "settings.json";
+    const auto bytes = [](const std::filesystem::path& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto others = [&dir] {
+        std::vector<std::filesystem::path> out;
+        for (const auto& entry : std::filesystem::directory_iterator(dir.path())) {
+            if (entry.path().filename().string().find(".other-") != std::string::npos) {
+                out.push_back(entry.path());
+            }
+        }
+        return out;
+    };
+    REQUIRE(takt4::settings::save(takt4::settings::Settings{}, file));
+    WindowController controller(tracker);
+    controller.enableAutosave(file, 0.0);
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "the other computer's evening";
+    }
+    SECTION("closed with nothing changed") {
+        CHECK(controller.saveOnExit(std::chrono::seconds{5}));
+        CHECK(bytes(file) == "the other computer's evening");
+        CHECK(others().empty());
+    }
+    SECTION("closed with something changed: both are there, and it is said") {
+        controller.setPhraseBars(3);
+        CHECK(controller.saveOnExit(std::chrono::seconds{5}));
+        CHECK(takt4::settings::load(file).preset.phraseBars == 3);
+        REQUIRE(others().size() == 1);
+        CHECK(bytes(others()[0]) == "the other computer's evening");
+        const std::string status(controller.window().get_status());
+        INFO(status);
+        CHECK(status.find("settings.json held something this takt4 did not write") !=
+              std::string::npos);
+    }
+    SECTION("and the autosave the same") {
+        controller.setPhraseBars(3);
+        savedByItself(controller);
+        CHECK(takt4::settings::load(file).preset.phraseBars == 3);
+        CHECK(others().size() == 1);
+        // Once: from there on it is this one's.
+        controller.setPhraseBars(5);
+        savedByItself(controller);
+        CHECK(takt4::settings::load(file).preset.phraseBars == 5);
+        CHECK(others().size() == 1);
+    }
+}
+
+TEST_CASE("a settings folder that does not answer holds neither the window nor PANIC",
+          "[ui][settings]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const std::filesystem::path file = takt4::settings::settingsFile();
+    std::filesystem::remove_all(file);
+    controller.enableAutosave(file, 0.0);
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> entered{false};
+    controller.keeper().setWriter(
+        [released, &entered](std::string_view text, const std::filesystem::path& path) {
+            entered = true;
+            released.wait();
+            return takt4::settings::saveText(text, path);
+        });
+    controller.setPhraseBars(3);
+    waitUntil(controller, [&] { return entered.load(); });
+    REQUIRE(entered);
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 30; ++i) {
+        controller.tick();
+    }
+    controller.window().invoke_panic_clicked();
+    CHECK(panickedNow(controller));
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(1));
+    controller.releasePanic();
+    // Said, once it has gone on for a while, beside SAVE and on the status line.
+    waitUntil(controller, [&] { return controller.window().get_not_saved(); });
+    CHECK(controller.window().get_not_saved());
+    CHECK(std::string(controller.window().get_status()).find("is not answering") !=
+          std::string::npos);
+    // SAVE pressed waits a moment, and says how it stands.
+    CHECK_FALSE(controller.saveNow());
+    CHECK(std::string(controller.window().get_status()).find("its folder is not answering yet") !=
+          std::string::npos);
+    release.set_value();
+    waitUntil(controller, [&] { return !controller.window().get_not_saved(); });
+    CHECK_FALSE(controller.window().get_not_saved());
+    CHECK(takt4::settings::load(file).preset.phraseBars == 3);
+    std::filesystem::remove_all(file);
+}
+
+TEST_CASE("a show saved nowhere else is replaced by a second press, not the first",
+          "[ui][settings][presets]") {
+    // Rules and a patch built all afternoon went at one LOAD, and the settings file with them
+    // three seconds later.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir dir;
+    controller.usePresetsFolder(dir.path());
+    takt4::trigger::Rule::Config rule;
+    rule.id = "r-one";
+    rule.address = "/one";
+    // Nothing built yet: LOAD and IMPORT go straight through.
+    REQUIRE(controller.savePreset("Empty"));
+    controller.setRules({rule});
+    REQUIRE(controller.savePreset("One"));
+    controller.openPresets();
+    PresetsWindow& presets = *controller.presetsWindow();
+    const auto rowOfPreset = [&](const std::string& name) {
+        const auto rows = presets.get_presets();
+        for (std::size_t i = 0; i < rows->row_count(); ++i) {
+            if (std::string(rows->row_data(i)->name) == name) {
+                return static_cast<int>(i);
+            }
+        }
+        return -1;
+    };
+    const auto armed = [&](const std::string& name) {
+        return presets.get_presets()
+            ->row_data(static_cast<std::size_t>(rowOfPreset(name)))
+            ->load_armed;
+    };
+    const auto rules = [&] { return controller.currentSettings().preset.rules.size(); };
+    const auto longEnough = [] {
+        // Past a double-click's time, so the next press is one of its own.
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() +
+                                    std::chrono::milliseconds(60));
+    };
+    // The show is preset One as it was saved: loaded over at once.
+    presets.invoke_load_clicked(rowOfPreset("Empty"));
+    REQUIRE(rules() == 0);
+    // And an empty show is nothing to lose.
+    presets.invoke_load_clicked(rowOfPreset("One"));
+    REQUIRE(rules() == 1);
+
+    // Edited since: the first press asks.
+    rule.every = 7;
+    controller.setRules({rule});
+    presets.invoke_load_clicked(rowOfPreset("Empty"));
+    CHECK(rules() == 1);
+    CHECK(armed("Empty"));
+    CHECK_FALSE(armed("One"));
+    CHECK(std::string(presets.get_said()).find("This show is not saved as a preset") == 0);
+    CHECK(presets.get_said_is_error());
+
+    SECTION("the second loads it") {
+        presets.invoke_load_clicked(rowOfPreset("Empty")); // the double-click's own second
+        CHECK(rules() == 1);
+        longEnough();
+        presets.invoke_load_clicked(rowOfPreset("Empty"));
+        CHECK(rules() == 0);
+        CHECK_FALSE(armed("Empty"));
+    }
+    SECTION("on another preset it is that one's first") {
+        longEnough();
+        presets.invoke_load_clicked(rowOfPreset("One"));
+        CHECK(controller.currentSettings().preset.rules.at(0).every == 7u);
+        CHECK(armed("One"));
+        CHECK_FALSE(armed("Empty"));
+    }
+    SECTION("anything else done lets go of it") {
+        SECTION("a name typed") {
+            presets.invoke_name_typed("something");
+        }
+        SECTION("the window closed") {
+            presets.invoke_closed();
+            controller.openPresets();
+        }
+        SECTION("SAVE, in the main window") {
+            controller.window().invoke_save_now();
+        }
+        SECTION("a delete asked for") {
+            presets.invoke_delete_clicked(rowOfPreset("One"));
+        }
+        CHECK_FALSE(armed("Empty"));
+        longEnough();
+        presets.invoke_load_clicked(rowOfPreset("Empty"));
+        CHECK(rules() == 1); // a first press again
+    }
+    SECTION("and time does") {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(9);
+        while (armed("Empty") && std::chrono::steady_clock::now() < until) {
+            controller.tick();
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        CHECK_FALSE(armed("Empty"));
+    }
+    SECTION("saved first, it goes at once") {
+        REQUIRE(controller.savePreset("Seven"));
+        presets.invoke_load_clicked(rowOfPreset("Empty"));
+        CHECK(rules() == 0);
+    }
+    SECTION("exported first, too") {
+        REQUIRE(controller.exportTo(dir.path() / "seven.json"));
+        presets.invoke_load_clicked(rowOfPreset("Empty"));
+        CHECK(rules() == 0);
+    }
+    SECTION("IMPORT asks the same, before its dialog") {
+        controller.window().invoke_import_settings(); // the button; no dialog is opened by this
+        CHECK(controller.window().get_import_armed());
+        CHECK(std::string(controller.window().get_status()).find("Press IMPORT again") !=
+              std::string::npos);
+        CHECK_FALSE(armed("Empty")); // one thing at a time
+        controller.window().invoke_save_now();
+        CHECK_FALSE(controller.window().get_import_armed());
+    }
+    SECTION("another session's: the preset it is one of is found in the folder") {
+        REQUIRE(controller.savePreset("Seven"));
+        const takt4::settings::Settings kept = controller.currentSettings();
+        const auto next = std::make_unique<WindowController>(tracker, kept);
+        next->usePresetsFolder(dir.path());
+        next->openPresets();
+        const auto rows = next->presetsWindow()->get_presets();
+        for (std::size_t i = 0; i < rows->row_count(); ++i) {
+            if (std::string(rows->row_data(i)->name) == "Empty") {
+                next->presetsWindow()->invoke_load_clicked(static_cast<int>(i));
+            }
+        }
+        CHECK(next->currentSettings().preset.rules.empty());
+    }
 }

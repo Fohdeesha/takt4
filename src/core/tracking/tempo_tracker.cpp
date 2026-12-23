@@ -1134,6 +1134,13 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
         octaveShift_ = 0;
         shiftFromTap_ = false;
     }
+    // The operator's own letting go, taken back at the tempo it was: the same record.
+    const bool sameRecord =
+        state_.acquired && tempoLetGo_ > 0.0 &&
+        std::abs(candidate_ - tempoLetGo_) <= options_.sameTempoTolerance * tempoLetGo_;
+    if (!sameRecord) {
+        ++state_.locksEarned;
+    }
     tempoLetGo_ = 0.0;
     if (replacing) {
         refinedBpm_ = 0.0; // the beat spacing under the old tempo says nothing about this one
@@ -1284,6 +1291,7 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
 }
 
 std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexcept {
+    locksBefore_ = state_.locksEarned;
     // Every frame's activation, for the contrast at the beats: see `measureContrast`.
     if (!recentActivation_.empty()) {
         recentActivation_[frame.frameIndex % recentActivation_.size()] =
@@ -1547,6 +1555,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
     event.clockOctaves = state_.clockOctaves;
     event.locked = state_.locked;
     event.acquired = state_.acquired;
+    event.locksEarned = locksBefore_;
     event.confidence = state_.confidence;
     event.contrast = state_.contrast;
     return event;

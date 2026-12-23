@@ -4353,6 +4353,64 @@ TEST_CASE("the output thread never waits on the window for its log lines", "[out
     CHECK(heard);
 }
 
+TEST_CASE("a lock taken on beat 3 is resynced on the next beat 1, and a pin let go of on none",
+          "[output][trigger]") {
+    // From the beats as the tracker calls them, through the output thread: what the Resolume preset
+    // leans on.
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, Transports::Config{});
+    Rule::Config resync;
+    resync.id = "resync";
+    resync.trigger = takt4::trigger::Trigger::LockDownbeat;
+    resync.address = "/resync";
+    runner.post(OutputCommand::rules({resync}));
+    runner.start();
+    runner.setTracking(true);
+    std::uint64_t beats = 0;
+    std::uint64_t bars = 0;
+    std::uint64_t locks = 0;
+    const auto beat = [&](std::uint32_t inBar, bool locked, bool earnsHere = false) {
+        ++beats;
+        takt4::engine::EngineBeat called;
+        called.event.bpm = 120.0;
+        called.event.confidence = 0.9;
+        called.event.locked = locked;
+        called.event.acquired = locks > 0 || earnsHere;
+        called.event.locksEarned = locks; // before this beat
+        called.event.beatsPerBar = 4;
+        called.event.beatInBar = inBar;
+        called.event.downbeat = inBar == 1;
+        locks += earnsHere ? 1 : 0;
+        called.state.bpm = 120.0;
+        called.state.confidence = 0.9;
+        called.state.locked = locked;
+        called.state.acquired = locks > 0;
+        called.state.locksEarned = locks;
+        called.state.beatsPerBar = 4;
+        called.state.beatInBar = inBar;
+        called.state.beats = beats;
+        bars += inBar == 1 ? 1U : 0U;
+        called.state.bars = bars;
+        REQUIRE(source.push(called));
+        waitForRounds(runner, 2);
+        return firesOf(runner);
+    };
+    CHECK(beat(1, false) == 0);
+    CHECK(beat(2, false) == 0);
+    CHECK(beat(3, true, true) == 0); // the lock, on beat 3
+    CHECK(beat(4, true) == 0);
+    CHECK(beat(1, true) == 1);
+    CHECK(beat(2, true) == 1);
+    CHECK(beat(3, false) == 1); // the pin let go of
+    CHECK(beat(4, false) == 1);
+    CHECK(beat(1, true) == 1); // and the same tempo taken again
+    CHECK(beat(2, true) == 1);
+    CHECK(beat(1, true, true) == 1); // a new one, earned on a beat 1
+    CHECK(beat(2, true) == 1);
+    CHECK(beat(1, true) == 2);
+    runner.stop();
+}
+
 TEST_CASE("bars are counted from the first locked downbeat after START or no signal, by the rules, "
           "/takt4/bar and the window alike, and /ctl/bar renumbers them",
           "[output][bars]") {

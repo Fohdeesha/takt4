@@ -794,6 +794,166 @@ TEST_CASE("a rule disabled while a change happens does not fire when it comes ba
     CHECK(sink.sent.size() == 1);
 }
 
+TEST_CASE("a rule on the first beat 1 after a lock fires once a lock, on that beat",
+          "[trigger][engine]") {
+    // Resolume's resync starts its bar over wherever it is told to, and it was sent as the lock was
+    // taken: on beat 3 as often as on beat 1, and again when a pin was let go of.
+    Recorder sink;
+    TriggerEngine engine(sink);
+    engine.setRules({simple("resync", Trigger::LockDownbeat)});
+    std::uint64_t locks = 0;
+    bool acquired = false;
+    bool locked = false;
+    std::uint64_t beats = 0;
+    double now = 0.0;
+    const auto context = [&](std::uint32_t inBar) {
+        Context at = beatAt(beats, inBar, 1 + beats / 4, now);
+        at.locked = locked;
+        at.acquired = acquired;
+        at.locksEarned = locks;
+        return at;
+    };
+    // The rounds between two beats, then the beat.
+    const auto beat = [&](std::uint32_t inBar) {
+        engine.advance(context(inBar == 1 ? 4 : inBar - 1));
+        ++beats;
+        now += 0.5;
+        engine.onBeat(context(inBar));
+    };
+    const auto lock = [&] {
+        ++locks;
+        locked = true;
+        acquired = true;
+    };
+
+    engine.advance(context(0));
+    lock(); // between beats 2 and 3
+    beat(3);
+    beat(4);
+    CHECK(sink.sent.empty());
+    beat(1);
+    REQUIRE(sink.sent.size() == 1);
+    CHECK(sink.sent[0].address == "/fire/resync");
+    for (int bar = 0; bar < 3; ++bar) {
+        beat(2);
+        beat(3);
+        beat(4);
+        beat(1);
+    }
+    CHECK(sink.sent.size() == 1); // once
+
+    SECTION("a pin let go of: the lock goes and comes back, and none is earned") {
+        locked = false;
+        beat(2);
+        beat(3);
+        beat(4);
+        beat(1);
+        locked = true;
+        beat(2);
+        beat(1);
+        CHECK(sink.sent.size() == 1);
+    }
+    SECTION("another lock, another one") {
+        locked = false;
+        beat(2);
+        lock();
+        beat(3);
+        beat(1);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a lock earned on a beat 1 is for the next: that beat was not placed by it") {
+        // The state says the lock is earned a round before the beat it was earned on arrives, which
+        // carries the count from before it.
+        ++locks;
+        engine.advance(context(1));
+        Context own = context(1);
+        own.locksEarned = locks - 1;
+        engine.onBeat(own);
+        CHECK(sink.sent.size() == 1);
+        beat(2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a lock lost again before its beat 1 waits for the next lock") {
+        lock();
+        beat(3);
+        locked = false;
+        beat(1);
+        CHECK(sink.sent.size() == 1);
+        lock();
+        beat(1);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("PANIC over its beat 1 holds it for the one after") {
+        lock();
+        beat(4);
+        engine.panic(context(4));
+        beat(1);
+        engine.release();
+        CHECK(sink.sent.size() == 1);
+        beat(2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a DOWNBEAT pressed on a beat gone out already is that beat 1") {
+        lock();
+        beat(3);
+        engine.onBarDeclared(context(1));
+        beat(4);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("switched off over a lock, it is not owed that one when it is switched on") {
+        engine.find("resync")->setEnabled(false);
+        lock();
+        beat(3);
+        engine.find("resync")->setEnabled(true);
+        beat(4);
+        beat(1);
+        CHECK(sink.sent.size() == 1);
+    }
+    SECTION("a condition that does not hold on that beat is tried on the next beat 1") {
+        Rule::Config sure = simple("resync", Trigger::LockDownbeat);
+        sure.conditionsOn = true;
+        sure.conditions.minConfidence = 0.95; // `beatAt` is 0.9
+        engine.setRules({sure});
+        lock();
+        beat(3);
+        beat(1);
+        CHECK(sink.sent.size() == 1);
+        ++beats;
+        now += 2.0;
+        Context surer = context(1);
+        surer.confidence = 0.99;
+        engine.onBeat(surer);
+        CHECK(sink.sent.size() == 2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("an edit to the set over a lock keeps what is owed, and one added owes nothing") {
+        lock();
+        beat(3);
+        Rule::Config renamed = simple("resync", Trigger::LockDownbeat);
+        renamed.name = "renamed";
+        engine.setRules({renamed, simple("late", Trigger::LockDownbeat)});
+        beat(4);
+        beat(1);
+        REQUIRE(sink.sent.size() == 2);
+        CHECK(sink.sent[1].address == "/fire/resync");
+    }
+    SECTION("a START, whose locks are counted from none again") {
+        engine.setListening(false);
+        locks = 0;
+        engine.setListening(true);
+        lock(); // the count it had before the STOP, and no round saw the hunt
+        beat(3);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+}
+
 TEST_CASE("a stopped tracker fires nothing the music would, and what the operator fires still goes",
           "[trigger][engine]") {
     // After STOP the engine's last state stays published, and a rule watching it — or a beat
@@ -1104,16 +1264,19 @@ TEST_CASE("a rule whose address cannot be built is counted rather than hidden",
     Rule::Config config = simple("clip", Trigger::Beat);
     config.address = "/deck/{name}";
     Generator::Config text;
-    text.kind = GeneratorKind::Fixed;
-    text.fixed = Value::ofText("a/b"); // a slash would move the message to another address
+    text.kind = GeneratorKind::Cycle;
+    text.pool = takt4::trigger::Pool::List;
+    // A slash would move the message to another address. One value of two: with nothing else to
+    // draw the rule would not be valid at all.
+    text.values = {Value::ofText("a/b"), Value::ofText("ab")};
     config.segments = {text};
     engine.setRules({config});
-    REQUIRE(engine.rule(0).valid()); // the template is fine; what fills it is not
+    REQUIRE(engine.rule(0).valid()); // the template is fine; one thing that fills it is not
 
     playBars(engine, 1);
-    CHECK(sink.sent.empty());
-    CHECK(engine.sent() == 0);
-    CHECK(engine.dropped() == 4);
+    CHECK(sink.addresses() == std::vector<std::string>{"/deck/ab", "/deck/ab"});
+    CHECK(engine.sent() == 2);
+    CHECK(engine.dropped() == 2);
 }
 
 TEST_CASE("an invalid rule is held and shown rather than dropped", "[trigger][engine]") {

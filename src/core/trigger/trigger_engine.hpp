@@ -233,7 +233,7 @@ public:
     /// STOP's half of keeping its blackout dark: the engine's last state stays published after
     /// it stops, so a rule watching it could still fire on the way down. Listening until told
     /// otherwise, which is every engine the console and the tests drive.
-    void setListening(bool on) noexcept { listening_ = on; }
+    void setListening(bool on) noexcept;
     bool listening() const noexcept { return listening_; }
 
     /// Sends every follow-up still owed, now rather than when it comes due, and latches
@@ -327,6 +327,8 @@ public:
     /// Whether a beat satisfies `rule`'s trigger — the WHEN stage, for the four that
     /// count beats and bars. Public for the tests, which state the bar grid with it.
     static bool beatSatisfies(const Rule& rule, const Context& context) noexcept;
+    /// `Trigger::LockDownbeat` at a beat, or at a bar a DOWNBEAT press declares.
+    void onBeatAfterLock(Rule& rule, const Context& context);
 
 private:
 

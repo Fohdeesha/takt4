@@ -18,7 +18,7 @@
 // every control is weltformat.slint's, which says what was asked for and shows what the controller
 // then holds — so no row is ever built again to catch up with its model.
 
-import { Btn, Count, Entry, Meter, Pick, Scroller, SpanTrack, Tick, Wf } from "weltformat.slint";
+import { Btn, Count, Entry, Hands, Meter, Pick, Scroller, SpanTrack, Tick, Wf } from "weltformat.slint";
 import { FocusSink } from "theme.slint";
 import { Band, Mark, Note, RowLabel, Section, Word } from "editor_parts.slint";
 
@@ -62,6 +62,8 @@ export struct ChannelRow {
   /// Which head a pan, tilt or fine channel moves, on a fixture with more than one
   /// (`dmx::headsOf`) — what a rule's "heads" means; 0 for every other channel.
   head: int,
+  /// Its × pressed once: red, and a press after it takes the channel out.
+  armed: bool,
 }
 
 /// One definition in the preset's library, as the import lists it.
@@ -587,6 +589,8 @@ export component FixturesWindow inherits Window {
   /// targets are doing with them. What tells "nothing is patched" from "nothing is plugged
   /// in", which look the same from the truss.
   in-out property <string> summary;
+  /// Something in it wants putting right: two fixtures on one channel, or nothing carrying them.
+  in property <bool> summary-warns;
   /// The editor's own message — "Channel 72 at 255 for 3 s." — under the top row, amber when it
   /// says something could not be done.
   in-out property <string> status;
@@ -683,6 +687,7 @@ export component FixturesWindow inherits Window {
     TouchArea {
       clicked => {
         defocus.take();
+        Hands.touched();
       }
     }
 
@@ -835,7 +840,7 @@ export component FixturesWindow inherits Window {
               padding-bottom: 12px;
               Text {
                 text: root.summary;
-                color: Wf.ink2;
+                color: root.summary-warns ? Wf.holding : Wf.ink2;
                 font-size: 14px;
                 wrap: word-wrap;
               }
@@ -1446,7 +1451,9 @@ export component FixturesWindow inherits Window {
                               width: 24px;
                               height: 24px;
                               text: "×";
-                              accessible-text: "delete channel " + channel.number;
+                              accessible-text: (channel.armed ? "delete channel " : "remove channel ") + channel.number;
+                              danger: channel.armed;
+                              asks: true;
                               font-size: 14px;
                               pad: 0px;
                               clicked => {
@@ -1605,8 +1612,8 @@ export component FixturesWindow inherits Window {
                         // Said of the whole travel it read as a protection that was not set.
                         text: root.pan-min <= 0 && root.pan-max >= 100 && root.tilt-min <= 0
                             && root.tilt-max >= 100
-                          ? "the whole travel: narrow it so no random position or path reaches the audience"
-                          : "every random position and path stays inside this, so none reaches the audience";
+                          ? "the whole travel: narrow it to keep every effect off the audience"
+                          : "no effect goes past this, but a channel's test can. Check it from the stage";
                       }
                     }
                   }
@@ -1919,7 +1926,6 @@ export component FixturesWindow inherits Window {
                             width: 88px; // as the editor's own universe box
                             horizontal-stretch: 0;
                             value: root.import-universe;
-                            placeholder: "0";
                             font-family: Wf.code;
                             typed(text) => {
                               root.import-universe-typed(text);

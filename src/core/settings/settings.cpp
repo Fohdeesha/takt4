@@ -7,6 +7,7 @@
 #include "core/io/json_depth.hpp"
 #include "core/io/utf8.hpp"
 #include "core/output/osc_publisher.hpp"
+#include "core/settings/keeper.hpp"
 #include "core/settings/rule_json.hpp"
 #include "core/settings/rule_json_node.hpp"
 #include "core/timing/prolink/packets.hpp"
@@ -19,10 +20,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <exception>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #if defined(_WIN32)
@@ -362,40 +363,6 @@ std::string describeParseError(std::string_view text, const std::exception& erro
     // An error that quotes the file can quote bytes that are not UTF-8, and this is headed for
     // the window.
     return io::validUtf8(message);
-}
-
-/// `file` renamed to `settings.json.corrupt-20260923-101500` beside itself, or empty when it
-/// could not be moved. Never replaces anything: a second damaged file within the same second
-/// gets `-1` on the end rather than taking the first one's name.
-std::filesystem::path setAside(const std::filesystem::path& file) {
-    const std::time_t now = std::time(nullptr);
-    std::tm local{};
-#if defined(_WIN32)
-    if (localtime_s(&local, &now) != 0) {
-        return {};
-    }
-#else
-    if (localtime_r(&now, &local) == nullptr) {
-        return {};
-    }
-#endif
-    char stamp[32] = {};
-    if (std::strftime(stamp, sizeof(stamp), "%Y%m%d-%H%M%S", &local) == 0) {
-        return {};
-    }
-    for (int attempt = 0; attempt < 100; ++attempt) {
-        std::filesystem::path target = file;
-        target += std::string(".corrupt-") + stamp +
-                  (attempt == 0 ? std::string{} : "-" + std::to_string(attempt));
-        std::error_code code;
-        if (std::filesystem::exists(target, code) || code) {
-            continue;
-        }
-        std::filesystem::rename(file, target, code);
-        // A rename that failed for any reason but the name will fail again under another one.
-        return code ? std::filesystem::path{} : target;
-    }
-    return {};
 }
 
 } // namespace
@@ -1068,6 +1035,7 @@ Loaded loadChecked(const std::filesystem::path& path) {
     }
     out.settings = std::move(*parsed);
     out.status = LoadStatus::Loaded;
+    out.bytes = *text;
     return out;
 }
 
@@ -1095,9 +1063,14 @@ std::string newerRulesNotice(const Preset& preset) {
 }
 
 Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::path& readFrom,
-                      bool keepBackup) {
+                      bool keepBackup, std::chrono::milliseconds patience) {
     Startup out;
-    const Loaded loaded = loadChecked(readFrom);
+    Loaded loaded = loadChecked(readFrom);
+    for (const auto until = std::chrono::steady_clock::now() + patience;
+         loaded.status == LoadStatus::Unreadable && std::chrono::steady_clock::now() < until;) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        loaded = loadChecked(readFrom);
+    }
     const std::string name = io::pathText(readFrom.filename());
     // Only the file takt4 writes to is protected by `writable`: a damaged or locked file in the
     // old per-user location is not what the next save replaces.
@@ -1124,13 +1097,16 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         // wrote the file back without them — a run of an older takt4 on another computer cost a
         // preset its timing source, its latencies and its CDJ settings, and the next start its
         // backup.
+        if (isOurs && loaded.version <= kFormatVersion) {
+            out.bytes = loaded.bytes;
+        }
         if (isOurs && loaded.version > kFormatVersion) {
             out.writable = false;
             // What it means for the operator first: the status line shows two lines of it.
             out.notice = name +
                          " is from a newer takt4, so changes here are not saved by "
-                         "themselves. EXPORT keeps them; SAVE writes over the file, and "
-                         "what only the newer one knows is lost (it is settings format " +
+                         "themselves. SAVE saves them, and keeps that file beside the new "
+                         "one: it has what only the newer takt4 knows (it is settings format " +
                          std::to_string(loaded.version) + ", and this takt4 reads " +
                          std::to_string(kFormatVersion) + ").";
         }
@@ -1138,21 +1114,32 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
             out.notice += (out.notice.empty() ? "" : " ") + rules;
         }
         return out;
-    case LoadStatus::Unreadable:
+    case LoadStatus::Unreadable: {
         out.writable = !isOurs;
-        out.notice = name + " could not be opened, so takt4 started with default settings. " +
-                     (isOurs ? "Close whatever has it open, then restart takt4: it will not save "
-                               "over the file by itself. ("
-                             : "(") +
-                     loaded.problem + ")";
+        // The copy from the last start rather than an empty show, which is what a damaged file
+        // gets — and nothing saved unasked, so the file is there when whatever has it lets go.
+        const Loaded backup = file.empty() ? Loaded{} : loadChecked(backupFile(file));
+        const bool kept = backup.status == LoadStatus::Loaded;
+        if (kept) {
+            out.settings = backup.settings;
+        }
+        out.notice =
+            name + " could not be opened, so takt4 started from " +
+            (kept ? io::pathText(backupFile(file).filename()) + ", the copy from its last start. "
+                  : std::string("default settings. ")) +
+            (isOurs ? "Close whatever has it open, then restart takt4. SAVE goes on from "
+                      "here instead, and keeps that file beside the new one. ("
+                    : "(") +
+            loaded.problem + ")";
         return out;
+    }
     case LoadStatus::Corrupt:
         break;
     }
 
     // Damaged. Moved aside first — **never** saved over, which is what used to happen: the
     // defaults it loaded as went back out on exit, over the one copy of the rig there was.
-    const std::filesystem::path aside = setAside(readFrom);
+    const std::filesystem::path aside = setAside(readFrom, "corrupt");
     if (aside.empty() && isOurs) {
         out.writable = false;
     }

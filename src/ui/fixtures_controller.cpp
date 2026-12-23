@@ -11,6 +11,7 @@
 #include "ui/window_state.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <span>
@@ -19,6 +20,12 @@
 
 namespace takt4::ui {
 namespace {
+
+/// Seconds on the steady clock, for a press that waits for its second (`Armed`).
+double secondsNow() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
+        .count();
+}
 
 /// Every string this editor shows, made safe to show — see `io::validUtf8`.
 slint::SharedString shared(const std::string& text) {
@@ -92,15 +99,27 @@ FixturesController::FixturesController(output::OutputRunner& runner,
     // (`typed_`, `draft_`).
     const auto finishing = [this](auto action) {
         return [this, action](auto... args) {
-            commitDrafts();
+            disarmChannel();
+            (void)commitDrafts();
             action(args...);
         };
     };
+    // The same for what acts on what was typed: not done when that was refused. IMPORT went ahead
+    // on the universe before, over the message saying the one typed was not one.
+    const auto unlessRefused = [this](auto action) {
+        return [this, action](auto... args) {
+            disarmChannel();
+            if (commitDrafts()) {
+                action(args...);
+            }
+        };
+    };
 
+    window_->global<Hands>().on_touched([this] { disarmChannel(); });
     window_->on_picked([this](int index) { pick(index); }); // `pick` commits them itself
-    window_->on_added(finishing([this] { add(); }));
+    window_->on_added(unlessRefused([this] { add(); }));
     // Guarded as × is: a double-click on copy made two copies, on the same channels.
-    window_->on_duplicated_at(finishing([this](int index) {
+    window_->on_duplicated_at(unlessRefused([this](int index) {
         if (copyMarks_.press(index)) {
             duplicateAt(index);
         }
@@ -149,11 +168,12 @@ FixturesController::FixturesController(output::OutputRunner& runner,
     window_->on_fixture_enabled_changed(finishing([this](bool on) { setEnabled(on); }));
     window_->on_mode_picked(finishing([this](int mode) { pickMode(mode); }));
     window_->on_channel_added(finishing([this] { addChannel(); }));
-    window_->on_channel_removed(finishing([this](int index) {
-        if (channelMarks_.press(index)) { // a double-click on × is one deletion
-            removeChannel(index);
-        }
-    }));
+    // Two presses, as a fixture's own ×: it is a few pixels from TEST, and every channel after the
+    // one it takes moves down a number, live, with no way back.
+    window_->on_channel_removed([this](int index) {
+        (void)commitDrafts();
+        pressChannelMark(index);
+    });
     window_->on_channel_role_picked(
         finishing([this](int index, int role) { pickChannelRole(index, role); }));
     window_->on_role_list_open_changed([this](bool open) { setRoleListOpen(open); });
@@ -168,10 +188,10 @@ FixturesController::FixturesController(output::OutputRunner& runner,
         finishing([this](float low, float high) { setPanRange(low, high); }));
     window_->on_tilt_range_changed(
         finishing([this](float low, float high) { setTiltRange(low, high); }));
-    window_->on_identify(finishing([this] { identify(); }));
+    window_->on_identify(unlessRefused([this] { identify(); }));
     window_->on_panic_clicked(finishing([this] { panic(); }));
     window_->on_panic_released(finishing([this] { releasePanic(); }));
-    window_->on_channel_tested(finishing([this](int index) { testChannel(index); }));
+    window_->on_channel_tested(unlessRefused([this](int index) { testChannel(index); }));
     window_->on_test_level_changed([this](int level) {
         if (takeTyped(Numbered::TestLevel, 0)) {
             setTestLevel(level);
@@ -217,7 +237,7 @@ FixturesController::FixturesController(output::OutputRunner& runner,
     window_->on_import_universe_edited([this](const slint::SharedString& text) {
         finishDraft(Field::ImportUniverse, std::string(text));
     });
-    window_->on_import_confirmed(finishing([this] { confirmImport(); }));
+    window_->on_import_confirmed(unlessRefused([this] { confirmImport(); }));
 
     window_->set_test_level(testLevel_);
     window_->set_test_seconds(static_cast<int>(kTestSeconds));
@@ -345,7 +365,7 @@ void FixturesController::publishAll() {
     publishSelected();
     publishChannels();
     publishImport();
-    window_->set_summary(shared(summary()));
+    publishSummary();
 }
 
 namespace {
@@ -533,7 +553,9 @@ void FixturesController::publishChannels() {
         const std::vector<std::uint8_t> levels = runner_.levelsOf(fixture->universe);
         rows.reserve(fixture->channels.size());
         for (std::size_t i = 0; i < fixture->channels.size(); ++i) {
-            rows.push_back(rowFor(*fixture, i, levels));
+            ChannelRow row = rowFor(*fixture, i, levels);
+            row.armed = channelArmed_.is(fixture->id + "/" + std::to_string(i));
+            rows.push_back(row);
         }
     }
     // A column for what each channel is called, only for a fixture that has names for them.
@@ -585,8 +607,17 @@ void FixturesController::tick() {
     // carrying the patch, which the main window can change with this window open.
     if (++summaryTicks_ >= 30) {
         summaryTicks_ = 0;
-        window_->set_summary(shared(summary()));
+        publishSummary();
     }
+    if (channelArmed_.lapse(secondsNow())) {
+        publishChannels(); // a second press nobody made
+        setStatus({}, false);
+    }
+}
+
+void FixturesController::publishSummary() {
+    window_->set_summary(shared(summary()));
+    window_->set_summary_warns(!dmx::overlappingFixtures(fixtures_).empty() || !noNode().empty());
 }
 
 std::string FixturesController::summary() const {
@@ -609,7 +640,7 @@ std::string FixturesController::summary() const {
         }
     }
     if (nodes == 0) {
-        text += " — no Art-Net output yet: add one in the main window";
+        text += " — " + noNode();
     } else {
         text += ", going to " + std::to_string(nodes) + (nodes == 1 ? " node" : " nodes");
     }
@@ -636,7 +667,8 @@ void FixturesController::setStatus(const std::string& text, bool error) {
     window_->set_status_error(error);
 }
 
-void FixturesController::commitDrafts() {
+bool FixturesController::commitDrafts() {
+    refused_ = false;
     // A number still being typed, then a text: each for the fixture it was typed on, and only
     // one of them can be live — only one box has the keyboard. Taken before applied, so the
     // box's own late commit finds nothing left to count (see `typed_`).
@@ -666,9 +698,11 @@ void FixturesController::commitDrafts() {
             applyField(pending.field, pending.text);
         }
     }
+    return !refused_;
 }
 
 void FixturesController::noteTyped(Numbered box, int index, int value) {
+    disarmChannel();
     const dmx::Fixture* const fixture = current();
     if (!windowsOwn(box) && fixture == nullptr) {
         return;
@@ -697,6 +731,7 @@ bool FixturesController::takeTyped(Numbered box, int index) {
 }
 
 void FixturesController::noteDraft(Field field, const std::string& text) {
+    disarmChannel();
     const dmx::Fixture* const fixture = current();
     if (!windowsOwn(field) && fixture == nullptr) {
         return;
@@ -750,6 +785,7 @@ void FixturesController::pick(int index) {
         fixtureArmed_.clear();
         publishList();
     }
+    disarmChannel();
     if (index != selected_) {
         // What the line said was about the fixture before — "Identifying head 1…" over head 2.
         // Before the drafts are committed, so a universe refused on the way out is still said.
@@ -860,10 +896,13 @@ void FixturesController::duplicate() {
     if (!copy.profile.pair.empty()) {
         copy.profile = dmx::Fixture::ProfileLink{};
     }
-    // Addressed after the one it came from, which is what duplicating a par in a row means.
-    const std::uint16_t after = dmx::lastChannelOf(*fixture);
-    copy.address = static_cast<std::uint16_t>(
-        std::min<int>(after + 1, static_cast<int>(dmx::kChannelsPerUniverse)));
+    // **On the first channels free after the one it came from**, which is what duplicating a par in
+    // a row means. It went to the next channel whatever was there, so a copy of the first of two
+    // adjacent pars landed on the second and each drove the other's lamps, live. With no room left
+    // it is the last channel, as ADD's is, and the overlap is said.
+    copy.address = dmx::freeRunAfter(fixtures_, copy.universe, dmx::lastChannelOf(*fixture),
+                                     copy.channels.size())
+                       .value_or(static_cast<std::uint16_t>(dmx::kChannelsPerUniverse));
     if (fixtures_.size() >= dmx::kMaxRoutableFixtures) {
         // A rule reaches a fixture by its place in the list, the first `kMaxRoutableFixtures`
         // only. Put in after the original, the copy would push the last fixture a rule reaches
@@ -962,6 +1001,7 @@ void FixturesController::setUniverse(const std::string& text) {
     if (!dmx::parsePortAddress(text, universe)) {
         // Refused rather than clamped, because what a half-typed box holds is not a universe
         // and writing 0 into the patch on the way to "12" would move the fixture twice.
+        refused_ = true;
         setStatus("A universe is a number from 0 to 32767, or net:sub-net:universe past the "
                   "first 256, like 1:0:4.",
                   true);
@@ -1081,6 +1121,33 @@ void FixturesController::addChannel() {
     commit();
 }
 
+void FixturesController::disarmChannel() {
+    if (channelArmed_.any()) {
+        channelArmed_.clear();
+        publishChannels();
+    }
+}
+
+void FixturesController::pressChannelMark(int index) {
+    const dmx::Fixture* const fixture = current();
+    if (fixture == nullptr || index < 0 ||
+        static_cast<std::size_t>(index) >= fixture->channels.size()) {
+        return;
+    }
+    const double now = secondsNow();
+    if (channelArmed_.press(fixture->id + "/" + std::to_string(index), now)) {
+        removeChannel(index);
+        setStatus({}, false);
+        return;
+    }
+    publishChannels();
+    const std::size_t number = std::size_t{fixture->address} + static_cast<std::size_t>(index);
+    const bool last = static_cast<std::size_t>(index) + 1 == fixture->channels.size();
+    setStatus("Press \xC3\x97 again to delete channel " + std::to_string(number) +
+                  (last ? "." : ": the channels after it move down one."),
+              true);
+}
+
 void FixturesController::removeChannel(int index) {
     dmx::Fixture* const fixture = current();
     if (fixture == nullptr || index < 0 ||
@@ -1173,7 +1240,8 @@ void FixturesController::setTiltRange(float low, float high) {
 
 void FixturesController::identify() {
     const dmx::Fixture* const fixture = current();
-    if (fixture == nullptr || refusedForPanic() || refusedForOff(*fixture, "identify")) {
+    if (fixture == nullptr || refusedForPanic() || refusedForOff(*fixture, "identify") ||
+        refusedForNoNode()) {
         return;
     }
     if (static_cast<std::size_t>(selected_) >= dmx::kMaxRoutableFixtures) {
@@ -1249,6 +1317,31 @@ bool FixturesController::refusedForOff(const dmx::Fixture& fixture, const char* 
     return true;
 }
 
+std::string FixturesController::noNode() const {
+    bool any = false;
+    for (const output::OutputTarget& target : runner_.snapshot().outputs) {
+        if (target.kind == output::OutputTarget::Kind::ArtNet) {
+            if (target.enabled) {
+                return {};
+            }
+            any = true;
+        }
+    }
+    return any ? "the Art-Net output is switched off: tick it in the main window"
+               : "no Art-Net output yet: add one in the main window";
+}
+
+bool FixturesController::refusedForNoNode() {
+    // The bars moved and the line said "Identifying": the first thing a new patch meets, with
+    // nothing leaving the computer.
+    const std::string why = noNode();
+    if (why.empty()) {
+        return false;
+    }
+    setStatus("Nothing reaches the lights \xE2\x80\x94 " + why + ".", true);
+    return true;
+}
+
 bool FixturesController::refusedForPanic() {
     // The runner drops a hand-fired effect while PANIC is engaged; this is the window saying so,
     // rather than a button that did nothing.
@@ -1281,7 +1374,7 @@ void FixturesController::testChannel(int index) {
     const dmx::Fixture* const fixture = current();
     if (fixture == nullptr || index < 0 ||
         static_cast<std::size_t>(index) >= fixture->channels.size() || refusedForPanic() ||
-        refusedForOff(*fixture, "test")) {
+        refusedForOff(*fixture, "test") || refusedForNoNode()) {
         return;
     }
     // The real DMX number, which is the fixture's start address plus the offset — the number
@@ -1523,9 +1616,10 @@ void FixturesController::answerReplace() {
     }
     const std::string model = at->model;
     const std::size_t users = fixtures::usersOf(fixtures_, id);
-    const std::vector<std::string> unlinked =
+    const fixtures::Replaced replaced =
         fixtures::replaceProfile(library_, static_cast<std::size_t>(at - library_.begin()),
                                  std::move(*import_.incoming), fixtures_);
+    const std::vector<std::string>& unlinked = replaced.unlinked;
     import_.incoming.reset();
     import_.askingAbout.reset();
     import_.entryId = id;
@@ -1550,7 +1644,17 @@ void FixturesController::answerReplace() {
             said += ": " + counted(users, "fixture", "fixtures") + " brought up to date";
         }
     }
-    setStatus(said + ".", !unlinked.empty());
+    // What was set by hand: kept, or gone with a channel the new file has not got.
+    if (!replaced.lost.empty()) {
+        said = "Check " + listed(replaced.lost) +
+               ": a parked level or a role you set was on a channel the new file does not have in "
+               "that place. " +
+               said;
+    } else if (replaced.kept > 0) {
+        said += ", with " + counted(replaced.kept, "level or role", "levels and roles") +
+                " you set kept";
+    }
+    setStatus(said + ".", !unlinked.empty() || !replaced.lost.empty());
 }
 
 void FixturesController::answerKeepBoth() {
@@ -1596,6 +1700,7 @@ void FixturesController::setImportCount(int count) {
 void FixturesController::setImportUniverse(const std::string& text) {
     dmx::PortAddress universe = 0;
     if (!dmx::parsePortAddress(text, universe)) {
+        refused_ = true;
         setStatus("A universe is a number from 0 to 32767, or net:sub-net:universe past the "
                   "first 256, like 1:0:4.",
                   true);
@@ -1766,8 +1871,8 @@ void FixturesController::publishImport() {
                 : "bring " +
                       (users.size() <= 3 ? listed(users)
                                          : counted(users.size(), "fixture", "fixtures")) +
-                      " up to date — names, addresses and groups stay; one whose mode has gone "
-                      "keeps its channels and is no longer linked"));
+                      " up to date — names, addresses, groups and the levels and roles you set "
+                      "stay; one whose mode has gone keeps its channels and is no longer linked"));
     }
 
     // B: the modes.

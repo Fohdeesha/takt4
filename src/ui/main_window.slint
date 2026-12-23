@@ -17,7 +17,7 @@
 
 import { Palette } from "std-widgets.slint";
 import { FocusSink } from "theme.slint";
-import { Btn, Count, Entry, Keycap, Meter, Pick, Reading, Scroller, SectionHead, SpanTrack, Tick, Track, Wf } from "weltformat.slint";
+import { Btn, Count, Entry, Hands, Keycap, Meter, Pick, Reading, Scroller, SectionHead, SpanTrack, Tick, Track, Wf } from "weltformat.slint";
 
 // The rule editor is a window of its own (rules_window.slint), re-exported through here
 // so the Slint compiler produces one generated header for both. See src/ui/CMakeLists.txt.
@@ -26,6 +26,7 @@ export { LaserRow } from "liberation_sheet.slint";
 // And the patch editor, for the same reason — see src/ui/CMakeLists.txt on why there is one
 // generated header rather than one per window.
 export { FixturesWindow, FixtureRow, ChannelRow } from "fixtures_window.slint";
+export { Hands } from "weltformat.slint";
 export { AboutWindow } from "about_window.slint";
 export { PresetsWindow, PresetRow } from "presets_window.slint";
 // One of each of weltformat.slint's controls, for the UI tests and `takt4-shot --widgets`; here
@@ -90,6 +91,8 @@ export struct OutputRow {
   /// delaySeconds`. Milliseconds here rather than seconds because that is what the slider
   /// moves in and what the row reads out; the C++ side owns the conversion.
   delay-ms: float,
+  /// Its × pressed once: red, and a press after it takes the output away.
+  armed: bool,
 }
 
 /// One Link peer as SHOW PEERS lists it: what the peer announces on the network.
@@ -193,6 +196,7 @@ component GlobalPick inherits Rectangle {
     mouse-cursor: pointer;
     clicked => {
       sink.take();
+      Hands.touched();
       list.show();
     }
   }
@@ -822,6 +826,8 @@ export component MainWindow inherits Window {
   callback save-now();
   callback export-settings();
   callback import-settings();
+  /// IMPORT has been pressed once over a show that is saved nowhere else: the next one means it.
+  in property <bool> import-armed;
   callback presets-opened();
   callback output-removed(int);
   callback output-enabled-changed(int, bool);
@@ -939,6 +945,7 @@ export component MainWindow inherits Window {
     TouchArea {
       clicked => {
         keys.focus();
+        Hands.touched();
       }
     }
 
@@ -2563,7 +2570,7 @@ export component MainWindow inherits Window {
                 // **The column headings, and they are not decoration** — a filled-in row is
                 // "RDM10", "127.0.0.1", "6454" with nothing saying which is which. Centred over
                 // their columns, which have the rows' own widths: on 30 · name 90 · protocol 106 ·
-                // host / device the rest · port 58 · delay 239 · delete 24, 6 px apart.
+                // host / device the rest · port 58 · delay 239 · delete 32, 6 px apart.
                 if root.outputs-list.length > 0: HorizontalLayout {
                   height: 18px;
                   spacing: 6px;
@@ -2608,7 +2615,7 @@ export component MainWindow inherits Window {
                     horizontal-alignment: center;
                     vertical-alignment: center;
                   }
-                  Rectangle { width: 24px; }
+                  Rectangle { width: 32px; }
                 }
 
                 for target[index] in root.outputs-list: VerticalLayout {
@@ -2832,12 +2839,18 @@ export component MainWindow inherits Window {
 
                     // Link is switched off, never removed; its column keeps its width so the rows
                     // below line up.
-                    if target.kind-index == 4: Rectangle { width: 24px; }
+                    // Away from the delay's reading, which is clicked to type in, and pressed twice
+                    // to mean it: the row goes, and every rule routed to it with it.
+                    if target.kind-index == 4: Rectangle { width: 32px; }
                     if target.kind-index != 4: VerticalLayout {
-                      width: 24px;
+                      width: 32px;
+                      padding-left: 8px;
                       alignment: center;
                       Btn {
                         text: "×";
+                        accessible-text: (target.armed ? "delete " : "remove ") + (target.name != "" ? target.name : "this output");
+                        danger: target.armed;
+                        asks: true;
                         width: 24px;
                         height: 24px;
                         font-size: 14px;
@@ -3219,6 +3232,7 @@ export component MainWindow inherits Window {
                 mouse-cursor: pointer;
                 clicked => {
                   status-sink.take();
+                  Hands.touched();
                   root.messages-opened();
                   messages.show();
                 }
@@ -3359,7 +3373,10 @@ export component MainWindow inherits Window {
               alignment: center;
               horizontal-stretch: 0;
               Btn {
-                text: action;
+                text: i == 2 && root.import-armed ? "sure?" : action;
+                accessible-text: action;
+                active: i == 2 && root.import-armed;
+                asks: i == 2;
                 height: 28px;
                 font-size: 13px;
                 pad: 10px;

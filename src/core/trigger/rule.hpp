@@ -50,12 +50,20 @@ enum class Trigger : std::uint8_t {
     /// typing two numbers, and they are locked to the tracker's own beat rather than to a
     /// clock of their own.
     Euclid,
+    /// **The first beat 1 after a lock is earned**, once a lock (`tracking::TempoState::
+    /// locksEarned`), about that beat's own moment: what a host's "resync" wants, which starts
+    /// its bar over wherever it is told to. On `LockChange` it went out as the lock was taken, and
+    /// a lock lands on any beat of the bar — one of the nine tried in ten landed on a 1 less than
+    /// half the time.
+    LockDownbeat,
 };
 
-inline constexpr std::array<Trigger, 9> kTriggers{
-    Trigger::Beat,        Trigger::Bar,        Trigger::Downbeat,
-    Trigger::TempoChange, Trigger::LockChange, Trigger::IntensityChange,
-    Trigger::Onset,       Trigger::Manual,     Trigger::Euclid};
+/// In the order the editor lists them.
+inline constexpr std::array<Trigger, 10> kTriggers{Trigger::Beat,       Trigger::Bar,
+                                                   Trigger::Downbeat,   Trigger::TempoChange,
+                                                   Trigger::LockChange, Trigger::IntensityChange,
+                                                   Trigger::Onset,      Trigger::Manual,
+                                                   Trigger::Euclid,     Trigger::LockDownbeat};
 
 std::string_view labelOf(Trigger trigger) noexcept;
 std::string_view nameOf(Trigger trigger) noexcept;
@@ -857,6 +865,9 @@ public:
     /// than turning it off.
     double rate() const noexcept { return rate_; }
     void setRate(double rate) noexcept;
+    /// ÷2 and ×2: `factor` times what it is at — and nothing for a ÷2 on a rule that already fires
+    /// on every one. It built up unseen there, and the ×2 after it did nothing either.
+    void nudgeRate(double factor) noexcept;
     /// `Config::every` with `rate()` applied — what the trigger actually counts against.
     std::uint32_t effectiveEvery() const noexcept;
 
@@ -929,6 +940,17 @@ public:
     /// The change `seesChange` told of has been dealt with: this tempo is what the next is measured
     /// against — or, for a muted rule, what the next muted fire is, the host having heard nothing.
     void takeChange(const Context& context) noexcept;
+
+    /// `Trigger::LockDownbeat`: keeps up with the locks earned. Called every round and at every
+    /// beat, whether or not the rule is enabled. One already held when the rule first looks — a
+    /// rule added mid-set — is where things are, and is owed nothing.
+    void watchLock(const Context& context) noexcept;
+    /// Whether this beat is the first beat 1 after a lock nothing has been sent for yet. It goes on
+    /// being so until it is taken (`takeChange`): a condition that does not hold on that beat is
+    /// tried again on the next beat 1.
+    bool lockWaitsFor(const Context& context) const noexcept;
+    /// A run is starting: its first lock is one to come, whatever the last run's count was.
+    void forgetLock() noexcept;
 
     /// Whether this may fire now, once its trigger has said so: the cooldown — only where
     /// `takesCooldown(trigger)` — and the ONLY IF stage, only while `Config::conditionsOn`.
@@ -1063,6 +1085,10 @@ private:
     double lastBpmSeen_ = -1.0;
     double lastBpmMuted_ = 0.0; ///< the last a muted fire was about; 0 for none
     int lastLockedSeen_ = -1;
+    /// The locks earned as last looked at, or nothing before the first look; and whether the last
+    /// of them still wants its beat 1. See `watchLock`.
+    std::optional<std::uint64_t> locksSeen_;
+    bool lockWaiting_ = false;
     int lastIntensitySeen_ = -1;
     double lastFired_ = -1.0;
     std::uint64_t fires_ = 0;
@@ -1115,6 +1141,24 @@ struct Slot {
 /// twice beside `Rule::fire`'s own, held together by comments saying they must not drift
 /// apart. Tested against what a fire records, for every kind.
 std::vector<Slot> slotLayout(const Rule::Config& config);
+
+/// The largest number a slot sends, for one that goes out as a whole number from 0: 127 for a note
+/// or a controller, 16383 for a bend, 255 for a level, 100 for a pan. Nothing for an OSC message,
+/// which carries what it is given, nor for a color or a clip.
+std::optional<int> slotCeiling(Message::Kind kind, SlotRole role) noexcept;
+
+/// Whether a live value is worth anything in a slot: what the rule editor offers there. A count of
+/// beats passes 127 in the first minute and stays there, a tempo of 128 does not fit a velocity,
+/// and a place in the bar is four parts in 255 of a lamp. OSC takes them all.
+bool liveSourceFits(LiveSource source, Message::Kind kind, SlotRole role) noexcept;
+
+/// Why `text` cannot fill a `{slot}` of an OSC address — a space, a slash, a character OSC keeps
+/// for itself, a letter past plain ASCII — said to an operator; empty when it can.
+std::string notInAnAddress(const std::string& text);
+
+/// The first value `segment` can draw that cannot go in an address, said as `notInAnAddress` says
+/// it; empty when all can. A fire that draws it is not sent.
+std::string badSegment(const Generator::Config& segment);
 
 /// The generator configuration a slot of `config` stands for. `slot` has to be one
 /// `slotLayout(config)` gave.

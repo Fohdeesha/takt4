@@ -129,8 +129,13 @@ int run() {
     // `settingsPath` now.) A recovery only (`Startup::recovered`): any notice at all used to be
     // taken for one, and a file a newer takt4 had added rules to was rewritten at launch with
     // them switched off.
+    // What the file is known to hold: a save that finds anything else there puts it aside first.
+    std::optional<std::string> known = startup.bytes;
     if (writable && (readFrom != settingsPath || startup.recovered)) {
-        (void)settings::save(saved, settingsPath);
+        std::string text = settings::toJson(saved);
+        if (settings::saveText(text, settingsPath)) {
+            known = std::move(text);
+        }
     }
 
     engine::LiveTracker::Options options;
@@ -219,7 +224,7 @@ int run() {
     // shutdown with the window open costs seconds rather than the session — or, for a file
     // takt4 must not write unasked, from the first SAVE to it.
     if (writable) {
-        controller->enableAutosave(settingsPath);
+        controller->enableAutosave(settingsPath, 3.0, known);
     } else if (!settingsPath.empty()) {
         controller->holdAutosave(settingsPath);
     }
@@ -236,16 +241,13 @@ int run() {
     // going down around it, and a driver is what an exit can hang in.
     struct Ending {
         WindowController* controller = nullptr;
-        const std::filesystem::path* path = nullptr;
-        bool writable = false;
     };
-    Ending ending{controller.get(), &settingsPath, writable};
+    Ending ending{controller.get()};
     whenSessionEnds(
         [](void* user) {
             const auto& end = *static_cast<const Ending*>(user);
-            if (end.writable || end.controller->autosaving()) {
-                (void)settings::save(end.controller->currentSettings(), *end.path);
-            }
+            // Not long: Windows ends what takes its time.
+            (void)end.controller->saveOnExit(std::chrono::seconds{3});
             end.controller->endSession();
             CrashReport::cleanExit();
 #if defined(_WIN32)
@@ -279,8 +281,7 @@ int run() {
     // Once more on the way out, for whatever changed in the last few seconds — before the audio
     // is touched: closing the interface is where a driver's rare crash on close happens, and it
     // took those seconds with it.
-    if ((writable || controller->autosaving()) &&
-        !settings::save(controller->currentSettings(), settingsPath)) {
+    if (!controller->saveOnExit(std::chrono::seconds{10})) {
         reportFatal("Could not write " + io::pathText(settingsPath) +
                     ", so this session's settings were not kept.");
     }

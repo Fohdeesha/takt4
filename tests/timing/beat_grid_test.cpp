@@ -418,6 +418,10 @@ TEST_CASE("a followed source that goes is coasted, then let go of, and acquired 
     // The last reading the source was there for.
     const std::int64_t lastPresent = at - 1000;
 
+    // A lock, for a rule on the first beat 1 after one.
+    CHECK(grid.state().locksEarned == 1);
+    CHECK(sent.back().beat.event.locksEarned == 1);
+
     // Coasting: the beats go on, on the grid the source was on, and the lock stays.
     std::vector<Sent> coasted;
     for (; at < back; at += 1000) {
@@ -457,6 +461,7 @@ TEST_CASE("a followed source that goes is coasted, then let go of, and acquired 
     CHECK(grid.state().locked);
     CHECK(grid.state().acquired);
     CHECK_FALSE(grid.state().noSignal);
+    CHECK(grid.state().locksEarned == 2); // coasted through it was one; gone and back is another
     CHECK(resumed.front().beat.event.acquired);
     CHECK(resumed.front().beat.state.beats > beatsBefore + coasted.size());
     for (const Sent& one : resumed) {
