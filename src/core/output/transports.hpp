@@ -292,6 +292,9 @@ public:
     /// bar it starts, for `/bar` and `/phrase` (`OscPublisher::publishBeat`).
     void publishBeat(const tracking::BeatEvent& event, double moment, double now,
                      std::uint64_t count = 0, std::uint64_t bar = 0);
+    /// A bar a DOWNBEAT press started on a beat already sent: `OscPublisher::publishBar`. Counted
+    /// in `downbeats()`.
+    void publishBar(std::uint64_t bar, double now);
     /// Both at once, with the beat's moment taken to be now — for a caller with no scheduler
     /// of its own: `takt4-cli`'s file mode, and the tests.
     void publish(const tracking::BeatEvent& event, std::int64_t hostMicros, double beatTime);

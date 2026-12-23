@@ -210,6 +210,11 @@ public:
     void publishBeat(const tracking::BeatEvent& event, std::optional<double> moment = std::nullopt,
                      std::uint64_t count = 0, std::uint64_t bar = 0);
 
+    /// A bar a DOWNBEAT press started on a beat already sent as another: `/bar`, `/phrase` and
+    /// `/downbeat` now, late by the press, with no `/beat` — that went out. A receiver numbering
+    /// bars went 6, 8 while the rules counted 6, 7, 8.
+    void publishBar(std::uint64_t bar);
+
     /// How many bars a phrase is, which `/phrase` counts round and `/phrase_len` says: 1 to
     /// `kMaxPhraseBars`.
     void setPhraseBars(std::uint32_t bars) noexcept;
@@ -389,6 +394,8 @@ private:
     /// The timing of the beat at `moment` to every target taking the namespace, each at its own
     /// delay — `sendPacket`'s, with the packet made as each copy goes.
     void sendTiming(double moment, const BeatTiming& timing);
+    /// `/bar` and `/phrase` for the bar `bar`; nothing for zero, before the first counted one.
+    void sendBarNumber(std::uint64_t bar, double at);
     /// Sends now everything held for target `index` due by `until`, in the order held — before a
     /// datagram for it that is going at once, so it cannot overtake them.
     void sendHeld(std::size_t index, double until);

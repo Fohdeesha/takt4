@@ -472,14 +472,8 @@ void OscPublisher::publishBeat(const tracking::BeatEvent& event, std::optional<d
                      true, at);
     // And which bar a downbeat starts before the downbeat: a receiver numbering bars from the
     // beat would otherwise number this one by the bar before.
-    if (event.downbeat && bar > 0) {
-        const std::uint64_t phrase = (bar - 1) % phraseBars_ + 1;
-        sendInt(barNumberAddress_,
-                static_cast<std::int32_t>(std::min<std::uint64_t>(bar, 0x7FFFFFFF)), kAllOutputs,
-                at, true);
-        sendInt(phraseAddress_,
-                static_cast<std::int32_t>(std::min<std::uint64_t>(phrase, 0x7FFFFFFF)), kAllOutputs,
-                at, true);
+    if (event.downbeat) {
+        sendBarNumber(bar, at);
     }
     sendInt(beatAddress_, 1, kAllOutputs, at, true);
     if (event.beatInBar > 0) {
@@ -497,6 +491,22 @@ void OscPublisher::publishBeat(const tracking::BeatEvent& event, std::optional<d
             at, BeatTiming{60.0 / rate,
                            static_cast<std::int32_t>(std::min<std::uint64_t>(count, 0x7FFFFFFF))});
     }
+}
+
+void OscPublisher::publishBar(std::uint64_t bar) {
+    sendBarNumber(bar, now_);
+    sendInt(downbeatAddress_, 1, kAllOutputs, now_, true);
+}
+
+void OscPublisher::sendBarNumber(std::uint64_t bar, double at) {
+    if (bar == 0) {
+        return;
+    }
+    const std::uint64_t phrase = (bar - 1) % phraseBars_ + 1;
+    sendInt(barNumberAddress_, static_cast<std::int32_t>(std::min<std::uint64_t>(bar, 0x7FFFFFFF)),
+            kAllOutputs, at, true);
+    sendInt(phraseAddress_, static_cast<std::int32_t>(std::min<std::uint64_t>(phrase, 0x7FFFFFFF)),
+            kAllOutputs, at, true);
 }
 
 void OscPublisher::sendNow(std::span<const std::byte> packet) {

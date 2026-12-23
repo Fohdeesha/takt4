@@ -21,9 +21,9 @@ struct ScheduledBeat {
     double moment = 0.0;
     /// Fired ahead of being heard, on a prediction.
     bool predicted = false;
-    /// **Its bar's first beat again** — the beat a downbeat was taken off because the bar before
-    /// it would have been one beat long (see `BeatScheduler`). It has no place of its own in the
-    /// bar: a rule counting beats has fired at its place already, on the beat before.
+    /// **A place its bar has had already** — the tracker moved its bar line back under beats that
+    /// had been fired (see `BeatScheduler`). It has no place of its own in the bar: a rule
+    /// counting beats has fired at its place already, on a beat before.
     bool repeatsPlace = false;
 };
 
@@ -49,19 +49,23 @@ struct ScheduledBeat {
 ///     tracker's newest state in between beats, so the beats predicted after it count from the
 ///     new bar.
 ///   * A DOWNBEAT pressed *before* a beat moves that beat, which may already have been fired
-///     with its old label. It is not fired again — two fires of one beat would be worse — and
-///     the bar is right from the beat after.
+///     with its old label. It is not fired again — two fires of one beat would be worse — but the
+///     bar it starts is said a moment late, as one pressed just after a beat is (`declare`).
 ///   * The tracker misses a beat in a quiet passage. The prediction goes on for up to
 ///     `kMaxAhead` beats past the last one heard, which carries the outputs through the gap;
 ///     past that it waits to hear one.
-///   * The tracker moves its bar line by a beat, so its downbeat comes on the beat after the one
-///     fired as a downbeat. **A bar is never one beat long**: that beat goes out with no place in
-///     the bar (`beatInBar` 0, as before the first bar is known, and `repeatsPlace`) and starts no
-///     bar, and the bar runs on to the tracker's next downbeat. Every downbeat rule, bar counter
-///     and once-a-bar cue downstream fired twice running on the beat it was moved to. (Unless the
-///     meter is one, which a followed source may count.) **The bars after it are numbered on from
-///     this one** (`barLag`): the tracker counted a bar there, and taking its count as it came
-///     skipped a bar number — `/bar` went 5, 6, 8, and a phrase starting on 7 was never said.
+///   * The tracker moves its bar line, so its downbeat is a beat already fired as another, or the
+///     beat after the one fired as a downbeat. **A bar is never one beat long, and none begins
+///     without its downbeat**: the bar being played runs on to the tracker's next downbeat, and
+///     **the bars after it are numbered on from this one** (`barLag`): the tracker counted a bar
+///     there, and taking its count as it came skipped a bar number — `/bar` went 5, 6, 8, and a
+///     phrase starting on 7 was never said. Meanwhile **a place the bar has had is not had
+///     again**: the tracker's 1 2 1 2 3 4, fired as 1 2 3, goes on with two beats of no place
+///     (`beatInBar` 0, as before the first bar is known, and `repeatsPlace`) and then 4. Every
+///     downbeat rule, "beat 2 of the bar" and once-a-bar cue downstream fired twice running.
+///     (Unless the meter is one, which a followed source may count.)
+///   * A beat that never came is not a bar line moved: with the downbeat itself let pass, the beat
+///     after it is beat 2 of the bar the music is in, and says so.
 ///
 /// Pure: times in, beats out, no clock and no thread of its own, so a test drives it exactly.
 class BeatScheduler {
@@ -118,15 +122,26 @@ public:
     /// nothing: a large lead can make two due in one round.
     std::optional<ScheduledBeat> due(double now, double lead, double staleAfter);
 
+    /// **A bar the operator started on a beat that had gone out as another**: `trackerBar`, by the
+    /// tracker's count, as of the last beat heard. Its number as the beats fired count it, for its
+    /// rules and `/bar` to be sent now, late by the press — or nothing, when that bar has been
+    /// said, a beat early, by a prediction the press came after. The beats after it count from it.
+    std::optional<std::uint64_t> declare(std::uint64_t trackerBar) noexcept;
+
+    /// The bar, by the tracker's count, of a beat just heard that a DOWNBEAT pressed before it
+    /// made its bar's first, and that had been fired as another already. For `declare`; once.
+    std::optional<std::uint64_t> takePressed() noexcept;
+
     /// Forgets everything, for a run that starts again from nothing.
     void reset() noexcept;
 
-    /// Beats fired on a prediction, beats fired as heard, heard beats that a prediction had
-    /// already fired, and heard beats dropped as stale.
-    /// How many bars the tracker has counted that this has not — one per downbeat taken off a
-    /// one-beat bar — which every count of the tracker's since is taken down by. Zero from a reset.
+    /// How many bars the tracker has counted that this has not — one per bar line it moved back
+    /// under beats already fired — which every count of the tracker's since is taken down by. Zero
+    /// from a reset.
     std::uint64_t barLag() const noexcept { return barLag_; }
 
+    /// Beats fired on a prediction, beats fired as heard, heard beats that a prediction had
+    /// already fired, and heard beats dropped as stale.
     std::uint64_t predictedFires() const noexcept { return predicted_; }
     std::uint64_t heardFires() const noexcept { return heardFired_; }
     std::uint64_t matched() const noexcept { return matched_; }
@@ -137,6 +152,9 @@ private:
     ScheduledBeat stepped(std::uint32_t steps) const noexcept;
     /// Records `beat` as fired, keeping the counts a rule sees from ever going backwards.
     ScheduledBeat fire(ScheduledBeat beat) noexcept;
+    /// Whether `beat` is where the last fire's place in the bar, counted on by the time since,
+    /// puts it, with the bar line gone by in between: beats that never came, not a bar line moved.
+    bool passedDownbeat(const ScheduledBeat& beat) const noexcept;
 
     /// The last beat heard, which predictions are made from, and how far apart the beats it
     /// is on are — the published beat spacing, which is not always sixty over the published
@@ -159,6 +177,14 @@ private:
     double firedPeriod_ = 0.0;
     std::uint64_t firedBeats_ = 0;
     std::uint64_t firedBars_ = 0;
+    /// The furthest place in `firedBars_` a beat has been fired at, or 0 with no bar known; whether
+    /// that bar is running on past a bar line the tracker moved; and how many beats running have
+    /// gone out with no place since (`repeatsPlace`).
+    std::uint32_t firedPlace_ = 0;
+    bool runningOn_ = false;
+    std::uint32_t repeats_ = 0;
+    /// See `takePressed`.
+    std::optional<std::uint64_t> pressed_;
     /// The tracker's own count at the last beat heard, which is what tells a restart of it.
     std::uint64_t firedCount_ = 0;
     /// See `barLag`.

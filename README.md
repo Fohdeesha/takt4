@@ -127,7 +127,7 @@ takt4 sends the below global data to all OSC outputs you tick under **/takt4 glo
 /takt4/resync      int     1, when the tracker has just found itself again
 ```
 
-`/takt4/bar` and `/takt4/phrase` go just before their downbeat's `/takt4/beat`. The rules count bars the same way, so "every 4 bars" fires on bars 1, 5, 9…
+`/takt4/bar` and `/takt4/phrase` go just before their downbeat's `/takt4/beat`. The rules count bars the same way, so "every 4 bars" fires on bars 1, 5, 9… Press **downbeat** on a beat that has gone out already and that bar's `/bar`, `/phrase` and `/downbeat` follow at once, with no second `/beat`
 
 They go out only while takt4 is running and locked: nothing while it hunts or is stopped. When the lock is lost, and at **stop**, `/takt4/locked 0` goes out once.
 

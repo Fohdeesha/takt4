@@ -69,6 +69,7 @@ add_executable(takt4_tests
   output/link_watch_test.cpp
   output/midi_clock_test.cpp
   output/midi_ports_test.cpp
+  output/moved_bar_test.cpp
   output/osc_test.cpp
   output/letting_go_test.cpp
   output/output_runner_test.cpp
@@ -101,6 +102,7 @@ add_executable(takt4_tests
   tracking/pulse_gate_test.cpp
   tracking/state_space_test.cpp
   tracking/tap_tempo_test.cpp
+  tracking/operator_bar_test.cpp
   tracking/tempo_tracker_test.cpp
   trigger/generator_test.cpp
   trigger/rule_test.cpp

@@ -1495,6 +1495,25 @@ void OutputRunner::fireBeat(const ScheduledBeat& beat, double now) {
     triggers_.onBeat(context);
 }
 
+void OutputRunner::declareBar(std::uint64_t trackerBar, double now) {
+    const std::optional<std::uint64_t> bar = scheduler_.declare(trackerBar);
+    if (!bar) {
+        return; // said already, on a beat fired ahead of the press
+    }
+    // A bar the press started is a downbeat the rig counts, the first of them included.
+    if (barsFromNextDownbeat_) {
+        barShift_ = 1 - static_cast<std::int64_t>(*bar);
+        barsFromNextDownbeat_ = false;
+    }
+    firedTrackerBars_ = *bar;
+    trigger::Context declared = contextAt(now);
+    declared.beatInBar = 1;
+    declared.bars = barsCounted(*bar);
+    // The number before the rules' own messages, as on a beat (`fireBeat`).
+    transports_.publishBar(declared.bars, now);
+    triggers_.onBarDeclared(declared);
+}
+
 void OutputRunner::letGoOfTheRig(double now) {
     // Link snaps under the first locked beat after it, as after a START, and the bars are
     // counted from its first locked downbeat (`barShift_`).
@@ -1585,6 +1604,24 @@ void OutputRunner::drainOnce(double now) {
             guarded("the beat observer", [&] { observer_(beat); });
         }
     }
+    // A bar a DOWNBEAT press started on a beat that had already gone out as another: its bar and
+    // downbeat rules fire now, as that bar's, and `/bar` says it. Pressed before the tracker had
+    // called the beat it names, or after. Before the next beat is predicted, which counts from it.
+    guarded("a declared bar's rules", [&] {
+        const std::optional<std::uint64_t> pressed = scheduler_.takePressed();
+        const tracking::TempoState state = source_.state();
+        // Seen whether or not it fires, and fired only once a lock has been earned, as a beat is.
+        const bool late = countMoved(state.barsDeclared, barsDeclaredSeen_);
+        if (quiet_ || !state.acquired) {
+            return;
+        }
+        if (pressed) {
+            declareBar(*pressed, now);
+        }
+        if (late) {
+            declareBar(state.declaredBar, now);
+        }
+    });
     // And the beats that are due before they are heard. See `BeatScheduler`.
     // None while stopped: the engine's last locked state stays published, and the scheduler
     // would go on predicting from it.
@@ -1624,32 +1661,17 @@ void OutputRunner::drainOnce(double now) {
     if (countMoved(source_.intensity().onsets, onsetsSeen_) && !quiet_) {
         guarded("the onset rules", [&] { triggers_.onOnset(context); });
     }
-    // A bar a late DOWNBEAT press declared, whose first beat had already gone out as another:
-    // its bar and downbeat rules fire now, as that bar's.
-    const tracking::TempoState state = source_.state();
     // **The input gone quiet disarms the lasers.** Nothing fires until
     // the next lock, so a laser zone would otherwise hold its last clip through the silence — a
     // beam nobody is driving. Once, as it goes quiet: the next clip a rule fires arms it again.
+    const tracking::TempoState state = source_.state();
     if (state.noSignal != noSignalSeen_) {
         noSignalSeen_ = state.noSignal;
         if (state.noSignal) {
             guarded("letting go of the rig", [&] { letGoOfTheRig(now); });
         }
     }
-    // Seen whether or not it fires, and fired only once a lock has been earned, as a beat is.
-    if (countMoved(state.barsDeclared, barsDeclaredSeen_) && state.acquired) {
-        guarded("a declared bar's rules", [&] {
-            // A bar the press started is a downbeat the rig counts, the first of them included.
-            if (barsFromNextDownbeat_) {
-                barShift_ = 1 - static_cast<std::int64_t>(state.declaredBar);
-                barsFromNextDownbeat_ = false;
-            }
-            trigger::Context declared = context;
-            declared.beatInBar = 1;
-            declared.bars = barsCounted(scheduledBars(state.declaredBar));
-            triggers_.onBarDeclared(declared);
-        });
-    }
+
     // Last: the triggers that do not wait for a beat, and any follow-up now due. A message they
     // send with nothing to wait for goes at once; one held for a later moment is released by a
     // later round, before its frames are made.

@@ -593,14 +593,14 @@ TEST_CASE("an imported fixture's channel names follow its channels through every
     profile.model = "Bar";
     ProfileMode single;
     single.name = "A";
-    single.parts = {{ProfileChannel{Role::Dimmer, "dimmer", 0, {}},
-                     ProfileChannel{Role::Red, "red · Cell 1", 0, {}},
-                     ProfileChannel{Role::Green, "green · Cell 1", 0, {}},
-                     ProfileChannel{Role::Blue, "blue · Cell 1", 0, {}}}};
+    single.parts = {{ProfileChannel{Role::Dimmer, "dimmer", 0, 0, {}},
+                     ProfileChannel{Role::Red, "red · Cell 1", 0, 0, {}},
+                     ProfileChannel{Role::Green, "green · Cell 1", 0, 0, {}},
+                     ProfileChannel{Role::Blue, "blue · Cell 1", 0, 0, {}}}};
     ProfileMode pair;
     pair.name = "Pair";
-    pair.parts = {{ProfileChannel{Role::Dimmer, "dimmer", 0, {}}},
-                  {ProfileChannel{Role::Red, "red · Cell 2", 0, {}}}};
+    pair.parts = {{ProfileChannel{Role::Dimmer, "dimmer", 0, 0, {}}},
+                  {ProfileChannel{Role::Red, "red · Cell 2", 0, 0, {}}}};
     profile.modes = {single, pair};
     std::vector<FixtureProfile> library;
     takt4::fixtures::addProfile(library, profile);

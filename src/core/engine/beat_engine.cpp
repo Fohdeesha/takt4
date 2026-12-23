@@ -424,8 +424,13 @@ void BeatEngine::trackOne(const model::FrameActivation& activation, bool interpo
     const std::optional<tracking::BeatEvent> event = tempo_.process(frame.tracked);
     frame.state = tempo_.state();
     frame.beat = event.has_value();
-    // A pin pressed while hunting takes hold here, on the first frame there is a lock to hold.
-    if (pinHoldPending_ && frame.state.locked && tempo_.decoderBpm() > 0.0) {
+    // A pin pressed while hunting takes hold here, once there is a lock to hold — **and once its
+    // own beats have settled its tempo** (`TempoState::refined`, `beatsBpm`: eight gaps of them).
+    // The first lock after a silence is wrong about half the time, and the tracker puts it right
+    // within seconds; held on the frame it was taken, the decoder could not, and the record ran at
+    // the wrong tempo to its end.
+    if (pinHoldPending_ && frame.state.locked && frame.state.refined &&
+        frame.state.beatsBpm > 0.0 && tempo_.decoderBpm() > 0.0) {
         decoder_->holdTempo(tempo_.decoderBpm());
         pinHoldPending_ = false;
     }

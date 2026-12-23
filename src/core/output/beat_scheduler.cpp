@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace takt4::output {
 
@@ -56,29 +57,63 @@ ScheduledBeat BeatScheduler::stepped(std::uint32_t steps) const noexcept {
     return next;
 }
 
+bool BeatScheduler::passedDownbeat(const ScheduledBeat& beat) const noexcept {
+    const std::uint32_t meter = beat.event.beatsPerBar;
+    const double period = std::max(period_, firedPeriod_);
+    if (repeats_ > 0 || firedPlace_ == 0 || meter == 0 || !(period > 0.0)) {
+        return false;
+    }
+    const double gap = (beat.moment - firedMoment_) / period;
+    if (!(gap >= 1.5) || gap > 1e6) {
+        return false; // the next beat: nothing went by
+    }
+    const std::uint64_t at = (firedPlace_ - 1) + static_cast<std::uint64_t>(std::llround(gap));
+    return at >= meter && at % meter + 1 == beat.event.beatInBar;
+}
+
 ScheduledBeat BeatScheduler::fire(ScheduledBeat beat) noexcept {
-    // Never backwards. A prediction that carried the outputs over a beat the tracker missed
-    // has counted one the tracker has not, and the tracker's next count would repeat it —
-    // which to a rule on every fourth beat is a fire twice running.
     // The tracker's bars, less those it counted that were never fired as bars.
     beat.bars = beat.bars > barLag_ ? beat.bars - barLag_ : 0;
+    const std::uint32_t place = beat.event.beatInBar;
     if (firedAny_) {
+        // Never backwards. A prediction that carried the outputs over a beat the tracker missed
+        // has counted one the tracker has not, and the tracker's next count would repeat it —
+        // which to a rule on every fourth beat is a fire twice running.
         beat.beats = std::max(beat.beats, firedBeats_ + 1);
-        beat.bars = std::max(beat.bars, firedBars_);
-        // A bar one beat long: the bar line moved by a beat. This one has no place in the bar
-        // and starts none; the bar runs on to the next downbeat. See the class note. (A bar of
-        // one beat that is the meter — a followed source counting one to the bar — is not.)
-        if (firedDownbeat_ && beat.event.downbeat && beat.event.beatsPerBar > 1) {
-            beat.event.downbeat = false;
-            beat.event.beatInBar = 0;
-            beat.repeatsPlace = true;
-            // And still the bar fired, which the tracker has counted on from: its count is one
-            // ahead of the bars said from here.
+        // The bar line moved: a bar one beat long, or a bar whose downbeat was fired as another
+        // beat. The bar fired runs on to the next downbeat, and the tracker's count is ahead of
+        // the bars said from here. See the class note. (A bar of one beat that is the meter — a
+        // followed source counting one to the bar — is not one; nor is one that somebody asked
+        // for, pressing DOWNBEAT a beat after the last downbeat.)
+        const std::uint32_t meter = beat.event.beatsPerBar;
+        const bool oneBeatBar =
+            firedDownbeat_ && beat.event.downbeat && !beat.event.snapped && meter > 1;
+        const bool unsaid =
+            place > 1 && firedPlace_ > 0 && beat.bars > firedBars_ && !passedDownbeat(beat);
+        if (oneBeatBar || unsaid) {
             if (beat.bars > firedBars_) {
                 barLag_ += beat.bars - firedBars_;
-                beat.bars = firedBars_;
             }
+            beat.bars = firedBars_;
+            runningOn_ = true;
+            repeats_ = 0;
         }
+        beat.bars = std::max(beat.bars, firedBars_);
+        // And a place this bar has had already is not had again — where it is the bar line that
+        // moved. A deck looping beats 2 and 3 plays them, and says so. Never for as long as a bar
+        // after the line last moved: a rule on beat 2 is not left waiting on labels gone wrong.
+        const bool had = place > 0 && beat.bars == firedBars_ && place <= firedPlace_ &&
+                         (runningOn_ || firedPredicted_ || place == firedPlace_);
+        beat.repeatsPlace = oneBeatBar || (had && meter > 1 && repeats_ + 1 < meter);
+    }
+    if (beat.repeatsPlace) {
+        beat.event.downbeat = false;
+        beat.event.beatInBar = 0;
+        ++repeats_;
+    } else {
+        firedPlace_ = place;
+        repeats_ = 0;
+        runningOn_ = runningOn_ && !beat.event.downbeat;
     }
     firedAny_ = true;
     firedPredicted_ = beat.predicted;
@@ -88,6 +123,28 @@ ScheduledBeat BeatScheduler::fire(ScheduledBeat beat) noexcept {
     firedBeats_ = beat.beats;
     firedBars_ = beat.bars;
     return beat;
+}
+
+std::optional<std::uint64_t> BeatScheduler::declare(std::uint64_t trackerBar) noexcept {
+    const std::uint64_t bar = trackerBar > barLag_ ? trackerBar - barLag_ : 0;
+    // How many of the beats after it have gone out: the press names the last beat heard, and a
+    // cue sent early is fired ahead of the next.
+    std::uint32_t after = 0;
+    if (firedAny_ && haveAnchor_ && period_ > 0.0 && firedMoment_ > anchor_.moment) {
+        after = static_cast<std::uint32_t>(std::min<long long>(
+            std::llround((firedMoment_ - anchor_.moment) / period_), kMaxAhead));
+    }
+    const bool said = firedAny_ && bar <= firedBars_;
+    firedBars_ = std::max(firedBars_, bar);
+    firedPlace_ = 1 + after;
+    firedDownbeat_ = after == 0;
+    runningOn_ = false;
+    repeats_ = 0;
+    return said ? std::nullopt : std::optional{bar};
+}
+
+std::optional<std::uint64_t> BeatScheduler::takePressed() noexcept {
+    return std::exchange(pressed_, std::nullopt);
 }
 
 std::optional<ScheduledBeat> BeatScheduler::heard(const engine::EngineBeat& beat,
@@ -131,6 +188,11 @@ std::optional<ScheduledBeat> BeatScheduler::heard(const engine::EngineBeat& beat
 
     if (fired) {
         ++matched_;
+        // A DOWNBEAT pressed before this beat made it a bar's first, and it has gone out as
+        // whatever it was predicted to be: the bar is still to be said (`declare`).
+        if (heard.event.snapped && heard.event.downbeat && heard.bars > firedBars_ + barLag_) {
+            pressed_ = heard.bars;
+        }
         return std::nullopt;
     }
     if (now - moment > staleAfter) {

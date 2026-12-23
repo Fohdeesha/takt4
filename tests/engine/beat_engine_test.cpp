@@ -90,6 +90,18 @@ bool onTheDrumMachine(double bpm) {
            takt4::tracking::TempoTracker::Options{}.sameTempoTolerance;
 }
 
+/// The same music `speed` times as fast, as a deck's pitch slider has it; whole hops of it.
+std::vector<float> atSpeed(const std::vector<float>& signal, double speed) {
+    std::vector<float> out;
+    for (double at = 0.0; at + 1.0 < static_cast<double>(signal.size()); at += speed) {
+        const auto whole = static_cast<std::size_t>(at);
+        const auto part = static_cast<float>(at - static_cast<double>(whole));
+        out.push_back(signal[whole] + part * (signal[whole + 1] - signal[whole]));
+    }
+    out.resize(out.size() / kHopSize * kHopSize);
+    return out;
+}
+
 } // namespace
 
 TEST_CASE("presses made while the tracker is stopped do not land on the next run",
@@ -1126,11 +1138,12 @@ TEST_CASE("the forward decoder runs at twice the network's rate and tracks the e
     }
 }
 
-TEST_CASE("a pin pressed before the lock holds nothing until the lock arrives",
+TEST_CASE("a pin pressed before the lock holds nothing until the lock has settled",
           "[engine][forward]") {
     // Holding a hunting decoder to whatever it was trying at the moment of the press would be
-    // pinning noise. The pin is kept, and the hold is taken on the frame the lock is earned — at
-    // the tempo that earned it.
+    // pinning noise, and so, about half the time, would the first lock's number be: the tracker
+    // puts that right within seconds, which it can't with the decoder held to it. The pin is kept,
+    // and the hold is taken once the lock's own beats have given it its tempo.
     const std::vector<float> signal = excerpt("synthetic.wav");
     const std::size_t hops = signal.size() / kHopSize;
     const std::unique_ptr<BeatEngine> engine = makeEngine();
@@ -1142,7 +1155,7 @@ TEST_CASE("a pin pressed before the lock holds nothing until the lock arrives",
 
     EngineFrame frame;
     EngineBeat beat;
-    bool heldAtLock = false;
+    bool held = false;
     for (std::size_t h = 0; h < hops; ++h) {
         engine->processHop(signal.data() + h * kHopSize, h);
         (void)engine->step();
@@ -1150,21 +1163,20 @@ TEST_CASE("a pin pressed before the lock holds nothing until the lock arrives",
         }
         while (engine->popBeat(beat)) {
         }
-        if (!heldAtLock && engine->state().locked) {
-            heldAtLock = true;
-            // The tempo the lock was earned at — not the cloud's raw reading at that moment,
+        if (!held && forward->heldBpm() > 0.0) {
+            held = true;
+            // The tempo the lock has settled at — not the cloud's raw reading at that moment,
             // which wanders several BPM either side of it. A hop is two frames, so the tempo
             // read here may have been refined by a fraction since.
+            CHECK(engine->state().locked);
+            CHECK(engine->state().refined);
             CHECK(forward->heldBpm() == Approx(engine->state().bpm).margin(1.0));
         }
-        if (!engine->state().locked) {
+        if (!engine->state().locked || !engine->state().refined) {
             CHECK(forward->heldBpm() == 0.0);
         }
     }
-    CHECK(heldAtLock);
-    // The first lock on this track is the hunt's number of that moment (`onTheDrumMachine`), and
-    // the hold taken on it still lets the decoder reach the music's 128.4: the tracker stays on
-    // the music under the pin rather than being dragged off it.
+    CHECK(held);
     CHECK(onTheDrumMachine(forward->heldBpm()));
     CHECK(engine->state().bpm == Approx(128.0).margin(2.0));
     CHECK(engine->state().locked);
@@ -1683,12 +1695,21 @@ TEST_CASE("a pinned lock lost to silence lets the decoder's hold go", "[engine][
     CHECK(engine->state().pinned);
     CHECK(forward->heldBpm() == 0.0);
 
-    // And taken again on the lock that comes back.
-    for (std::size_t m = 0; m < hops && !engine->state().locked; ++m, ++h) {
-        engine->processHop(signal.data() + m * kHopSize, h);
-        (void)engine->step();
+    // And taken again once the lock that comes back has settled: on the next record's tempo, which
+    // is not the last one's, and not whatever its first locked frame said.
+    const double speed = GENERATE(1.0, 0.9, 1.12);
+    INFO("the next record at " << 128.4 * speed);
+    const std::vector<float> next = atSpeed(signal, speed);
+    bool locked = false;
+    for (int pass = 0; pass < 3 && !(forward->heldBpm() > 0.0); ++pass) {
+        for (std::size_t m = 0; m < next.size() / kHopSize && !(forward->heldBpm() > 0.0);
+             ++m, ++h) {
+            engine->processHop(next.data() + m * kHopSize, h);
+            (void)engine->step();
+            locked = locked || engine->state().locked;
+        }
     }
-    if (engine->state().locked) {
-        CHECK(forward->heldBpm() > 0.0);
-    }
+    REQUIRE(locked);
+    CHECK(engine->state().refined);
+    CHECK(forward->heldBpm() == Approx(128.4 * speed).epsilon(0.02));
 }

@@ -775,6 +775,13 @@ void Transports::publishBeat(const tracking::BeatEvent& event, double moment, do
     osc_->publishBeat(event, moment, count, bar);
 }
 
+void Transports::publishBar(std::uint64_t bar, double now) {
+    osc_->setNow(now);
+    setOscOffset();
+    downbeats_.fetch_add(1, std::memory_order_relaxed);
+    osc_->publishBar(bar);
+}
+
 void Transports::publish(const tracking::BeatEvent& event, std::int64_t hostMicros,
                          double beatTime) {
     lastNow_ = beatTime;

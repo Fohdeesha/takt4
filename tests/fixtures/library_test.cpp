@@ -26,7 +26,7 @@ using takt4::fixtures::ProfileMode;
 namespace {
 
 ProfileChannel ch(Role role, std::string label, std::uint8_t parked = 0) {
-    return ProfileChannel{role, std::move(label), parked, {}};
+    return ProfileChannel{role, std::move(label), parked, 0, {}};
 }
 
 ProfileMode mode(std::string name, std::vector<std::vector<ProfileChannel>> parts) {

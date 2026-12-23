@@ -961,6 +961,9 @@ private:
     /// (`BeatScheduler::barLag`): what every count read straight off the tracker is taken through
     /// before `barsCounted`, so it agrees with the beats fired.
     std::uint64_t scheduledBars(std::uint64_t trackerBars) const noexcept;
+    /// The bar `trackerBar`, by the tracker's count, that a DOWNBEAT press started on a beat
+    /// already fired as another: its rules and `/bar` now (`BeatScheduler::declare`).
+    void declareBar(std::uint64_t trackerBar, double now);
     /// `TempoState::noSignal` last seen: the round it turns on is the one that disarms the lasers.
     bool noSignalSeen_ = false;
     /// See `holds`: a note on and where it went, and a zone given a clip, each with the rule

@@ -641,22 +641,22 @@ public:
     /// that window the press falls. There is deliberately no constant to tune: the
     /// alternative is a fixed offset for a reaction time nobody has measured.
     ///
-    /// The half is measured against the *filter's* beat period, never the published tempo,
-    /// because ÷2 and ×2 move the second and not the first — after a ÷2 the beats keep
-    /// arriving at the rate they always did.
+    /// **After a ÷2 it is the nearest beat of the music**, sent or not, and the beats sent move
+    /// to it: every one is still there to be heard and pointed at. Under the fold, which halves a
+    /// filter gone to double time, only the published ones are.
     ///
     /// Naming the beat just gone takes effect **at once**: `beatInBar` is 1 before this
     /// returns, so the count moves under the operator's finger instead of a beat later.
     /// What cannot move is that beat's own outgoing event, which has been sent already —
     /// the correction reaches the transports on the next beat, marked `BeatEvent::snapped`.
     ///
-    /// The rotation this sets up is **kept** until the next snap, no signal or a reset, rather
-    /// than being given back on the filter's next downbeat call — no signal because the decoder's
-    /// bar goes with the silence, and the next record's is another bar. Even the best online
-    /// downbeat tracker scores 56 % F1: an operator taps precisely because the filter has the
-    /// bar wrong, and a correction the filter undoes one bar later would not be a correction.
-    /// What is handed back is the beat and tempo tracking, which never stopped; only the bar
-    /// anchor is now the operator's.
+    /// **The bar is then the operator's own count**, from that beat and in the music's time, until
+    /// the next press, the next record — a lock at another tempo — no signal or a reset. Even the
+    /// best online downbeat tracker scores 56 % F1: an operator presses precisely because the
+    /// filter has the bar wrong. It was a *rotation* of the filter's count, so whenever the filter
+    /// moved its own bar line the operator's moved with it, and a ÷2, whose grid follows the
+    /// filter's bar, threw it away. What is handed back is the beat and tempo tracking, which
+    /// never stopped; only the bar is now the operator's.
     ///
     /// Beat times are untouched: this moves which beat is called number 1, never when a
     /// beat happens.
@@ -759,6 +759,14 @@ private:
     /// beats are the music's. Called whenever the divisor changes under it, because a score
     /// collected over two sub-grids says nothing about four.
     void resetFoldPhase(std::uint32_t divisor) noexcept;
+    /// The same with the divisor as it is: the music it was chosen by has gone.
+    void forgetGridPhase() noexcept;
+    /// Everything known of the bar, the operator's and the filter's: the next downbeat the filter
+    /// calls starts one.
+    void forgetBar() noexcept;
+    /// How many of the filter's beats have gone by since the last it called, in its own period:
+    /// one, or more where it let some pass.
+    std::uint64_t calledSteps() const noexcept;
     /// Moves everything published — the tempo, the lock, the candidate and the refinement — by
     /// `moved` octaves. What ÷2, ×2 and a tap that names another octave do.
     void movePublishedOctave(std::int64_t moved) noexcept;
@@ -786,19 +794,26 @@ private:
     bool beatsShowOctave() const noexcept;
     /// `TempoState::gridBpm` and `clockOctaves`, from what is published now.
     void publishGrid() noexcept;
+    /// The rate of the few beats published since the lock, and of those that earned it, before
+    /// there are enough for `TempoState::beatsBpm`; zero with fewer than three. Believed only when
+    /// it is `kEarlyRateBand` from the lock's number, which is an octave rather than a wobble.
+    double earlyBeatRate() const noexcept;
+    static constexpr double kEarlyRateBand = 0.25;
+    /// Keeps the last `count` published beats and forgets the ones before.
+    void keepLastBeats(std::size_t count) noexcept;
+    /// Lets go of a lock the operator's window no longer holds. See `setOptions`.
+    void dropExcludedLock() noexcept;
     /// Whether the decoder is calling beats at the tempo it reports: `Options::lockBeats`.
     bool beatsAtTempo() const noexcept;
     void rememberBeat(std::uint64_t frameIndex) noexcept;
-    /// Advances the filter's own bar position and turns it into the published one,
-    /// applying whatever a snap has rotated the bar by. Called once per emitted beat.
+    /// Advances the filter's own bar position, and publishes it or the operator's. Called once
+    /// per emitted beat.
     void advanceBar(bool filterCalledDownbeat) noexcept;
-    /// Rotates the bar so that the beat `filterBeatInBar_` is currently on comes out as 1.
-    /// A snap that names the beat just gone calls this before the position advances; one
-    /// that names the beat still to come calls it after. Same arithmetic, one beat apart —
-    /// which is the entire difference between the two.
-    void startBarHere() noexcept;
-    /// Whether the beat the filter last called is nearer than the one it will call next.
-    /// False when neither is known yet, so a snap before the first beat waits for it.
+    /// Whether a DOWNBEAT can name any beat the filter calls, rather than only a published one:
+    /// where the operator's own ÷2 is what leaves the others out.
+    bool pointsAtCalled() const noexcept;
+    /// Whether the last beat a press can name is nearer than the next. False when neither is
+    /// known yet, so a press before the first beat waits for it.
     bool lastBeatIsNearer() const noexcept;
     /// The mean beat-to-beat gap in frames, over the gaps within `refineGapTolerance` of
     /// `cloudIntervalFrames`. Zero when there are not enough of them.
@@ -813,10 +828,9 @@ private:
     /// A tempo of the cloud's, moved onto the octave the filter's beats are on. What the
     /// fold and the lock are given, continuous or discrete: see `Options::beatOctaveBeats`.
     double calledBpm(double cloudBpm) const noexcept;
-    /// The period the *published* beats arrive at, in frames — the filter's own, times what
-    /// the fold divides the grid by, times the octave the filter is emitting on. What a snap
-    /// is judged against, because the operator is pointing at a beat they can hear.
-    double publishedPeriodFrames() const noexcept;
+    /// The period the filter's beats arrive at, in frames: its tempo's own, times the octave it is
+    /// emitting on.
+    double calledPeriodFrames() const noexcept;
 
     /// The frame counts of `options_` at this tracker's own frame rate. See
     /// `Options::lockAfter` for why they are kept apart from what was set.
@@ -931,33 +945,28 @@ private:
     std::uint32_t sinceDownbeat_ = 0;
     bool anyDownbeat_ = false; ///< a bar has been started, so the rule above has a floor
 
-    /// The bar, in two parts: where the filter thinks we are, and how far the operator
-    /// has rotated that. `state_.beatInBar` is the second applied to the first, so with
-    /// no snap the published bar is the filter's, beat for beat.
+    /// The bar the filter calls, published until the operator places one.
     std::uint32_t filterBeatInBar_ = 0; ///< 1 on the filter's downbeat; 0 until it calls one
-    std::uint32_t barOffset_ = 0;       ///< beats added to the filter's position
-    bool snapPending_ = false;          ///< a snap waiting for the next beat to land on
+    /// **The bar the operator placed** (`snapDownbeat`): how many of the filter's beats, sent or
+    /// not, have gone by since its beat 1, within one published bar. In those beats rather than the
+    /// published ones so that a ÷2 or a ×2 finds the bar where it was: beat 1 is still beat 1, and
+    /// the beats sent are the ones that fall on it.
+    bool operatorBar_ = false;
+    std::uint64_t operatorPlace_ = 0;
+    /// Its bars whose beat 1 the filter let pass since the last beat sent: bars of the music all
+    /// the same, which the next beat sent counts.
+    std::uint64_t operatorBarsPassed_ = 0;
+    bool snapPending_ = false; ///< a snap waiting for the next beat to land on
     /// A snap whose new bar phase has not reached the outputs yet. Set by every snap and
     /// spent on the next beat, which is the earliest one that can carry it either way: a
     /// snap naming a beat still to come is carried by that beat, and one naming the beat
     /// just gone is carried by the beat after it. See `BeatEvent::snapped`.
     bool snapUnsent_ = false;
-    /// A snap that arrived before the filter had ever called a downbeat has nothing to
-    /// rotate yet, so the bar runs from the snap itself until the filter does — and
-    /// `sinceSnap_` is what turns that into an offset when it finally happens.
-    bool snapAwaitingFilter_ = false;
-    std::uint32_t sinceSnap_ = 0;
-    /// How long ago the last **published** beat was and how far apart they are, both in
-    /// frames, so that a snap arriving between two frames can tell which beat it means.
-    /// Zero beats seen means the first is still to come.
-    ///
-    /// `filterIntervalFrames_` is the filter's own period, and the one a snap is judged
-    /// against is that times `foldDivisor()` — because the operator is pointing at a beat
-    /// they can hear, and under a fold that divides the grid the beats they can hear are
-    /// the published ones. A ÷2 or ×2 that only moved the number left the filter's beats
-    /// arriving at the rate they always did, and this used to say so; that is still true of
-    /// ×2, which does not divide anything.
+    /// How long ago the last **published** beat was, in frames and in the filter's beats, so that a
+    /// snap arriving between two frames can tell which beat it means. Zero beats seen means the
+    /// first is still to come.
     std::uint64_t framesSinceBeat_ = 0;
+    std::uint64_t calledSinceBeat_ = 0;
     std::uint64_t beatsSeen_ = 0;
     std::uint32_t filterIntervalFrames_ = 0;
     /// The frames the last `kBeatRateGaps + 1` *published* beats went out on, in a ring — what
@@ -975,10 +984,11 @@ private:
     std::array<double, kContrastBeats> contrastOn_{};
     std::array<double, kContrastBeats> contrastOff_{};
     std::size_t contrastPairs_ = 0;
-    double contrastLastBeat_ = -1.0; ///< the last published beat, in frames; below zero for none
-    /// A beat published on `frame`: its activation and the one half a beat after the beat before
-    /// it, and `TempoState::contrast` again.
-    void measureContrast(const TrackedFrame& frame) noexcept;
+    /// The beat called last, in frames, if it was published; below zero otherwise.
+    double contrastLastBeat_ = -1.0;
+    /// A beat called on `frame`, and whether it is published: where the one before it was, its
+    /// activation and the one half way from it to this, and `TempoState::contrast` again.
+    void measureContrast(const TrackedFrame& frame, bool published) noexcept;
     void forgetContrast() noexcept;
     /// `TempoState::beatsBpm` from the ring, and zero once the next beat is overdue.
     void measureBeatRate() noexcept;

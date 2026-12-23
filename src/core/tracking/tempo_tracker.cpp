@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 #include <stdexcept>
+#include <utility>
 
 namespace takt4::tracking {
 
@@ -147,23 +148,17 @@ void TempoTracker::reset() noexcept {
     beatOctaveCandidate_ = 0;
     beatOctaveRun_ = 0;
     beatOctaveUnconfirmed_ = false;
-    filterBeatInBar_ = 0;
-    barOffset_ = 0;
-    snapPending_ = false;
-    snapUnsent_ = false;
-    snapAwaitingFilter_ = false;
-    sinceSnap_ = 0;
+    forgetBar();
     framesSinceBeat_ = 0;
     beatsSeen_ = 0;
     publishedCount_ = 0;
     filterIntervalFrames_ = 0;
     resetFoldPhase(1);
     framesSinceCalled_ = 0;
+    calledSinceBeat_ = 0;
     beatsCalled_ = 0;
     foldRun_ = 0;
     foldSupported_ = false;
-    sinceDownbeat_ = 0;
-    anyDownbeat_ = false;
     beatIntervalCount_ = 0;
     decoderBeatPeriod_ = 0.0;
     unlockedFrames_ = 0;
@@ -179,10 +174,13 @@ void TempoTracker::forgetContrast() noexcept {
     state_.contrast = 0.0;
 }
 
-void TempoTracker::measureContrast(const TrackedFrame& frame) noexcept {
+void TempoTracker::measureContrast(const TrackedFrame& frame, bool published) noexcept {
+    // Half way from a published beat to the next one *called*, whether or not that one is
+    // published. Under a ÷2 half way between two published beats is a beat, and the contrast of
+    // music tracked perfectly read as nothing the moment the grid was divided.
     const double beat = static_cast<double>(frame.frameIndex) + frame.beatOffsetFrames;
     const double last = contrastLastBeat_;
-    contrastLastBeat_ = beat;
+    contrastLastBeat_ = published ? beat : -1.0;
     if (last < 0.0 || !(beat > last) || recentActivation_.empty()) {
         return;
     }
@@ -269,6 +267,9 @@ void TempoTracker::resetFoldPhase(std::uint32_t divisor) noexcept {
     // The operator's divides only. The fold divides when the filter has gone to double time,
     // and then the filter's bar has moved with it: the first beat is as good a guess as any, and
     // what has always been done there is still done.
+    //
+    // A bar the operator placed with DOWNBEAT needs none of this: `operatorPlace_` says which
+    // beats go out (`process`).
     foldFirstSlot_ = -1;
     foldAnchorOnDownbeat_ = operatorDivided_ && divisor > 1;
     const std::uint32_t meter = state_.beatsPerBar;
@@ -277,6 +278,38 @@ void TempoTracker::resetFoldPhase(std::uint32_t divisor) noexcept {
         foldFirstSlot_ = static_cast<int>((nextInBar - 1) % divisor);
     }
     operatorDivided_ = false;
+}
+
+void TempoTracker::forgetGridPhase() noexcept {
+    // `resetFoldPhase` again under the divisor in force, asking for the filter's first downbeat to
+    // choose the sub-grid when the operator's shift is what divides it.
+    const std::uint32_t divisor = foldDivisor_;
+    operatorDivided_ = octaveShift_ < 0;
+    resetFoldPhase(divisor);
+    foldFirstSlot_ = -1; // the bar it would be aimed by is the one just forgotten
+    sinceDownbeat_ = 0;
+    anyDownbeat_ = false;
+}
+
+void TempoTracker::forgetBar() noexcept {
+    filterBeatInBar_ = 0;
+    operatorBar_ = false;
+    operatorPlace_ = 0;
+    operatorBarsPassed_ = 0;
+    snapPending_ = false;
+    snapUnsent_ = false;
+    sinceDownbeat_ = 0;
+    anyDownbeat_ = false;
+}
+
+std::uint64_t TempoTracker::calledSteps() const noexcept {
+    const double period = calledPeriodFrames();
+    if (!(period > 0.0)) {
+        return 1;
+    }
+    // At least one: the filter has just called a beat, however soon after the last.
+    return static_cast<std::uint64_t>(
+        std::max(1LL, std::llround(static_cast<double>(framesSinceCalled_) / period)));
 }
 
 bool TempoTracker::onPublishedGrid(const TrackedFrame& frame) noexcept {
@@ -553,11 +586,46 @@ void TempoTracker::publishGrid() noexcept {
     }
     // The number on the beats' octave — the refined tempo's precision, on the grid going out —
     // unless the beats themselves say otherwise by more than the lock's band.
+    //
+    // Before there are eight gaps to say it with, only when what there is says it plainly
+    // (`kEarlyRateBand`): a lock can be taken on beats an octave off its number (`beatsAtTempo`),
+    // and Link was snapped to 64 with the beats going out at 133.
     const double fromNumber = applyShift(state_.bpm, -above);
-    const double measured = state_.beatsBpm;
-    const bool disagree =
-        measured > 0.0 && std::abs(fromNumber - measured) > options_.sameTempoTolerance * measured;
+    const bool settled = state_.beatsBpm > 0.0;
+    const double measured = settled ? state_.beatsBpm : earlyBeatRate();
+    const double band = settled ? options_.sameTempoTolerance : kEarlyRateBand;
+    const bool disagree = measured > 0.0 && std::abs(fromNumber - measured) > band * measured;
     state_.gridBpm = disagree ? measured : fromNumber;
+}
+
+void TempoTracker::keepLastBeats(std::size_t count) noexcept {
+    const std::size_t size = publishedFrames_.size();
+    const std::size_t kept = std::min({count, publishedCount_, size});
+    std::array<std::uint64_t, kBeatRateGaps + 1> last{};
+    for (std::size_t i = 0; i < kept; ++i) {
+        last[i] = publishedFrames_[(publishedCount_ - kept + i) % size];
+    }
+    publishedFrames_ = last;
+    publishedCount_ = kept;
+}
+
+double TempoTracker::earlyBeatRate() const noexcept {
+    const std::size_t size = publishedFrames_.size();
+    // Two gaps at least, and not once the beats have stopped, as `measureBeatRate` has it.
+    if (publishedCount_ < 3 || publishedCount_ >= size) {
+        return 0.0;
+    }
+    std::array<double, kBeatRateGaps> gaps{};
+    const std::size_t count = publishedCount_ - 1;
+    for (std::size_t i = 0; i < count; ++i) {
+        gaps[i] = static_cast<double>(publishedFrames_[i + 1] - publishedFrames_[i]);
+    }
+    std::sort(gaps.begin(), gaps.begin() + static_cast<std::ptrdiff_t>(count));
+    const double median = 0.5 * (gaps[(count - 1) / 2] + gaps[count / 2]);
+    if (!(median > 0.0) || static_cast<double>(framesSinceBeat_) > 2.0 * median) {
+        return 0.0;
+    }
+    return 60.0 / (median * secondsPerFrame_);
 }
 
 double TempoTracker::calledBpm(double cloudBpm) const noexcept {
@@ -570,9 +638,8 @@ double TempoTracker::decoderBpm() const noexcept {
     return applyShift(state_.bpm, -(beatOctave_ + foldOctave_ + octaveShift_));
 }
 
-double TempoTracker::publishedPeriodFrames() const noexcept {
-    return static_cast<double>(filterIntervalFrames_) * static_cast<double>(foldDivisor()) *
-           applyShift(1.0, -beatOctave_);
+double TempoTracker::calledPeriodFrames() const noexcept {
+    return static_cast<double>(filterIntervalFrames_) * applyShift(1.0, -beatOctave_);
 }
 
 void TempoTracker::setOptions(const Options& options) noexcept {
@@ -613,26 +680,30 @@ void TempoTracker::setOptions(const Options& options) noexcept {
     const bool excluded = options_.foldInDecoder ? octaveBefore == 0 && octaveAfter != 0
                                                  : octaveAfter != octaveBefore;
     if (state_.locked && options_.octaveFold && state_.calledBpm > 0.0 && excluded) {
-        state_.locked = false;
-        // The operator has excluded what was being published, so there is nothing left
-        // worth holding on to: hunt from what is playing now, following the cloud as
-        // during a first acquisition.
-        everLocked_ = false;
-        refinedBpm_ = 0.0;
-        lockHeld_ = 0;
-        chooseOctave(state_.calledBpm);
-        lockedBpm_ = inChosenOctave(state_.calledBpm);
-        state_.bpm = lockedBpm_;
-        state_.refined = false;
-        candidate_ = lockedBpm_;
-        agreeing_ = 0;
-        disagreeing_ = 0;
-        beatFrames_.clear();
-        // The tempo the moved window leaves: a lock taken at it again is this record still,
-        // one taken somewhere else is the next (see `tempoLetGo_`).
-        tempoLetGo_ = lockedBpm_;
+        dropExcludedLock();
     }
     publishGrid();
+}
+
+void TempoTracker::dropExcludedLock() noexcept {
+    state_.locked = false;
+    // The operator has excluded what was being published, so there is nothing left
+    // worth holding on to: hunt from what is playing now, following the cloud as
+    // during a first acquisition.
+    everLocked_ = false;
+    refinedBpm_ = 0.0;
+    lockHeld_ = 0;
+    chooseOctave(state_.calledBpm);
+    lockedBpm_ = inChosenOctave(state_.calledBpm);
+    state_.bpm = lockedBpm_;
+    state_.refined = false;
+    candidate_ = lockedBpm_;
+    agreeing_ = 0;
+    disagreeing_ = 0;
+    beatFrames_.clear();
+    // The tempo the moved window leaves: a lock taken at it again is this record still,
+    // one taken somewhere else is the next (see `tempoLetGo_`).
+    tempoLetGo_ = lockedBpm_;
 }
 
 double TempoTracker::fold(double bpm) const noexcept {
@@ -725,6 +796,10 @@ void TempoTracker::movePublishedOctave(std::int64_t moved) noexcept {
     lockedBpm_ = applyShift(lockedBpm_, moved);
     candidate_ = applyShift(candidate_, moved);
     refinedBpm_ = applyShift(refinedBpm_, moved);
+    // And the tempo a pin let go of, which the next lock is compared with: left where it was, a
+    // ÷2 pressed in the moment after PIN came off made the same record look like the next one,
+    // and the lock that came back threw the ÷2 away.
+    tempoLetGo_ = applyShift(tempoLetGo_, moved);
     state_.bpm = applyShift(state_.bpm, moved);
     // And the grid with it, on the press rather than on the next frame: a reader of the
     // state between the two would otherwise see the number halved and the divisor not. The
@@ -768,6 +843,12 @@ void TempoTracker::seedTempo(double bpm) noexcept {
     }
     // The octave being published, relative to the beats: what a tap is an instruction about.
     const std::int64_t before = foldOctave_ + octaveShift_;
+    // With the fold in the decoder the window decides nothing here, so a tap that moves it off the
+    // tempo a lock is on has to say so, as dragging it does (`setOptions`). It moved the window
+    // and nothing else: pinned at 69 and tapped at 138, takt4 stayed at 69 under a window of 98
+    // to 195.
+    const bool wasInside = options_.octaveFold && options_.foldInDecoder && state_.locked &&
+                           state_.calledBpm > 0.0 && windowOctave(state_.calledBpm) == 0;
     if (options_.octaveFold) {
         // An octave centred on the tap, so a tap 5 % out — which every human tap is — still
         // lands the tempo it meant squarely inside, and its neighbours squarely outside.
@@ -813,6 +894,14 @@ void TempoTracker::seedTempo(double bpm) noexcept {
     // did on most locked frames.
     chooseOctave(state_.calledBpm);
     movePublishedOctave((foldOctave_ + octaveShift_) - before);
+    if (wasInside && windowOctave(state_.calledBpm) != 0) {
+        dropExcludedLock();
+        publishGrid();
+    }
+}
+
+bool TempoTracker::pointsAtCalled() const noexcept {
+    return foldDivisor_ > 1 && octaveShift_ < 0 && foldOctave_ >= 0;
 }
 
 bool TempoTracker::lastBeatIsNearer() const noexcept {
@@ -822,12 +911,15 @@ bool TempoTracker::lastBeatIsNearer() const noexcept {
     // Nearer than the next beat, whose best estimate is one period after the last one. The
     // comparison is doubled rather than halved so it stays in whole frames.
     //
-    // The period is the published one — the filter's, times whatever the fold divides the
-    // grid by and whatever octave the filter is emitting on. The operator is pointing at a
-    // beat they can hear, and under a fold that halves the grid every second of the filter's
-    // beats is silent.
-    const double period = publishedPeriodFrames();
-    return 2.0 * static_cast<double>(framesSinceBeat_) < period;
+    // Of the beats the operator can hear. Under a fold that halves the grid every second of the
+    // filter's beats is no beat of the music's, so the period is the published one. Under a ÷2 of
+    // the operator's own every one of them is: the published half was the only half a press could
+    // name, so with the bar a beat out no DOWNBEAT could put it right.
+    if (pointsAtCalled()) {
+        return 2.0 * static_cast<double>(framesSinceCalled_) < calledPeriodFrames();
+    }
+    return 2.0 * static_cast<double>(framesSinceBeat_) <
+           calledPeriodFrames() * static_cast<double>(foldDivisor());
 }
 
 void TempoTracker::snapDownbeat() noexcept {
@@ -839,10 +931,14 @@ void TempoTracker::snapDownbeat() noexcept {
     }
     // The operator is pointing at the beat just called, so the bar starts there and this
     // beat's successor is beat 2 — not beat 1, which is what made every snap read a beat
-    // late. Nothing is left pending: the rotation is known now and takes effect now.
+    // late. Nothing is left pending: the bar is known now and takes effect now.
     snapPending_ = false;
-    const bool wasBarStart = state_.beatInBar == 1;
-    startBarHere();
+    // A beat a ÷2 left out is not one the rig has had as anything.
+    const std::uint64_t since = pointsAtCalled() ? 0 : calledSinceBeat_;
+    const bool wasBarStart = state_.beatInBar == 1 && calledSinceBeat_ == since;
+    operatorBar_ = true;
+    operatorPlace_ = since;
+    operatorBarsPassed_ = 0;
     state_.beatInBar = 1;
     if (!wasBarStart) {
         // A bar the operator has just declared, which the count above did not make. Had it
@@ -855,20 +951,6 @@ void TempoTracker::snapDownbeat() noexcept {
         ++state_.barsDeclared;
         state_.declaredBar = state_.bars;
     }
-}
-
-void TempoTracker::startBarHere() noexcept {
-    const std::uint32_t meter = state_.beatsPerBar;
-    snapAwaitingFilter_ = !(filterBeatInBar_ != 0 && meter > 0);
-    if (snapAwaitingFilter_) {
-        // Nothing to rotate yet. Count from here, and turn the count into an offset the
-        // moment the filter first has an opinion.
-        sinceSnap_ = 0;
-        return;
-    }
-    // Rotate so this beat comes out as 1. Reducing the position first keeps this right
-    // through a meter change that leaves the filter past the end of a bar.
-    barOffset_ = (meter - (filterBeatInBar_ - 1) % meter) % meter;
 }
 
 void TempoTracker::setLockPinned(bool pinned) noexcept {
@@ -915,46 +997,36 @@ void TempoTracker::setLockPinned(bool pinned) noexcept {
 void TempoTracker::advanceBar(bool filterCalledDownbeat) noexcept {
     const std::uint32_t meter = state_.beatsPerBar;
 
-    // Where the filter says we are, on its own terms and untouched by any snap.
+    // Where the filter says we are, on its own terms and untouched by any press.
     if (filterCalledDownbeat) {
         filterBeatInBar_ = 1;
     } else if (filterBeatInBar_ != 0 && meter > 0) {
         filterBeatInBar_ = filterBeatInBar_ % meter + 1;
     }
 
-    const bool haveFilterBar = filterBeatInBar_ != 0;
-
     if (snapPending_) {
-        // A snap that named a beat still to come: this is it, so the bar starts here. The
-        // one that named the beat just gone rotated in snapDownbeat() and left nothing
-        // pending, which is why it falls through to the ordinary count below.
+        // A press that named a beat still to come: this is it, so the bar starts here. The one
+        // that named the beat just gone took effect in snapDownbeat() and left nothing pending.
         snapPending_ = false;
-        startBarHere();
-    } else if (snapAwaitingFilter_ && meter > 0) {
-        sinceSnap_ = (sinceSnap_ + 1) % meter;
-        if (haveFilterBar) {
-            // The filter has just called its first downbeat, so filterBeatInBar_ is 1 and
-            // the offset that keeps the operator's count going is the count itself.
-            barOffset_ = sinceSnap_;
-            snapAwaitingFilter_ = false;
-        }
+        operatorBar_ = true;
+        operatorPlace_ = 0;
+        operatorBarsPassed_ = 0;
     }
 
-    if (haveFilterBar) {
-        // Without a meter there is nothing to rotate within, so the filter's own position
-        // stands — which for the only case that reaches here, a downbeat, is beat 1.
-        state_.beatInBar =
-            meter > 0 ? (filterBeatInBar_ - 1 + barOffset_) % meter + 1 : filterBeatInBar_;
-    } else if (snapAwaitingFilter_) {
-        // Between the snap and the filter's first downbeat the operator is the only one
-        // who knows where the bar is, and they said it starts here.
-        state_.beatInBar = sinceSnap_ + 1;
+    if (operatorBar_) {
+        // **The operator's own count from the beat they named**, whatever the filter thinks the
+        // bar is. It was a rotation of the filter's, so the filter finding the right bar by itself
+        // — which it does, or fails to, every few bars — moved the operator's off it, and every
+        // downbeat was wrong until the next press.
+        state_.bars += std::exchange(operatorBarsPassed_, 0);
+        const std::uint64_t place = operatorPlace_ / std::max<std::uint32_t>(foldDivisor_, 1);
+        state_.beatInBar = meter > 0 ? static_cast<std::uint32_t>(place % meter) + 1 : 1;
     } else {
-        // A beat before anything has an opinion on the bar: say so with 0 rather than
-        // guessing 1.
-        state_.beatInBar = 0;
+        // The filter's; or 0, a beat before anything has an opinion on the bar, rather than a
+        // guess of 1.
+        state_.beatInBar = filterBeatInBar_;
     }
-    // A bar starts where the published one does, which without a snap is where the
+    // A bar starts where the published one does, which without a press is where the
     // filter's does. Without a meter the position cannot advance, so beat 1 would repeat
     // on every beat and count a bar each time: there, only the filter calling a downbeat
     // is a new bar.
@@ -1085,10 +1157,21 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
     // published gaps, and a lock needs only a few beats at its tempo: the rest were the passage
     // before it, so the first locked beats — the one Link snaps its session to among them — went
     // out at that passage's spacing, up to twice off ("locked 89.8, snapped at 171.4"). Until
-    // there are eight gaps of the lock's own, the grid goes out at the lock's number, which is
-    // the beats' tempo (`publishGrid`).
-    publishedCount_ = 0;
+    // there are eight gaps of the lock's own, the grid goes out at the lock's number — unless the
+    // beats that earned the lock, kept here, and those since plainly disagree with it, which they
+    // can by an octave (`publishGrid`).
+    keepLastBeats(options_.lockBeats);
     state_.beatsBpm = 0.0;
+    // **A lock at another tempo is the next record, and its bar is the filter's.** A DOWNBEAT was
+    // about the record it was pressed on, and so was the half of the beats a ÷2 kept: carried on,
+    // the next record's downbeats could fall on the half that is not sent, and be no bar at all.
+    if (nextRecord) {
+        operatorBar_ = false;
+        if (foldDivisor_ > 1 && octaveShift_ < 0) {
+            forgetGridPhase();
+            filterBeatInBar_ = 0;
+        }
+    }
     state_.locked = true;
     state_.acquired = true;
     everLocked_ = true;
@@ -1173,6 +1256,10 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
     state_.beatsBpm = 0.0;
     beatIntervalCount_ = 0;
     decoderBeatPeriod_ = 0.0;
+    // Nor is the spacing it was refined from: a next record within the lock's band of the last
+    // went out at the last one's tempo for its first five to eight locked beats, the one Link
+    // snaps to among them.
+    refinedBpm_ = 0.0;
     // Nor is the octave the filter's beats were at against its cloud known any more: that was the
     // stopped record's. It is not simply cleared — the same record coming back calls its beats
     // where it did, and a cleared octave read Moonlake (cloud 200, beats 100) at 200 for eight
@@ -1183,12 +1270,13 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
     // rotation kept from the stopped record turned the next record's every downbeat into beat 4
     // — its downbeat cues, its bar rules, Link's bar and the MIDI clock's — until DOWNBEAT was
     // pressed again. The next record's bar is the filter's, from its first downbeat.
-    filterBeatInBar_ = 0;
-    barOffset_ = 0;
-    snapPending_ = false;
-    snapUnsent_ = false;
-    snapAwaitingFilter_ = false;
-    sinceSnap_ = 0;
+    //
+    // **And which half of the beats a ÷2 sends goes with it.** That was chosen by the stopped
+    // record's bar; kept, the next record's downbeats fell on the half that is not sent as often
+    // as not, and with no downbeat ever sent its beats had no place in a bar at all: no bar rule
+    // fired, Link was never put under it, and a waiting MIDI clock went on waiting.
+    forgetBar();
+    forgetGridPhase();
     publishGrid();
 }
 
@@ -1311,8 +1399,26 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
     }
     bool emitted = called;
     bool downbeat = frame.emitted == TrackedFrame::Emitted::Downbeat;
+    if (called && operatorBar_) {
+        // The operator's bar goes on in the music's own time: by how many beats have gone by, so
+        // one the filter lets pass in a quiet bar does not move it. Kept within one published bar,
+        // which is what a ÷2 or a change of meter then finds it in.
+        operatorPlace_ += calledSteps();
+        if (const std::uint64_t bar = std::uint64_t{state_.beatsPerBar} * divisor;
+            bar > 0 && operatorPlace_ >= bar) {
+            // A beat 1 called is counted as it is sent (`advanceBar`); one let pass, here.
+            operatorBarsPassed_ += operatorPlace_ / bar - (operatorPlace_ % bar == 0 ? 1 : 0);
+            operatorPlace_ %= bar;
+        }
+    }
     if (called && divisor > 1) {
         emitted = onPublishedGrid(frame);
+        if (snapPending_ && pointsAtCalled()) {
+            emitted = true; // the beat a press named, whichever half it is on
+        } else if (operatorBar_) {
+            // Beat 1 of the operator's bar is always one that is sent.
+            emitted = operatorPlace_ % divisor == 0;
+        }
         // A filter bar is `beatsPerBar` of the filter's beats, so under a divisor the filter
         // calls a downbeat oftener than one is due. A bar may not be shorter than the meter
         // counted in published beats — which is inert at a divisor of one, and closes for
@@ -1325,17 +1431,19 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
         }
     }
     if (called) {
+        calledSinceBeat_ += calledSteps();
         framesSinceCalled_ = 0;
         ++beatsCalled_;
+        measureContrast(frame, emitted);
     }
     if (emitted) {
         framesSinceBeat_ = 0;
+        calledSinceBeat_ = 0;
         ++beatsSeen_;
         sinceDownbeat_ = downbeat ? 0 : sinceDownbeat_ + 1;
         anyDownbeat_ = anyDownbeat_ || downbeat;
         publishedFrames_[publishedCount_ % publishedFrames_.size()] = frame.frameIndex;
         ++publishedCount_;
-        measureContrast(frame);
     }
     measureBeatRate();
     unlockedFrames_ = state_.locked ? 0 : unlockedFrames_ + 1;
