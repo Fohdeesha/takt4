@@ -107,6 +107,20 @@ struct Drive {
         to(at);
         feed.push(heard(at, device, bpm, beatInBar));
     }
+    /// The same from the mixer, whose count of the bar is its own.
+    void mixerBeatAt(std::int64_t at, double bpm, std::uint8_t itsCount) {
+        to(at);
+        VirtualPlayer::Heard beat = heard(at, 33, bpm, itsCount);
+        beat.mixer = true;
+        feed.push(beat);
+    }
+    std::vector<std::uint32_t> places() const {
+        std::vector<std::uint32_t> out;
+        for (const EngineBeat& beat : sent) {
+            out.push_back(beat.event.beatInBar);
+        }
+        return out;
+    }
 };
 
 std::uint8_t barPosition(int i, int offset = 0) {
@@ -334,6 +348,90 @@ TEST_CASE("the master handed to another player: its beats are followed from its 
             CHECK(static_cast<double>(d.sent[i].hostMicros - d.sent[i - 1].hostMicros) >=
                   0.4 * static_cast<double>(period));
         }
+    }
+}
+
+TEST_CASE("the mixer taking the tempo master over carries on the bar the player was in",
+          "[prolink][follow]") {
+    // A mixer counts its beats 1 to 4 from nowhere in particular. Its count was taken for the
+    // music's, over the player's own and over any DOWNBEAT, so "every bar" fired on beat 3.
+    const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));
+    std::int64_t at = 1'000'000;
+    Drive d;
+    for (int i = 0; i < 5; ++i, at += period) {
+        d.beatAt(at, 2, 126.0, barPosition(i)); // 1 2 3 4 1
+    }
+    SECTION("on the player's own time") {
+        for (int i = 0; i < 6; ++i, at += period) {
+            d.mixerBeatAt(at, 126.0, barPosition(i, 3)); // it says 4 1 2 3 4 1
+        }
+        d.to(at - 10 * kMs);
+        CHECK(d.places() == std::vector<std::uint32_t>{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3});
+        CHECK(d.follower.status().placements == 1); // the player's: nothing was placed again
+        // Heard twice, as on two network cards, it is one beat.
+        d.mixerBeatAt(at, 126.0, 2);
+        d.mixerBeatAt(at + 2 * kMs, 126.0, 2);
+        // And a player's bar is a bar again.
+        at += period;
+        d.beatAt(at, 1, 126.0, 1);
+        d.to(at + 10 * kMs);
+        CHECK(d.places().back() == 1);
+        CHECK(d.sent.size() == 13);
+    }
+    SECTION("with one of its beats lost on the way") {
+        d.mixerBeatAt(at, 126.0, 4);
+        at += 2 * period;
+        d.mixerBeatAt(at, 126.0, 2);
+        d.to(at + 10 * kMs);
+        CHECK(d.places() == std::vector<std::uint32_t>{1, 2, 3, 4, 1, 2, 3, 4});
+    }
+    SECTION("off the player's time, the bar goes on from the next beat") {
+        at += period / 2;
+        for (int i = 0; i < 4; ++i, at += period) {
+            d.mixerBeatAt(at, 126.0, barPosition(i, 1));
+        }
+        d.to(at - 10 * kMs);
+        const std::vector<std::uint32_t> places = d.places();
+        for (std::size_t i = 1; i < places.size(); ++i) {
+            CHECK(places[i] == places[i - 1] % 4 + 1);
+        }
+    }
+    SECTION("a DOWNBEAT pressed keeps its bar when the mixer takes over") {
+        d.beatAt(at, 2, 126.0, 2);
+        d.to(at + 20 * kMs); // just after the beat the player calls 2
+        d.grid.snapDownbeat();
+        at += period;
+        for (int i = 0; i < 4; ++i, at += period) {
+            d.mixerBeatAt(at, 126.0, barPosition(i, 3));
+        }
+        d.to(at - 10 * kMs);
+        CHECK(d.places() == std::vector<std::uint32_t>{1, 2, 3, 4, 1, 2, 2, 3, 4, 1});
+    }
+}
+
+TEST_CASE("a mixer alone gives the beats and no bar until DOWNBEAT, which moves none of them",
+          "[prolink][follow]") {
+    const auto period = static_cast<std::int64_t>(std::llround(60e6 / 126.0));
+    std::int64_t at = 1'000'000;
+    Drive d;
+    for (int i = 0; i < 6; ++i, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    d.to(at - period + period / 20);
+    CHECK(d.places() == std::vector<std::uint32_t>(6, 0));
+    // Pressed a tenth of a beat late: the bar starts on the beat it was meant for, and the beats
+    // stay on the mixer's.
+    d.to(at - period + period / 10);
+    d.grid.snapDownbeat();
+    for (int i = 0; i < 4; ++i, at += period) {
+        d.mixerBeatAt(at, 126.0, barPosition(i));
+    }
+    d.to(at - 10 * kMs);
+    REQUIRE(d.sent.size() == 10);
+    for (std::size_t i = 6; i < 10; ++i) {
+        CHECK(d.sent[i].event.beatInBar == (i - 5) % 4 + 1);
+        CHECK(std::abs(d.sent[i].hostMicros -
+                       (1'000'000 + static_cast<std::int64_t>(i) * period)) <= 2);
     }
 }
 

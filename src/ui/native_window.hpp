@@ -90,6 +90,14 @@ using SystemSleep = void (*)(bool asleep, void* user);
 /// forgets it. Nothing away from Windows.
 void whenSystemSleeps(SystemSleep hook, void* user);
 
+/// What `whenDevicesChange` calls.
+using DevicesChange = void (*)(void* user);
+
+/// **Something plugged in or pulled out**, as Windows tells every window: `hook` is called on this
+/// thread, several times over for one cable, and is not told what it was. Null forgets it. Nothing
+/// away from Windows.
+void whenDevicesChange(DevicesChange hook, void* user);
+
 /// A size in Slint's logical pixels, kept free of Slint's own types so this header is not.
 struct LogicalExtent {
     float width = 0.0f;

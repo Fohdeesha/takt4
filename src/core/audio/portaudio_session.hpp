@@ -26,6 +26,10 @@ private:
 class PortAudioSession {
 public:
     PortAudioSession(); // throws PortAudioError if Pa_Initialize() fails
+    /// One not brought up yet: `restart` does. What is left of one whose `restart` failed, and what
+    /// there is to try again on.
+    struct Down {};
+    explicit PortAudioSession(Down) noexcept {}
     ~PortAudioSession();
 
     PortAudioSession(const PortAudioSession&) = delete;

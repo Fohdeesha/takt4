@@ -161,6 +161,8 @@ struct TimingFacts {
     std::uint8_t cdjNumber = 0;
     std::uint8_t cdjMaster = 0;
     std::uint8_t cdjFollowed = 0;
+    /// The one followed is a mixer, whose beats say nothing of where the bar is.
+    bool cdjFollowedMixer = false;
     std::uint8_t cdjFollow = 0;
     bool cdjMasterWithoutBeats = false;
     std::string cdjInterface;

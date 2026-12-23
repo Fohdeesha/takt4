@@ -440,6 +440,61 @@ TEST_CASE("a GDTF channel whose default is inside the fixture's own program is p
                </ChannelFunction>)")).parts[0][0];
         CHECK(none.program.empty());
     }
+    SECTION("a numbered program is one, whatever its \"No.\" looks like") {
+        const DefChannel fifth =
+            onlyMode(
+                read(
+                    R"(<ChannelFunction Attribute="Function" Name="Effects" DMXFrom="0/1" Default="50/1">
+                 <ChannelSet Name="No Function" DMXFrom="0/1"/><ChannelSet Name="Program No. 5" DMXFrom="40/1"/>
+               </ChannelFunction>)"))
+                .parts[0][0];
+        CHECK(fifth.program == "\"Program No. 5\"");
+        CHECK(fifth.outsideProgram == 0);
+    }
+    SECTION("an effect by another name is one where the channel has a range that does nothing") {
+        // A 7R beam parked at 255, in its rainbow, with "Unused Range" at 0: it arrived with the
+        // rainbow in and not a word about it.
+        const std::string rainbow =
+            R"(<ChannelFunction Attribute="Effects1" Name="Internal Programs" DMXFrom="128/1" Default="255/1">
+                 <ChannelSet Name="Rainbow" DMXFrom="128/1"/></ChannelFunction>)";
+        const Definition beam =
+            read(R"(<ChannelFunction Attribute="NoFeature" Name="Unused Range" DMXFrom="0/1"/>)" +
+                 rainbow);
+        const DefChannel channel = onlyMode(beam).parts[0][0];
+        CHECK(channel.program == "\"Rainbow\"");
+        CHECK(channel.outsideProgram == 0);
+        const takt4::fixtures::ProfileChannel to =
+            takt4::fixtures::mapDefinition(beam).modes.at(0).parts.at(0).at(0);
+        CHECK(to.parked == 0);
+        CHECK_THAT(to.note, ContainsSubstring("parks it at 255, in \"Rainbow\""));
+        // Without one it is only a name: left as the file has it.
+        CHECK(onlyMode(read(rainbow)).parts[0][0].program.empty());
+    }
+    SECTION("a range that is no effect stays, whatever else the channel can do") {
+        const DefChannel open =
+            onlyMode(
+                read(
+                    R"(<ChannelFunction Attribute="Effects1" Name="Prism" DMXFrom="0/1" Default="0/1">
+                 <ChannelSet Name="Open position/hole" DMXFrom="0/1"/><ChannelSet Name="No function" DMXFrom="28/1"/>
+               </ChannelFunction>)"))
+                .parts[0][0];
+        CHECK(open.program.empty());
+    }
+    SECTION("with nowhere outside its programs it stays, and says so") {
+        // A spot whose effects channel starts with "Auto Program 1" and has nothing else: parked at
+        // 0, in it, with nothing said.
+        const Definition spot = read(
+            R"(<ChannelFunction Attribute="Function" Name="Effects" DMXFrom="0/1" Default="0/1">
+                 <ChannelSet Name="Auto Program 1 - Macro" DMXFrom="0/1"/><ChannelSet Name="Auto Program 2 - Macro" DMXFrom="40/1"/>
+               </ChannelFunction>)");
+        const DefChannel channel = onlyMode(spot).parts[0][0];
+        CHECK(channel.program == "\"Auto Program 1 - Macro\"");
+        CHECK_FALSE(channel.outsideProgram.has_value());
+        const takt4::fixtures::ProfileChannel to =
+            takt4::fixtures::mapDefinition(spot).modes.at(0).parts.at(0).at(0);
+        CHECK(to.parked == 0);
+        CHECK_THAT(to.note, ContainsSubstring("names no value that runs none"));
+    }
     SECTION("a default outside any program is the file's, as ever") {
         const DefChannel kept = onlyMode(read(
             R"(<ChannelFunction Attribute="Function" Name="Idle" DMXFrom="0/1" Default="5/1">

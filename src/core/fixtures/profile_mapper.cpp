@@ -246,16 +246,21 @@ FixtureProfile mapDefinition(const Definition& definition) {
                     // Not inside the fixture's own program (`DefChannel::program`): parked
                     // there, the head played it instead of following takt4. A control channel
                     // only — a focus parked in "auto focus" is a focus mode, not a show.
-                    if (!channel.program.empty() && channel.kind == Kind::Other &&
-                        channel.outsideProgram != value) {
+                    if (!channel.program.empty() && channel.kind == Kind::Other) {
+                        const bool moves =
+                            channel.outsideProgram && *channel.outsideProgram != value;
                         if (channel.byte == 0) {
-                            notes.push_back("the file parks it at " + std::to_string(value) +
-                                            ", in " + channel.program +
-                                            ", one of the fixture's own programs — parked at " +
-                                            std::to_string(channel.outsideProgram) +
-                                            " instead");
+                            notes.push_back(
+                                "the file parks it at " + std::to_string(value) + ", in " +
+                                channel.program + ", one of the fixture's own programs or effects" +
+                                (moves ? " — parked at " + std::to_string(*channel.outsideProgram) +
+                                             " instead"
+                                       : std::string(", and names no value that runs none — check "
+                                                     "its parked level")));
                         }
-                        value = channel.outsideProgram;
+                        if (moves) {
+                            value = *channel.outsideProgram;
+                        }
                     }
                 }
                 to.parked = byteOf(value, bytes, channel.byte);

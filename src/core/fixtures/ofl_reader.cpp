@@ -239,6 +239,8 @@ struct Capability {
     std::vector<std::string> wheels;
     const json* switchChannels = nullptr;
     std::string helpWanted;
+    /// What an effect is called: its name, its preset, or what the file says of it.
+    std::string effect;
 };
 
 /// A channel object — an available channel, or a template channel resolved for one pixel —
@@ -665,6 +667,11 @@ private:
             out.shutterEffect = stringOf(capability, "shutterEffect");
             out.menuClick = stringOf(capability, "menuClick");
             out.helpWanted = stringOf(capability, "helpWanted");
+            for (const char* key : {"effectName", "effectPreset", "comment"}) {
+                if (out.effect = stringOf(capability, key); !out.effect.empty()) {
+                    break;
+                }
+            }
             if (single) {
                 out.hasRange = true;
                 out.from = 0;
@@ -1125,6 +1132,38 @@ private:
         return std::nullopt;
     }
 
+    /// Whether the channel rests in an effect of the fixture's own while another range does
+    /// nothing, and that range's start: `DefChannel::program`. Six of the library's lights park
+    /// their effects channel at 0, which is "Paparazzi", with "no function" at 160. Not an effect
+    /// that says it holds still ("One Color Static", which is a tube simply lit).
+    static void programOf(DefChannel& channel, const ChannelData& data, unsigned bytes) {
+        const std::uint64_t parked = channel.defaultValue.value_or(0);
+        const Capability* restsIn = nullptr;
+        const Capability* idle = nullptr;
+        std::uint64_t idleFrom = 0;
+        for (const Capability& capability : data.capabilities) {
+            if (!capability.hasRange) {
+                continue;
+            }
+            const auto [from, to] =
+                ofl::scaleRange(capability.from, capability.to, data.valueResolution, bytes);
+            if (parked >= from && parked <= to) {
+                restsIn = &capability;
+            }
+            if (idle == nullptr && capability.type == "NoFunction") {
+                idle = &capability;
+                idleFrom = from;
+            }
+        }
+        if (restsIn == nullptr || idle == nullptr || restsIn->type != "Effect" ||
+            text::hasWord(restsIn->effect, "static")) {
+            return;
+        }
+        channel.program =
+            restsIn->effect.empty() ? std::string("an effect") : quote(restsIn->effect);
+        channel.outsideProgram = idleFrom;
+    }
+
     /// The value that shuts it: the start of its first "Closed" range.
     static std::optional<std::uint64_t> closedValueOf(const ChannelData& channel, unsigned bytes) {
         for (const Capability& capability : channel.capabilities) {
@@ -1219,6 +1258,9 @@ private:
                                         "largest");
             }
             channel.fallbackValue = 0;
+            if (reading.kind == Kind::Other) {
+                programOf(channel, data, resolution);
+            }
             if (reading.kind == Kind::Shutter) {
                 channel.openValue = openValueOf(data, resolution);
                 channel.closedValue = closedValueOf(data, resolution);

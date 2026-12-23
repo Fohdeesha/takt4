@@ -31,6 +31,11 @@ struct GridReading {
     /// had neither, whose ticks carry a tempo and no phase at all: its whole numbers are nobody's
     /// beats until the operator presses DOWNBEAT on one.
     bool anchored = false;
+    /// Whether whole numbers are beats even where no bar is known: a mixer on the DJ's network
+    /// sends each beat as it comes and says nothing of the bar. A DOWNBEAT then starts the bar on
+    /// the beat nearest the press rather than putting the beats under it. Always so when
+    /// `anchored`.
+    bool onBeats = false;
     /// How many times the source has placed its bar afresh — a MIDI Start, Continue or Song
     /// Position. Each one takes the bar back from a DOWNBEAT pressed before it, since that is what
     /// they mean. Link places its bar once and for all, and leaves this at zero.
@@ -39,6 +44,10 @@ struct GridReading {
     /// Position's sixteenths over four. A beat there or after it that the first reading of the
     /// placed grid has only just passed is the placing tick's own, and is sent (`BeatGrid`).
     double placedAt = 0.0;
+    /// How many times a source that says nothing of its bars has also lost count of its beats — a
+    /// MIDI clock back from a gap too long to count across. The bar a DOWNBEAT gave it was counted
+    /// from ticks that are gone, so it is the bar no more.
+    std::uint64_t countsLost = 0;
 };
 
 /// A beat grid followed from somewhere else — what `ExternalBeats` reads every round on its own

@@ -202,6 +202,34 @@ TEST_CASE("a MIDI input pulled out is said to be, and heard again when it is plu
     CHECK(clock.heard() == std::vector<Bytes>{{0x90, 36, 100}, {0xF8}});
 }
 
+TEST_CASE("a MIDI input knocked out and back between two looks is opened again", "[midi]") {
+    // The looks are seconds apart and go by the names listed: a cable bumped, or a hub that reset,
+    // was there both times, on a handle that had been closed under it. A PANIC pad did nothing,
+    // with its port still shown as open.
+    MidiInputHub hub(steadyMicros);
+    Keeping control;
+    hub.attachWithoutPort("Pad 1", control);
+    hub.attachWithoutPort("Keys 2", control);
+    hub.closeFromDriver("Keys 2");
+    MidiInputHub::Recheck checked = hub.recheck({"Pad 1", "Keys 2"});
+    CHECK(checked.lost.empty()); // it was not gone for anybody to see
+    CHECK(checked.back == std::vector<std::string>{"Keys 2"});
+    CHECK_FALSE(hub.isLost(control));
+    send(hub, "Keys 2", {0x90, 36, 100});
+    CHECK(control.heard() == std::vector<Bytes>{{0x90, 36, 100}});
+    // Said once: nothing more is opened at the next look.
+    checked = hub.recheck({"Pad 1", "Keys 2"});
+    CHECK(checked.back.empty());
+
+    // Closed, and gone by the time anybody looks: lost, as one that is unplugged is.
+    hub.closeFromDriver("Keys 2");
+    checked = hub.recheck({"Pad 1"});
+    CHECK(checked.lost == std::vector<std::string>{"Keys 2"});
+    CHECK(checked.back.empty());
+    checked = hub.recheck({"Pad 1", "Keys 2"});
+    CHECK(checked.back == std::vector<std::string>{"Keys 2"});
+}
+
 TEST_CASE("a MIDI input renumbered when another is pulled out is not taken for gone", "[midi]") {
     // Windows numbers its inputs in order and RtMidi puts the number in the name: the pad was
     // "Pad 2" until the input before it went, and is "Pad 1" now — the same device, still open.

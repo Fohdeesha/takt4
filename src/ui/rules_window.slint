@@ -864,8 +864,8 @@ export component RulesWindow inherits Window {
   // it before the first show. 1000 x 872.
   preferred-width: 1000px;
   preferred-height: 872px;
-  // The widest row measured, 692 px (a Euclidean rule whose rate a surface has moved, the rate
-  // shown), fits at 960 with the list given way to 248 px (`list-max`).
+  // The widest row measured, 717 px (beats from a beat of the bar, "now every 64 beats" after
+  // them), fits at 960 with the list given way to 223 px (`list-max`).
   min-width: 960px;
   min-height: 560px;
   background: Wf.page;
@@ -885,8 +885,8 @@ export component RulesWindow inherits Window {
   /// back when the room does. The page's margin and the gap are the 20 px; the scroll bar's margin
   /// is inside the pane's own width (`body-width`, and its least). Measured on 2026-09-30: a
   /// Euclidean rule with its rate shown needed 692 px, which a 960 px window beside a 260 px list
-  /// was 12 short of, and a list dragged to two-fifths of 1000 left 580. Since 2026-10-06, with A's
-  /// count boxes at 52 px and its rate reading in Archivo, the same rule needs 659.
+  /// was 12 short of, and a list dragged to two-fifths of 1000 left 580. Since 2026-12-23, with the
+  /// rate said in full, the widest is 717.
   ///
   /// **Set, not bound**: the list's width is part of the layout the window's own width is worked
   /// out from, so a binding on `root.width` here is a binding loop (the Slint compiler warns of it).

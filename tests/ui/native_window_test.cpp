@@ -224,6 +224,29 @@ TEST_CASE("the PC going to sleep and waking are each passed on once, from whiche
     DestroyWindow(second);
 }
 
+TEST_CASE("something plugged in or pulled out is passed on, and nothing else the message can say",
+          "[ui]") {
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"takt4.test.devices";
+    (void)RegisterClassW(&kind);
+    const HWND window = CreateWindowExW(0, kind.lpszClassName, L"devices test", WS_OVERLAPPEDWINDOW,
+                                        0, 0, 100, 100, nullptr, nullptr, kind.hInstance, nullptr);
+    REQUIRE(window != nullptr);
+    takt4::ui::keepPaintingWhileDragged(nullptr, nullptr);
+    int heard = 0;
+    takt4::ui::whenDevicesChange([](void* user) { ++*static_cast<int*>(user); }, &heard);
+    SendMessageW(window, WM_DEVICECHANGE, 0x0018, 0); // DBT_CONFIGCHANGED: a dock, not a device
+    CHECK(heard == 0);
+    SendMessageW(window, WM_DEVICECHANGE, 0x0007, 0); // DBT_DEVNODES_CHANGED
+    CHECK(heard == 1);
+    takt4::ui::whenDevicesChange(nullptr, nullptr);
+    SendMessageW(window, WM_DEVICECHANGE, 0x0007, 0);
+    CHECK(heard == 1);
+    DestroyWindow(window);
+}
+
 TEST_CASE("Windows is asked to stay awake, screen and all, and let go of", "[ui]") {
     // What the call before asked for is what this one answers with.
     takt4::ui::keepAwake(true);

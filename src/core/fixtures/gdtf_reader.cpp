@@ -297,23 +297,42 @@ struct ChannelInfo {
     bool shared = false;
     std::string sharedWith;
     std::string program;
-    std::uint64_t outsideProgram = 0;
+    std::optional<std::uint64_t> outsideProgram;
 };
 
 bool isAsciiLetter(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
 }
 
-/// Whether `name` has a word starting with `stem`, any case — the whole word, unless `prefix`
-/// lets it go on ("program" is "Programs" too; "auto" is not "Autofocus").
-bool hasWord(std::string_view name, std::string_view stem, bool prefix) noexcept {
-    for (std::size_t at = 0; at + stem.size() <= name.size(); ++at) {
-        if ((at > 0 && isAsciiLetter(name[at - 1])) ||
-            !text::equalsIgnoreCase(name.substr(at, stem.size()), stem)) {
+using text::hasWord;
+
+/// Whether `name` says "no" of what it names: "No macro", "NO PROGRAM". Not "Program No. 5" or
+/// "Macro no 12", which count.
+bool saysNo(std::string_view name) noexcept {
+    for (std::size_t at = 0; at + 2 <= name.size(); ++at) {
+        if (!text::equalsIgnoreCase(name.substr(at, 2), "no") ||
+            (at > 0 && isAsciiLetter(name[at - 1])) ||
+            (at + 2 < name.size() && isAsciiLetter(name[at + 2]))) {
             continue;
         }
-        const std::size_t after = at + stem.size();
-        if (prefix || after == name.size() || !isAsciiLetter(name[after])) {
+        const std::size_t next = name.find_first_not_of(" .", at + 2);
+        if (next == std::string_view::npos || name[next] < '0' || name[next] > '9') {
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Whether `name` says the range runs nothing of the fixture's own: "No macro", "Disabled pan/tilt
+/// macro", "Macro off", "normal", "Manual", "Static".
+bool namesNothingRunning(std::string_view name) noexcept {
+    if (saysNo(name)) {
+        return true;
+    }
+    for (const std::string_view word :
+         {"none", "off", "disabled", "disable", "stop", "normal", "nofunction", "unused", "idle",
+          "default", "standard", "manual", "static"}) {
+        if (hasWord(name, word, false)) {
             return true;
         }
     }
@@ -321,17 +340,20 @@ bool hasWord(std::string_view name, std::string_view stem, bool prefix) noexcept
 }
 
 /// Whether `name` is one of the fixture's own programs — `DefChannel::program`: a program, a
-/// macro, sound-to-light or a reset, and not the range that says it is none ("No macro", "NO
-/// PROGRAM", "Disabled pan/tilt macro", "Macro off"). Not "auto": in the corpus that names
-/// operating modes — fans, focus, a tracker's range — which are not a show.
+/// macro, sound-to-light or a reset. Not "auto": in the corpus that names operating modes — fans,
+/// focus, a tracker's range — which are not a show. Nor the speed of one.
 bool namesAProgram(std::string_view name) noexcept {
-    for (const std::string_view no : {"no", "none", "off", "disabled", "stop"}) {
-        if (hasWord(name, no, false)) {
-            return false;
-        }
-    }
-    return hasWord(name, "program", true) || hasWord(name, "macro", true) ||
-           hasWord(name, "sound", true) || hasWord(name, "reset", false);
+    return (hasWord(name, "program", true) || hasWord(name, "macro", true) ||
+            hasWord(name, "sound", true) || hasWord(name, "reset")) &&
+           !hasWord(name, "speed");
+}
+
+/// Whether `name` is an effect a fixture runs by itself, by a word that is less sure than those: it
+/// counts on a channel that also has a range that does nothing (`programOf`).
+bool namesAnEffect(std::string_view name) noexcept {
+    return (hasWord(name, "effect", true) || hasWord(name, "rainbow", true) ||
+            hasWord(name, "chase", true) || hasWord(name, "demo") || hasWord(name, "show")) &&
+           !hasWord(name, "speed");
 }
 
 /// Whether `name` says the range does nothing: "normal", "no function".
@@ -865,25 +887,57 @@ private:
         const std::string name =
             hasSets ? (within ? std::string(valueOf(within, "Name")) : std::string())
                     : landsIn->name;
-        if (name.empty() || !namesAProgram(name) || namesNoFunction(name)) {
+        if (name.empty() || namesNothingRunning(name) || gdtf::isNoFeature(landsIn->attribute)) {
+            return;
+        }
+        // The first range in DMX order that does nothing, by its name or its attribute, a
+        // function or a set of one.
+        const std::optional<std::uint64_t> idle = [&]() -> std::optional<std::uint64_t> {
+            for (const Function& function : functions) {
+                if (namesNoFunction(function.name) || gdtf::isNoFeature(function.attribute)) {
+                    return function.from;
+                }
+                for (xml_node set : function.node.children("ChannelSet")) {
+                    if (namesNoFunction(valueOf(set, "Name"))) {
+                        return setFrom(set, function.from);
+                    }
+                }
+            }
+            return std::nullopt;
+        }();
+        if (!namesAProgram(name)) {
+            // **An effect, on a channel with a range that does nothing**: a beam parked at 255, in
+            // "Rainbow", with "Unused Range" at 0. Going by the range alone, whatever the name,
+            // moved 50 channels of the corpus that were where they belong — prisms at "Open
+            // position", colour temperatures at 6500 K, fans on their menu's setting.
+            if (idle && namesAnEffect(name)) {
+                info.program = quote(name);
+                info.outsideProgram = idle;
+            }
             return;
         }
         info.program = quote(name);
-        // The first range in DMX order that does nothing, by its name or its attribute, a
-        // function or a set of one.
-        for (const Function& function : functions) {
-            if (namesNoFunction(function.name) || gdtf::isNoFeature(function.attribute)) {
-                info.outsideProgram = function.from;
-                return;
-            }
-            for (xml_node set : function.node.children("ChannelSet")) {
-                if (namesNoFunction(valueOf(set, "Name"))) {
-                    info.outsideProgram = setFrom(set, function.from);
-                    return;
+        info.outsideProgram = idle;
+        // With nothing that says it does nothing, 0 — unless 0 is one of the programs too.
+        if (!idle) {
+            const Function* first = nullptr;
+            for (const Function& function : functions) {
+                if (function.from == 0) {
+                    first = &function;
                 }
             }
+            std::string atZero = first != nullptr ? first->name : std::string();
+            if (first != nullptr) {
+                for (xml_node set : first->node.children("ChannelSet")) {
+                    if (setFrom(set, 0) == 0) {
+                        atZero = std::string(valueOf(set, "Name"));
+                    }
+                }
+            }
+            if (namesNothingRunning(atZero) || !namesAProgram(atZero)) {
+                info.outsideProgram = 0;
+            }
         }
-        info.outsideProgram = 0;
     }
 
     Function functionOf(xml_node function, std::size_t index, unsigned bytes, xml_node channel) {

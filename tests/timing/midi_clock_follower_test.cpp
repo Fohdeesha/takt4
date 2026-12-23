@@ -77,6 +77,10 @@ public:
     double highestBpm() const { return highestBpm_; }
 
     void setTempo(double bpm) { gap_ = 60e6 / (bpm * 24.0); }
+    /// From here on the ticks go out with an audio buffer of `micros`, as a program that sends them
+    /// from its audio callback sends them: each with the first buffer at or after its moment, a
+    /// fraction of a millisecond late as the thread wakes.
+    void sendInBlocks(double micros) { block_ = micros; }
 
     /// takt4's STOP and START: the run ends, and another begins.
     void restart() {
@@ -96,15 +100,25 @@ private:
     /// What becomes of the ticks due while the clock runs on.
     enum class Ticks { Sent, None, Held, Lost };
 
+    /// When the tick due at `due` goes out: then, or with its buffer.
+    double sentAt(double due) const {
+        if (!(block_ > 0.0)) {
+            return due;
+        }
+        const double buffer = std::ceil(due / block_);
+        return buffer * block_ + std::fmod(buffer * 73.0, 200.0);
+    }
+
     std::vector<EngineBeat> carryOn(double seconds, Ticks ticks) {
         std::vector<EngineBeat> beats;
         const std::int64_t until = now_ + static_cast<std::int64_t>(seconds * 1e6);
         while (now_ < until) {
             const std::int64_t next = now_ + 1000;
-            while (ticks != Ticks::None && nextTick_ < static_cast<double>(next)) {
+            while (ticks != Ticks::None && sentAt(nextTick_) < static_cast<double>(next)) {
                 moments_.push_back(nextTick_);
                 if (ticks == Ticks::Sent) {
-                    now_ = static_cast<std::int64_t>(std::llround(nextTick_));
+                    now_ =
+                        std::max(now_, static_cast<std::int64_t>(std::llround(sentAt(nextTick_))));
                     send({kTick});
                     ticks_.push_back(now_);
                 } else if (ticks == Ticks::Held) {
@@ -128,6 +142,7 @@ private:
     }
 
     double gap_;
+    double block_ = 0.0;
     std::int64_t now_ = 5'000'000'000LL;
     double nextTick_ = 0.0;
     MidiInputHub hub_;
@@ -168,6 +183,38 @@ TEST_CASE("a MIDI clock is followed once two beats of it have come, at its tempo
         const double before = rig.last().beat;
         (void)rig.run(24.0 * 60.0 / (bpm * 24.0));
         CHECK(rig.last().beat - before == Approx(1.0).margin(0.002));
+    }
+}
+
+TEST_CASE("a MIDI clock sent once an audio buffer is read at its own tempo",
+          "[timing][midi][follow]") {
+    // A program that hands its ticks to the driver from its audio callback sends them on the
+    // buffers' grid: 20 ms apart for a while, then one a buffer early. Each such step was taken for
+    // a new tempo, so 128 BPM in 10 ms buffers read 125.0 for good, and with it Link and the clocks
+    // sent on; and at 1024 frames, where two ticks share a buffer, 174 was never followed at all.
+    for (const double block : {1000.0, 256e6 / 48000.0, 256e6 / 44100.0, 10000.0, 512e6 / 48000.0,
+                               512e6 / 44100.0, 15000.0, 1024e6 / 48000.0, 1024e6 / 44100.0}) {
+        for (double bpm = 90.0; bpm <= 200.0; bpm += 6.5) {
+            INFO(bpm << " BPM in buffers of " << block / 1000.0 << " ms");
+            Rig rig(bpm);
+            rig.sendInBlocks(block);
+            (void)rig.run(6.0);
+            REQUIRE(rig.last().present);
+            double furthest = 0.0;
+            double sum = 0.0;
+            int readings = 0;
+            for (int i = 0; i < 200; ++i) {
+                (void)rig.run(0.05);
+                REQUIRE(rig.last().present);
+                furthest = std::max(furthest, std::abs(rig.last().bpm - bpm));
+                sum += rig.last().bpm;
+                ++readings;
+            }
+            // Over the ten seconds, and at any one moment: a step at the end of the window's two
+            // beats tips the line for a moment. It was out by up to 6 BPM, and stayed there.
+            CHECK(std::abs(sum / readings - bpm) < (block <= 15000.0 ? 0.15 : 0.3));
+            CHECK(furthest < 5.0);
+        }
     }
 }
 
@@ -656,6 +703,37 @@ TEST_CASE("a MIDI clock back after a gap too long to count across leaves its bea
         }
     }
     CHECK(live >= 4);
+}
+
+TEST_CASE("a mixer's MIDI clock back from a long gap has lost the bar a DOWNBEAT gave it",
+          "[timing][midi][follow]") {
+    // A DJ mixer's clock sends no Start: its bar is a DOWNBEAT's. The cable out for ten seconds,
+    // and takt4 went on counting 1 to 4 from the old press, a beat and a third into the song's bar.
+    Rig rig(128.0);
+    (void)rig.run(4.0);
+    rig.grid().snapDownbeat();
+    std::vector<EngineBeat> beats = rig.run(4.0);
+    REQUIRE_FALSE(beats.empty());
+    REQUIRE(beats.back().event.beatInBar != 0);
+    (void)rig.runLosing(10.0);
+    beats = rig.run(6.0);
+    REQUIRE(rig.follower().status().gapsUncounted == 1);
+    std::size_t after = 0;
+    for (const EngineBeat& beat : beats) {
+        CHECK(beat.event.beatInBar == 0);
+        ++after;
+    }
+    CHECK(after >= 6);
+    // Pressed again, it has one again.
+    rig.grid().snapDownbeat();
+    beats = rig.run(4.0);
+    REQUIRE_FALSE(beats.empty());
+    CHECK(beats.back().event.beatInBar != 0);
+    // A gap short enough to count across keeps it.
+    (void)rig.runLosing(0.3);
+    beats = rig.run(4.0);
+    REQUIRE_FALSE(beats.empty());
+    CHECK(beats.back().event.beatInBar != 0);
 }
 
 TEST_CASE("a run that starts on a burst is followed once two beats of ticks have come at their own "

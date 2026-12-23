@@ -12,6 +12,10 @@ namespace {
 /// ratio of two near-zeroes is noise amplified into a classification.
 constexpr double kSilence = 1e-4;
 
+/// How many frames the first sound after a silence is in the window with it: the window is four
+/// hops long. Their flux is the step from nothing to the music, tens of times the music's own.
+constexpr std::uint32_t kRisingFrames = 4;
+
 double onePole(double state, double value, double frames) noexcept {
     const double alpha = 1.0 / std::max(1.0, frames);
     return state + alpha * (value - state);
@@ -58,15 +62,21 @@ IntensityClassifier::IntensityClassifier(Options options) : options_(options) {
 }
 
 void IntensityClassifier::reset() noexcept {
+    startAfresh();
     flux_ = 0.0;
+    onsets_ = 0;
+    previousFlux_ = 0.0;
+    sinceOnset_ = 0;
+    silent_ = 0;
+    rising_ = 0;
+}
+
+void IntensityClassifier::startAfresh() noexcept {
     fast_ = 0.0;
     slow_ = 0.0;
     intensity_ = Intensity::Normal;
     frames_ = 0;
-    onsets_ = 0;
     held_ = 0;
-    previousFlux_ = 0.0;
-    sinceOnset_ = 0;
 }
 
 double IntensityClassifier::ratio() const noexcept {
@@ -76,7 +86,7 @@ double IntensityClassifier::ratio() const noexcept {
     return fast_ / slow_;
 }
 
-bool IntensityClassifier::push(std::span<const float, kFeatureDim> frame) noexcept {
+bool IntensityClassifier::push(std::span<const float, kFeatureDim> frame, double level) noexcept {
     // The second half of a feature frame is already the positive first difference of every
     // log band — see the class note. Summing it is the spectral flux across the full band.
     double sum = 0.0;
@@ -84,6 +94,21 @@ bool IntensityClassifier::push(std::span<const float, kFeatureDim> frame) noexce
         sum += static_cast<double>(frame[kNumBands + band]);
     }
     flux_ = sum;
+    if (level < options_.silentBelow) {
+        previousFlux_ = flux_;
+        silent_ = std::min(silent_ + 1, options_.forgetAfterFrames);
+        if (silent_ == options_.forgetAfterFrames) {
+            startAfresh();
+            rising_ = kRisingFrames;
+        }
+        return false;
+    }
+    silent_ = 0;
+    if (rising_ > 0) {
+        --rising_;
+        previousFlux_ = flux_;
+        return false;
+    }
     ++frames_;
 
     // **Warmed up on the music, not on the first frame.** Both followers are the plain mean of

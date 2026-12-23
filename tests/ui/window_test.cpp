@@ -5250,7 +5250,8 @@ TEST_CASE("saved outputs that cannot open do not stop the window opening", "[ui]
     CHECK(first.find("lights") != std::string::npos);
 
     std::string status;
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    // As long as the machine's name server takes to say no: 20 s was not enough on one.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(90);
     while (status.find("hall") == std::string::npos && std::chrono::steady_clock::now() < until) {
         controller->tick();
         status = std::string(controller->window().get_status());
@@ -6162,6 +6163,35 @@ TEST_CASE(
     pastDoubleClick();
     press();
     CHECK(rows->row_count() == 1);
+}
+
+TEST_CASE("the MIDI devices are looked at as soon as Windows says something was plugged in",
+          "[ui][midi]") {
+    // Every few seconds was all: a controller pulled out and pushed back between two looks was
+    // never missed, and stayed deaf until takt4 was started again.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    controller.setControlRetrySeconds(600.0);
+    int looks = 0;
+    WindowController::MidiPorts machine{{"pad A"}, {}};
+    controller.setMidiPortLister([&] {
+        ++looks;
+        return machine;
+    });
+    controller.tick();
+    REQUIRE(looks == 1);
+    controller.tick();
+    REQUIRE(looks == 1); // not again for ten minutes
+    machine.inputs = {"pad 0", "pad A"};
+    controller.devicesChanged();
+    controller.devicesChanged(); // told of twice, looked for once
+    controller.tick();
+    CHECK(looks == 1); // given a moment to be listed
+    waitUntil(controller, [&] { return looks > 1; });
+    CHECK(looks == 2);
+    CHECK(controller.window().get_midi_in_ports()->row_count() == 3); // and the entry for none
+    controller.tick();
+    CHECK(looks == 2);
 }
 
 TEST_CASE("a MIDI device plugged in is offered within seconds, running or not, and no output moves "
@@ -11218,6 +11248,24 @@ TEST_CASE("what the window says about the CDJs, in each state they can be in", "
     facts.cdjFollow = 3;
     facts.cdjFollowed = 3;
     CHECK(describeTiming(facts).reading == "following player 3 \xC2\xB7 126.00 BPM");
+    // **A mixer leading** is called one, and with no player heard before it there is no bar: that
+    // is said, with what to press, and is gone once somebody has.
+    {
+        TimingFacts mixer = facts;
+        mixer.cdjFollow = 0;
+        mixer.cdjMaster = 33;
+        mixer.cdjFollowed = 33;
+        mixer.cdjFollowedMixer = true;
+        view = describeTiming(mixer);
+        CHECK(view.reading == "following the mixer (master) \xC2\xB7 126.00 BPM");
+        CHECK(view.detail == "the mixer (master) \xC2\xB7 4 beats to the bar");
+        CHECK(view.stripLabel == "the mixer \xC2\xB7 3 of 4");
+        CHECK(view.note.empty());
+        mixer.state.beatInBar = 0;
+        view = describeTiming(mixer);
+        CHECK(view.detail == "the mixer (master) \xC2\xB7 no bar yet");
+        CHECK(view.note.find("press downbeat") != std::string::npos);
+    }
     facts.coasting = true;
     view = describeTiming(facts);
     CHECK(view.coasting);
@@ -11290,6 +11338,11 @@ TEST_CASE("the CDJs' row reads the network's own snapshot: the join, the decks t
     CHECK(facts.cdjInterface == "Ethernet 2 \xC2\xB7 169.254.20.7");
     CHECK(describeTiming(facts).reading ==
           "2 decks playing and none is the master \xE2\x80\x94 pick one under follow");
+    snapshot.followed = 33;
+    CHECK(factsOf(snapshot).cdjFollowedMixer);
+    snapshot.followed = 2;
+    CHECK_FALSE(factsOf(snapshot).cdjFollowedMixer);
+    snapshot.followed = 0;
     snapshot.devices[0].canLead = false;
     snapshot.devices[1].canLead = false;
     snapshot.onAirTold = true;
@@ -14481,6 +14534,72 @@ TEST_CASE("mono ticked before an interface goes is still ticked when it is back"
         rescanned(controller);
         CHECK(controller.currentSettings().machine.mono == !mono);
         CHECK(controller.currentSettings().machine.deviceName == motuAt(0).name);
+    }
+}
+
+TEST_CASE(
+    "audio that will not start leaves a window that says so, follows a source and tries again",
+    "[ui]") {
+    // The Windows Audio service stopped, or not up yet after a restart: takt4 showed a message box
+    // and closed, though following Link, a MIDI clock or the CDJs needs no audio.
+    LiveTracker::Options options;
+    options.withoutAudio = true;
+    options.bringUpHook = [] { throw std::runtime_error("the audio service is not running"); };
+    LiveTracker tracker(kWeights, kStateSpace, options);
+    std::vector<InputDevice> machine;
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    const bool known = GENERATE(false, true);
+    if (known) {
+        saved.machine.deviceName = motuAt(0).name;
+        saved.machine.hostApiName = motuAt(0).hostApiName;
+    }
+    CAPTURE(known);
+    WindowController controller(tracker, saved);
+    MainWindow& window = controller.window();
+    const auto status = [&window] { return std::string(window.get_status()); };
+    INFO(status());
+    CHECK(status().find("Audio did not start") == 0);
+    CHECK(status().find("the audio service is not running") != std::string::npos);
+    CHECK(controller.statusIsError());
+
+    SECTION("START says the same, and following a source works") {
+        controller.toggleRun();
+        CHECK_FALSE(controller.wantsRunning());
+        CHECK(status().find("Audio did not start") == 0);
+        controller.pickTiming(1);
+        CHECK(status().find("Audio did not start") == std::string::npos);
+        controller.toggleRun();
+        CHECK(status().find("following Ableton Link") != std::string::npos);
+        CHECK(window.get_running());
+        // Nothing is looked for while it does.
+        controller.lookForMissingInput(500.0);
+        controller.lookForMissingInput(1000.0);
+        CHECK_FALSE(controller.rescanning());
+    }
+    SECTION("tried again every half a minute, until it is there") {
+        machine = {motuAt(0)};
+        controller.lookForMissingInput(100.0);
+        controller.lookForMissingInput(129.0);
+        CHECK_FALSE(controller.rescanning());
+        controller.lookForMissingInput(131.0);
+        REQUIRE(controller.rescanning());
+        CHECK_FALSE(window.get_rescanning()); // nobody pressed it
+        rescanned(controller);
+        CHECK(status() == "MOTU Pro Audio is here now: press Start to listen to it.");
+        CHECK_FALSE(controller.statusIsError());
+        CHECK(controller.deviceIndex() == 0);
+        controller.lookForMissingInput(500.0);
+        controller.lookForMissingInput(1000.0);
+        CHECK_FALSE(controller.rescanning());
+    }
+    SECTION("the audio is up and there is no input: that is said instead") {
+        controller.lookForMissingInput(100.0);
+        controller.lookForMissingInput(131.0);
+        REQUIRE(controller.rescanning());
+        rescanned(controller);
+        CHECK(status().find("Audio did not start") == std::string::npos);
+        CHECK(status().find(known ? "MOTU Pro Audio is not here" : "No input device") == 0);
     }
 }
 

@@ -47,7 +47,7 @@ If the DJ already has the tempo, takt4 can just follow it instead of listening.
 - **Link**: joins as one more peer, never changes the session's tempo
 - **MIDI clock**: the bar starts on the clock's Start. On a DJ mixer, press **downbeat** (**D**) on the one
 - **obey start/stop**: on for a DAW, off for a mixer
-- **CDJs** (experimental, not tried on real CDJs yet): plug into the DJ's Pro DJ Link network. Follows the tempo master, or the deck you pick under **follow**. rekordbox can't run on the same computer
+- **CDJs** (experimental, not tried on real CDJs yet): plug into the DJ's Pro DJ Link network. Follows the tempo master, or the deck you pick under **follow**. If that's the mixer and no deck has played yet, press **downbeat** on the one. rekordbox can't run on the same computer
 - **network card** (CDJs): leave it on **automatic** unless more than one card reaches the DJ's network
 - The first time, Windows asks about network access: allow **Public** networks too
 - If the source drops out, the beats carry on for 4 seconds, then stop

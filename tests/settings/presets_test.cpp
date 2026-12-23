@@ -147,6 +147,33 @@ TEST_CASE("a preset is found by its name, or by its name in another case when on
     CHECK_FALSE(findPreset({}, "Alpha"));
 }
 
+TEST_CASE("presets kept in another folder are brought to one that is not there yet, all or none",
+          "[settings]") {
+    // A Mac app that was moved kept its settings and lost its presets, which stayed behind.
+    const takt4::test::TempDir dir;
+    const std::filesystem::path from = dir.path() / "library" / "presets";
+    const std::filesystem::path to = dir.path() / "applications" / "presets";
+    CHECK_FALSE(takt4::settings::bringPresets(from, to)); // none to bring
+    CHECK_FALSE(std::filesystem::exists(to));
+    std::string problem;
+    takt4::settings::Preset preset;
+    REQUIRE(takt4::settings::savePreset(preset, from, "Friday", problem));
+    REQUIRE(takt4::settings::savePreset(preset, from, "Saturday", problem));
+    // What an earlier try left when it stopped part-way is no preset of anybody's.
+    std::filesystem::create_directories(dir.path() / "applications" / "presets.copying");
+    std::ofstream(dir.path() / "applications" / "presets.copying" / "Half.json") << "{";
+    CHECK(takt4::settings::bringPresets(from, to));
+    CHECK(takt4::settings::listPresets(to) == std::vector<std::string>{"Friday", "Saturday"});
+    CHECK(takt4::settings::listPresets(from).size() == 2); // left where they were
+    CHECK_FALSE(std::filesystem::exists(dir.path() / "applications" / "presets.copying"));
+
+    // Once only: one deleted since does not come back, and one saved since is not written over.
+    REQUIRE(takt4::settings::deletePreset(to, "Friday", problem));
+    CHECK_FALSE(takt4::settings::bringPresets(from, to));
+    CHECK(takt4::settings::listPresets(to) == std::vector<std::string>{"Saturday"});
+    CHECK_FALSE(takt4::settings::bringPresets(to, to));
+}
+
 TEST_CASE("deleting a preset deletes its file and no other", "[settings]") {
     const takt4::test::TempDir temp;
     const std::filesystem::path folder = temp.path() / "presets";

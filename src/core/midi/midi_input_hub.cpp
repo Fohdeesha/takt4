@@ -27,6 +27,8 @@ struct MidiInputHub::Port {
     std::vector<Listening> listeners;
     /// Not on the machine's list at the last `recheck`, and closed: opened again when it is.
     bool lost = false;
+    /// The driver has said it closed the device, and nobody has looked since.
+    bool closedByDriver = false;
     /// A device was opened for it — false only for a test's (`attachWithoutPort`), which has
     /// nothing to open again.
     bool wasOpened = false;
@@ -83,10 +85,17 @@ MidiInputHub::~MidiInputHub() {
 }
 
 void MidiInputHub::received(double, std::vector<unsigned char>* message, void* port) {
-    if (message == nullptr || message->empty() || port == nullptr) {
+    if (message == nullptr || port == nullptr) {
         return;
     }
     Port& from = *static_cast<Port*>(port);
+    if (message->empty()) {
+        // The driver closed the device (cmake/rtmidi_patch.cmake): the next look at the inputs
+        // opens it again, or finds it gone.
+        const std::lock_guard<std::mutex> lock(from.hub->mutex_);
+        from.closedByDriver = true;
+        return;
+    }
     // Stamped before anything else: the moment the driver handed it over is the measurement.
     const std::int64_t at = from.hub->clock_();
     const std::lock_guard<std::mutex> lock(from.hub->mutex_);
@@ -289,10 +298,17 @@ MidiInputHub::Recheck MidiInputHub::recheck(const std::vector<std::string>& list
         const std::lock_guard<std::mutex> lock(mutex_);
         for (const std::unique_ptr<Port>& port : ports_) {
             const std::optional<std::size_t> at = output::findMidiPort(listed, port->name);
+            const bool closed = std::exchange(port->closedByDriver, false);
             if (!port->lost && !at) {
                 port->lost = true;
                 result.lost.push_back(port->name);
                 gone.push_back({std::move(port->errors), std::move(port->in)});
+            } else if (!port->lost && closed) {
+                // **On the list, and deaf**: knocked out and pushed back in between two looks. The
+                // handle it had is dead whatever its name says, so it is opened again.
+                port->lost = true;
+                gone.push_back({std::move(port->errors), std::move(port->in)});
+                back.push_back({port.get(), listed[*at]});
             } else if (port->lost && at) {
                 back.push_back({port.get(), listed[*at]});
             } else if (at && listed[*at] != port->name) {
@@ -398,6 +414,13 @@ bool MidiInputHub::isLost(const MidiInputListener& listener) const {
         }
     }
     return false;
+}
+
+void MidiInputHub::closeFromDriver(std::string_view name) noexcept {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    if (Port* port = findLocked(name); port != nullptr) {
+        port->closedByDriver = true;
+    }
 }
 
 void MidiInputHub::attachWithoutPort(std::string_view name, MidiInputListener& listener) {

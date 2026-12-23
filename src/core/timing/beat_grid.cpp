@@ -87,8 +87,8 @@ std::optional<BeatGrid::Grid> BeatGrid::follow(const GridReading& reading) noexc
         state_.locked = true;
         state_.acquired = true;
         state_.noSignal = false;
-        return Grid{reading.bpm, reading.beat, reading.anchored, reading.placements,
-                    reading.placedAt};
+        return Grid{reading.bpm,      reading.beat,       reading.anchored, reading.placements,
+                    reading.placedAt, reading.countsLost, reading.onBeats};
     }
     if (!state_.locked || !haveGood_) {
         return std::nullopt; // nothing heard since START, or gone quiet since
@@ -101,8 +101,10 @@ std::optional<BeatGrid::Grid> BeatGrid::follow(const GridReading& reading) noexc
     // Gone, and run on at its last tempo and phase: the lock stays, as the tracker's does while
     // it flywheels.
     coasting_ = true;
-    return Grid{good_.bpm, good_.beat + gone * good_.bpm / 60.0, good_.anchored, good_.placements,
-                good_.placedAt};
+    return Grid{good_.bpm,      good_.beat + gone * good_.bpm / 60.0,
+                good_.anchored, good_.placements,
+                good_.placedAt, good_.countsLost,
+                good_.onBeats};
 }
 
 void BeatGrid::goQuiet() noexcept {
@@ -141,7 +143,7 @@ void BeatGrid::snap(std::int64_t at, const Grid& grid) noexcept {
     const double scaled = scale();
     const double period = 60.0 * kMicrosPerSecond / (grid.bpm * scaled);
     const bool lastIsNearer = sent_ && static_cast<double>(at - lastSentAt_) < 0.5 * period;
-    if (!grid.anchored) {
+    if (!grid.anchored && !grid.onBeats) {
         // No phase of the source's own — a MIDI clock that has had no Start — so the operator,
         // pressing on a beat they can hear, is the only one who knows where the beats are. The
         // grid moves under the press, which is beat 1: sent by this very reading as the grid
@@ -263,13 +265,16 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         haveLast_ = false;
         placedUncrossed_ = true;
         indexKnown_ = false;
-    } else if (!grid->anchored && wasAnchored_) {
+    } else if (!grid->anchored && (wasAnchored_ || grid->countsLost != countsLost_)) {
         // **And one that has lost its place has no bar any more** — a MIDI clock back from a gap
         // too long to count across. Its beats went on labelled from the old anchor, so bar rules
         // fired on a stale beat 1 while the window said to press DOWNBEAT. With no bar, a beat
-        // says 0, as before the first; DOWNBEAT gives it one again.
+        // says 0, as before the first; DOWNBEAT gives it one again. **Nor one whose only bar was a
+        // DOWNBEAT's and that has lost count since**: a DJ mixer's clock, which never says where
+        // its song is, went on from the press across ten seconds of a pulled cable.
         barSet_ = false;
     }
+    countsLost_ = grid->countsLost;
     wasAnchored_ = grid->anchored;
     placements_ = grid->placements;
     // A tempo that jumped — a DJ halving the session — leaves the gaps before it saying nothing
@@ -306,7 +311,8 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
     if (haveLast_ &&
         std::abs((p - lastP_) - static_cast<double>(reading.at - lastAt_) / period) <= kJumpBeats) {
         crossed = std::max<std::int64_t>(now - wholeBelow(lastP_), 0);
-    } else if (placedNow && grid->anchored && static_cast<double>(now) >= grid->placedAt * scaled &&
+    } else if (placedNow && (grid->anchored || grid->onBeats) &&
+               static_cast<double>(now) >= grid->placedAt * scaled &&
                p - static_cast<double>(now) <= kJumpBeats) {
         // The first reading of a bar the source has just placed has no reading before it on this
         // grid to have crossed a beat since. A beat at or after where the source placed it, only

@@ -161,7 +161,12 @@ void ActivationEngine::process(const QueuedHop& hop) noexcept {
     if (extractor_.pushHop(samples)) {
         // Before the model, and out of the same frame: the intensity classifier's flux is the
         // difference half of it already summed, so this is 144 additions rather than any new DSP.
-        const bool onset = intensity_.push(extractor_.frame());
+        double power = 0.0;
+        for (const float sample : samples) {
+            power += static_cast<double>(sample) * static_cast<double>(sample);
+        }
+        const double level = std::sqrt(power / static_cast<double>(audio::kHopSize));
+        const bool onset = intensity_.push(extractor_.frame(), level);
         const Clock::time_point modelStart = Clock::now();
         const BeatModel::Activation activation = model_.process(extractor_.frame());
         recordWorst(worstModelMicros_, microsSince(modelStart));
@@ -194,11 +199,7 @@ void ActivationEngine::process(const QueuedHop& hop) noexcept {
         out.intensity = intensity_.intensity();
         out.onset = onset;
         out.flux = static_cast<float>(intensity_.flux());
-        double power = 0.0;
-        for (const float sample : samples) {
-            power += static_cast<double>(sample) * static_cast<double>(sample);
-        }
-        out.rms = static_cast<float>(std::sqrt(power / static_cast<double>(audio::kHopSize)));
+        out.rms = static_cast<float>(level);
         if (activations_.tryPush(out)) {
             framesEmitted_.fetch_add(1, std::memory_order_relaxed);
         } else {

@@ -33,6 +33,13 @@ namespace takt4::timing {
 ///     taken whatever they look like: no measured hold-up lasted that long, and a clock that
 ///     really has gone elsewhere is never left behind.
 ///
+/// **A clock handed over in blocks** — by a program that sends its ticks once every audio buffer —
+/// is neither. Its ticks sit on the buffers' own grid: evenly spaced for a while, then one a whole
+/// buffer early. The ticks after that step run at the line's own pace, so it is a step of the grid
+/// and they are taken into the line (`Options::samePace`), which averages the steps out. Taken for
+/// a new tempo, each step started the line again from four ticks a buffer's multiple apart: 128 BPM
+/// in 10 ms buffers read 125.0, and stayed there.
+///
 /// The tolerances scale with the sender's own spread: a clock sent on a millisecond grid sits a
 /// third of a millisecond off its line, a jittery one further, and holding back what is only a
 /// sender's own scatter would pull the line early.
@@ -66,6 +73,9 @@ public:
         /// little past an octave. Further is not a tempo but ticks queued up and delivered in a
         /// bunch, as good as all at once.
         double widestChange = 2.5;
+        /// And how near its tempo is to the old one for it to be no new tempo at all but the same
+        /// one, a step along: within this share of it.
+        double samePace = 0.01;
         /// Ticks in a row off the line on one side that are a new tempo however they look: a beat
         /// of a MIDI clock, half as long again as the longest run of held-up deliveries measured.
         std::size_t giveUpAfter = 24;
@@ -77,7 +87,13 @@ public:
         /// gap between two ticks at 400 BPM, the fastest clock followed: no clock that slow sends
         /// two this close (a delivery stall's 26 ticks, handed over 5 µs apart, were once fitted
         /// as 500 000 BPM).
+        ///
+        /// Not where a buffer explains it: the ticks of one buffer come together too, two of them
+        /// or a few, after a wait long enough to have held them. So ticks together after a wait no
+        /// longer than `longestBlock`, and no more of them than the fastest clock puts in it, are
+        /// one buffer's, and where they are is good enough to start from.
         double leastGap = 60e6 / (400.0 * 24.0) / 4.0;
+        double longestBlock = 50000.0;
     };
 
     TickFit();
@@ -128,6 +144,8 @@ private:
     bool isNewTempo(std::size_t count, double spread) noexcept;
     /// The line starts again from the last `count` ticks of the run.
     void startFromRun(std::size_t count) noexcept;
+    /// Whether that run is at the line's own pace: a step of the grid the sender sends on.
+    bool isSamePace() const noexcept;
 
     Options options_;
     audio::HostTimeFit line_;
@@ -148,6 +166,10 @@ private:
     std::int64_t lastIndex_ = 0;
     /// When the newest tick arrived, taken or not; and whether one has this run.
     std::int64_t lastArrival_ = 0;
+    /// How many ticks have come together with the newest, itself not counted, and how long after
+    /// the one before them the first of them came: zero with none before.
+    std::size_t together_ = 0;
+    double waited_ = 0.0;
     bool arrived_ = false;
     std::uint64_t heldBack_ = 0;
     std::uint64_t tempoChanges_ = 0;

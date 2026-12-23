@@ -173,10 +173,22 @@ include(Catch)
 # that.
 set(TAKT4_TEST_TIMEOUT 300)
 # The Skia takt4 draws with is the prebuilt archive it was checked against, library by library
-# (cmake/check_skia.cmake). Windows x64 with the UI built, which is what ships.
-if(TAKT4_BUILD_UI AND WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+# (cmake/check_skia.cmake), on every platform it is released for. On anything else there is no
+# archive on record, and no test.
+set(TAKT4_SKIA_PLATFORM "")
+if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8)
+  set(TAKT4_SKIA_PLATFORM windows-x64)
+elseif(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm64|aarch64)$")
+  set(TAKT4_SKIA_PLATFORM macos-arm64)
+elseif(APPLE)
+  set(TAKT4_SKIA_PLATFORM macos-x64)
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR STREQUAL "x86_64")
+  set(TAKT4_SKIA_PLATFORM linux-x64)
+endif()
+if(TAKT4_BUILD_UI AND TAKT4_SKIA_PLATFORM)
   add_test(NAME "the prebuilt Skia is the archive takt4 was checked against"
            COMMAND "${CMAKE_COMMAND}" "-DROOT=${PROJECT_BINARY_DIR}"
+                   "-DPLATFORM=${TAKT4_SKIA_PLATFORM}"
                    -P "${PROJECT_SOURCE_DIR}/cmake/check_skia.cmake")
   set_tests_properties("the prebuilt Skia is the archive takt4 was checked against"
                        PROPERTIES LABELS "deps" TIMEOUT 300)

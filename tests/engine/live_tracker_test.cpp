@@ -79,6 +79,40 @@ TEST_CASE("LiveTracker comes up stopped, with the engine built and a device list
     CHECK_FALSE(tracker.running());
 }
 
+TEST_CASE("a tracker told to comes up without audio, says why, and has it once it will start",
+          "[audio]") {
+    // The Windows Audio service not up yet after a restart, and takt4 showed an error and was gone:
+    // not even there to follow Link or to run the lights, which need no audio.
+    LiveTracker::Options options;
+    int tries = 0;
+    options.bringUpHook = [&tries] {
+        ++tries;
+        throw std::runtime_error("the audio service is not running");
+    };
+    CHECK_THROWS_AS(LiveTracker(kWeights, kStateSpace, options), std::runtime_error);
+    options.withoutAudio = true;
+    LiveTracker tracker(kWeights, kStateSpace, options);
+    CHECK(tries == 2);
+    CHECK(tracker.audioProblem() == "the audio service is not running");
+    CHECK_FALSE(tracker.running());
+    CHECK(tracker.devices().empty());
+    CHECK(tracker.audioProblem() == "the audio service is not running"); // nothing was listed
+    // An input cannot be opened on nothing, and says so rather than crash.
+    std::string error;
+    tracker.beginStart(takt4::audio::InputDevice{}, takt4::audio::ChannelSelection{});
+    while (tracker.pollStart(error) == LiveTracker::Progress::Pending) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK_FALSE(tracker.running());
+    CHECK_FALSE(error.empty());
+
+    // The service is up: the next look finds the machine as it is.
+    REQUIRE(tracker.rescan());
+    const auto found = tracker.devices();
+    CHECK(tracker.audioProblem().empty());
+    CHECK(found.size() == LiveTracker(kWeights, kStateSpace).devices().size());
+}
+
 TEST_CASE("bars asked for under a run go in as it stops, and at once while stopped", "[audio]") {
     // Beats per bar picked while stopped is in place for the next run at once; one asked for
     // under a run — an import — waits for the run to end, and the filter tracking it is never

@@ -59,16 +59,40 @@ LiveTracker::LiveTracker(model::ModelWeights weights, tracking::StateSpaceModel 
 }
 
 void LiveTracker::initialise() {
-    // Into a slot the job owns rather than into `session_`: a job that outlives its limit goes on
-    // running after a constructor that threw has taken this object away.
-    auto made = std::make_shared<std::unique_ptr<audio::PortAudioSession>>();
-    if (!thread_.run(
-            "initialise", [made] { *made = std::make_unique<audio::PortAudioSession>(); },
-            limits_.rescan)) {
-        throw audio::DriverNotAnswering("the audio drivers did not answer while takt4 started (" +
-                                        spoken(limits_.rescan) + ")");
+    session_ = std::make_unique<audio::PortAudioSession>(audio::PortAudioSession::Down{});
+    bool answered = false;
+    try {
+        // One that outlives its limit moves the table on when it is done, as a rescan does: what it
+        // found is listed then.
+        answered = thread_.run(
+            "initialise",
+            [session = session_.get(), table = table_, hook = options_.bringUpHook] {
+                if (hook) {
+                    hook();
+                }
+                session->restart();
+                table->fetch_add(1, std::memory_order_acq_rel);
+            },
+            limits_.rescan);
+        if (!answered) {
+            throw audio::DriverNotAnswering(
+                "the audio drivers did not answer while takt4 started (" + spoken(limits_.rescan) +
+                ")");
+        }
+    } catch (const std::exception& e) {
+        if (options_.withoutAudio) {
+            // **Up without any**: following a Link session, a MIDI clock or the CDJs needs none,
+            // and nor do the outputs. The next rescan tries again.
+            audioProblem_ = e.what();
+            return;
+        }
+        if (thread_.stuck()) {
+            // The driver still has the session, and this object is about to go: left to it, as the
+            // thread is.
+            (void)session_.release();
+        }
+        throw;
     }
-    session_ = std::move(*made);
 }
 
 LiveTracker::~LiveTracker() {
@@ -145,6 +169,9 @@ std::vector<audio::InputDevice> LiveTracker::devices() const {
                                                     : lastDevices_;
     if (answered || none) {
         lastDevices_ = list;
+    }
+    if (answered) {
+        audioProblem_.clear();
     }
     if (deviceListHook_) {
         deviceListHook_(list);

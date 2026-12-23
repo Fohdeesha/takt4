@@ -67,13 +67,19 @@ void TickFit::add(std::int64_t index, std::int64_t atMicros) noexcept {
     const bool after = arrived_;
     arrived_ = true;
     lastArrival_ = atMicros;
+    const bool close = after && sincePrevious < std::max(options_.leastGap, runStartedAt_ / 4.0);
+    together_ = close ? together_ + 1 : 0;
+    waited_ = close ? waited_ : after ? sincePrevious : 0.0;
     if (line_.points() < options_.firstTaken) {
         // Taken unchecked, since there is no spread yet to check it by — unless, as the run
         // starts, it came bunched with the one before (`Options::leastGap`): then neither says
         // where the ticks are, and the line starts again from the next that comes at its own
-        // pace, at the tempo the run was started at if it had one.
-        if (starting_ && after &&
-            sincePrevious < std::max(options_.leastGap, runStartedAt_ / 4.0)) {
+        // pace, at the tempo the run was started at if it had one. The ticks of one buffer are not
+        // bunched (`Options::longestBlock`): as many as the fastest clock, four times `leastGap`
+        // apart, puts in the wait before them.
+        const bool block = waited_ > 0.0 && waited_ <= options_.longestBlock &&
+                           static_cast<double>(together_) * 4.0 * options_.leastGap <= waited_;
+        if (starting_ && close && !block) {
             ++bunched_;
             const double startedAt = runStartedAt_;
             if (startedAt > 0.0) {
@@ -83,6 +89,8 @@ void TickFit::add(std::int64_t index, std::int64_t atMicros) noexcept {
             }
             arrived_ = true;
             lastArrival_ = atMicros;
+            together_ = 0;
+            waited_ = 0.0;
             return;
         }
         take(tick);
@@ -110,8 +118,21 @@ void TickFit::add(std::int64_t index, std::int64_t atMicros) noexcept {
     }
     const std::size_t needed = side < 0 ? options_.earlyRun : options_.lateRun;
     if (run_.size() >= needed && isNewTempo(needed, spread)) {
-        startFromRun(needed);
+        if (!isSamePace()) {
+            startFromRun(needed);
+            return;
+        }
+        heldBack_ -= run_.size();
+        for (const Tick& held : run_) {
+            take(held);
+        }
+        run_.clear();
+        runSide_ = 0;
     }
+}
+
+bool TickFit::isSamePace() const noexcept {
+    return std::abs(runLine_.slope() / line_.slope() - 1.0) <= options_.samePace;
 }
 
 bool TickFit::isNewTempo(std::size_t count, double spread) noexcept {

@@ -199,7 +199,9 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
         view.network += dot + "takt4 is player " + std::to_string(facts.cdjNumber);
     }
     const auto playerName = [&](std::uint8_t number) {
-        std::string text = "player " + std::to_string(number);
+        std::string text = facts.cdjFollowedMixer && number == facts.cdjFollowed
+                               ? std::string("the mixer")
+                               : "player " + std::to_string(number);
         if (number == facts.cdjMaster) {
             text += " (master)";
         }
@@ -274,6 +276,14 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
     } else {
         view.reading = "following " + playerName(facts.cdjFollowed) + dot + bpm;
         view.detail = playerName(facts.cdjFollowed) + dot + "4 beats to the bar";
+        if (facts.cdjFollowedMixer && facts.state.beatInBar == 0) {
+            // Its beats are the music's and its count is not: with no player heard first, and no
+            // DOWNBEAT, there is no bar, and rules on one do not fire.
+            view.detail = playerName(facts.cdjFollowed) + dot + "no bar yet";
+            view.note =
+                "a mixer does not say which beat is the one \xE2\x80\x94 press downbeat on it";
+            view.bannerNote = "no bar from the mixer \xE2\x80\x94 press downbeat on the one";
+        }
     }
     // Then what stops nothing yet, after anything more pressing.
     if (view.note.empty() && facts.cdjSendsFailing) {
@@ -289,8 +299,9 @@ TimingView describeCdjs(const TimingFacts& facts, TimingView view) {
         }
     }
     if (view.stripBeat > 0 && facts.cdjFollowed != 0) {
-        view.stripLabel = "player " + std::to_string(facts.cdjFollowed) + dot +
-                          std::to_string(view.stripBeat) + " of 4";
+        view.stripLabel = (facts.cdjFollowedMixer ? std::string("the mixer")
+                                                  : "player " + std::to_string(facts.cdjFollowed)) +
+                          dot + std::to_string(view.stripBeat) + " of 4";
     }
     return view;
 }
@@ -432,6 +443,10 @@ void readCdjFacts(const timing::prolink::Network::Snapshot& snapshot, TimingFact
         facts.cdjPlayers += player ? 1u : 0u;
         facts.cdjMixers += device.kind == timing::prolink::DeviceKind::Mixer ? 1u : 0u;
         facts.cdjLeaders += player && device.canLead ? 1u : 0u;
+        if (device.number == snapshot.followed &&
+            device.kind == timing::prolink::DeviceKind::Mixer) {
+            facts.cdjFollowedMixer = true;
+        }
         if (device.number == snapshot.master && device.masterWithoutBeats) {
             facts.cdjMasterWithoutBeats = true;
         }

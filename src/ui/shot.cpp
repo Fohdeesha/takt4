@@ -277,8 +277,8 @@ std::string fillPickers(MainWindow& window) {
 /// The states `--state` names for the patch editor and the presets window: any other is refused
 /// rather than drawn as the window's first.
 constexpr std::array<std::string_view, 5> kFixturesStates{"", "par", "blinder", "none", "message"};
-constexpr std::array<std::string_view, 6> kPresetsStates{"",        "replace", "armed",
-                                                         "changed", "empty",   "error"};
+constexpr std::array<std::string_view, 7> kPresetsStates{
+    "", "replace", "armed", "load-armed", "changed", "empty", "error"};
 
 /// The lighting patch editor, with a made-up rig: two washes,
 /// two heads — one left out of the show — and a blinder that runs off the end of its universe,
@@ -1328,7 +1328,7 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         if (std::find(kPresetsStates.begin(), kPresetsStates.end(), options.state) ==
             kPresetsStates.end()) {
             std::cerr << "takt4-shot: the presets window has no state '" << options.state
-                      << "': replace, armed, changed, empty or error\n";
+                      << "': replace, armed, load-armed, changed, empty or error\n";
             return 2;
         }
         return renderWindow(out, width, height, options.scale, [&options] {
@@ -1341,6 +1341,8 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
                     PresetRow row;
                     row.name = slint::SharedString(name);
                     row.armed = state == "armed" && std::string_view(name) == "Sunday chill";
+                    row.load_armed =
+                        state == "load-armed" && std::string_view(name) == "Friday late set";
                     // The show, as the window marks the preset it was last loaded from.
                     if (std::string_view(name) == "Sunday chill") {
                         row.changed = state == "changed";
@@ -1361,6 +1363,10 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
                 window->set_said(slint::SharedString(
                     "Could not save the preset: a preset's name cannot hold /."));
                 window->set_said_is_error(true);
+            } else if (state == "load-armed") {
+                window->set_said(slint::SharedString(
+                    "This show is not saved as a preset. Press REPLACE to load \"Friday late set\" "
+                    "over it, or save it first."));
             } else if (state != "empty") {
                 window->set_said(slint::SharedString("Loaded preset \"Sunday chill\": 12 rules, "
                                                      "3 outputs, 8 fixtures."));
@@ -1710,6 +1716,28 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
         window->set_status_is_error(true);
         window->set_input_trouble(slint::SharedString(
             "Studio Interface: its driver would not start: Hardware not found"));
+    }
+    // A second press asked for: an output's delete, and an IMPORT over a show not saved.
+    if (options.state == "asking") {
+        const auto rows = window->get_outputs_list();
+        const std::size_t row = rows->row_count() > 3 ? 3 : 0;
+        OutputRow asked = *rows->row_data(row);
+        asked.armed = true;
+        rows->set_row_data(row, asked);
+        window->set_import_armed(true);
+        window->set_status(slint::SharedString(
+            "This show is not saved as a preset or a file. Press IMPORT again to replace it, or "
+            "EXPORT it first."));
+    }
+    // Up without any audio at all, and saying why.
+    if (options.state == "audio-down") {
+        auto none = std::make_shared<slint::VectorModel<slint::SharedString>>();
+        window->set_devices(none);
+        window->set_channels(none);
+        window->set_status(slint::SharedString(
+            "Audio did not start, so there are no inputs. takt4 tries again every 30 seconds. "
+            "(Pa_Initialize: Unanticipated host error)"));
+        window->set_status_is_error(true);
     }
     // The timing row as it was before it had beats per bar, running or not, for a before-and-after.
     if (options.state == "no-meter") {

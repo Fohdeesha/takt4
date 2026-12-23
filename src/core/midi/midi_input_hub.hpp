@@ -93,7 +93,9 @@ public:
     /// them is closed and said to be lost, every listener kept; each lost one that is among them
     /// again is opened again under every listener. An input is found again as `listen` finds one
     /// — whole name, the same device under another number (Windows renumbers the inputs after one
-    /// that goes), or part of a name — so a device still plugged in is never taken for gone.
+    /// that goes), or part of a name — so a device still plugged in is never taken for gone. One
+    /// the driver has said it closed is opened again though it is on the list: unplugged and back
+    /// between two looks, it reads as never gone and hears nothing.
     struct Recheck {
         /// The inputs found gone, and found back, this time.
         std::vector<std::string> lost;
@@ -114,6 +116,8 @@ public:
     /// **For the tests**: `listener` listening to an input called `name` that nothing opens — the
     /// test sandbox opens no device — so `deliver` can play the driver's part.
     void attachWithoutPort(std::string_view name, MidiInputListener& listener);
+    /// **For the tests**: the driver's word that it has closed the input called `name`.
+    void closeFromDriver(std::string_view name) noexcept;
 
 private:
     struct Port;

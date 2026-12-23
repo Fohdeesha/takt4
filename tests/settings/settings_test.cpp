@@ -892,6 +892,55 @@ TEST_CASE("every key the settings file holds is one its format number says", "[s
     CHECK(keys == format5);
 }
 
+TEST_CASE("a rig read from another folder is not given up for one that cannot be read there",
+          "[settings]") {
+    // A Mac app that has been moved reads the rig it kept in the per-user folder, once. Damaged or
+    // in use there, takt4 looked for its copy beside the app, where there is none, and saved the
+    // defaults beside the app at once: the real rig was never read again.
+    const TempDir dir;
+    const std::filesystem::path there = dir.path() / "library" / "settings.json";
+    const std::filesystem::path here = dir.path() / "applications" / "settings.json";
+    std::filesystem::create_directories(here.parent_path());
+    takt4::settings::Settings rig;
+    rig.preset.tempo.minBpm = 91.0;
+    REQUIRE(takt4::settings::save(rig, there));
+
+    SECTION("read: as it is, to be written here") {
+        const takt4::settings::Startup startup = takt4::settings::openAtStartup(here, there);
+        CHECK(startup.settings.preset.tempo.minBpm == 91.0);
+        CHECK(startup.writable);
+        CHECK(startup.notice.empty());
+    }
+    SECTION("damaged: the copy kept beside it") {
+        REQUIRE(takt4::settings::save(rig, takt4::settings::backupFile(there)));
+        std::ofstream(there, std::ios::trunc) << "{ \"version\": 5, ";
+        const takt4::settings::Startup startup = takt4::settings::openAtStartup(here, there);
+        INFO(startup.notice);
+        CHECK(startup.settings.preset.tempo.minBpm == 91.0);
+        CHECK(startup.recovered);
+        CHECK(startup.notice.find("settings.json.bak") != std::string::npos);
+    }
+    SECTION("damaged, and copied beside the app only: that one") {
+        REQUIRE(takt4::settings::save(rig, takt4::settings::backupFile(here)));
+        std::ofstream(there, std::ios::trunc) << "{ \"version\": 5, ";
+        CHECK(takt4::settings::openAtStartup(here, there).settings.preset.tempo.minBpm == 91.0);
+    }
+    SECTION("not to be opened: nothing is written here unasked") {
+        // A folder of that name is a file nothing can open, on every system.
+        std::filesystem::remove(there);
+        std::filesystem::create_directories(there);
+        REQUIRE(takt4::settings::save(rig, takt4::settings::backupFile(there)));
+        const takt4::settings::Startup startup =
+            takt4::settings::openAtStartup(here, there, false, std::chrono::milliseconds{0});
+        INFO(startup.notice);
+        CHECK_FALSE(startup.writable);
+        CHECK(startup.settings.preset.tempo.minBpm == 91.0);
+        CHECK(startup.notice.find("could not be opened") != std::string::npos);
+        CHECK(startup.notice.find("leaves that file in") != std::string::npos);
+        CHECK_FALSE(std::filesystem::exists(here));
+    }
+}
+
 TEST_CASE("a launch rewrites the settings file only to keep a recovery", "[settings]") {
     // Any notice was taken for a recovery, and one about rules a newer takt4 wrote is said over a
     // file that read: the launch rewrote it with those rules switched off.

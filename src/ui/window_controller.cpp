@@ -1113,6 +1113,16 @@ void WindowController::setListening(bool on) {
     }
 }
 
+void WindowController::devicesChanged() {
+    // One cable is told of several times over, and a device is listed a moment after the first.
+    constexpr double kSettleSeconds = 0.5;
+    const double soon = nowSeconds() + kSettleSeconds;
+    inputsCheckAt_ = std::min(inputsCheckAt_, soon);
+    if (midiControlRetryAt_ >= 0.0) {
+        midiControlRetryAt_ = std::min(midiControlRetryAt_, soon);
+    }
+}
+
 void WindowController::systemSleeps(bool asleep) {
     if (!running()) {
         return;
@@ -1264,7 +1274,21 @@ void WindowController::publishMissingReason() {
     }
 }
 
+std::string WindowController::noInputWords() const {
+    const std::string& problem = tracker_.audioProblem();
+    if (problem.empty()) {
+        return "No input device. Connect an interface and press RESCAN.";
+    }
+    return "Audio did not start, so there are no inputs. takt4 tries again every 30 seconds" +
+           std::string(startWhenFound_ ? " and starts listening when it can" : "") + ". (" +
+           problem + ")";
+}
+
 void WindowController::sayInputMissing() {
+    if (!tracker_.audioProblem().empty()) {
+        setStatus(noInputWords(), true);
+        return;
+    }
     const std::string& name = remembered_.deviceName;
     std::string said = name + " is not here";
     if (device_ < 0 || static_cast<std::size_t>(device_) >= devices_.size()) {
@@ -1287,7 +1311,8 @@ void WindowController::inputChosen() {
 void WindowController::lookForMissingInput(double now) {
     publishMissingReason();
     const bool waiting = startWhenFound_ && !inputMissing();
-    if (running() || runPending_ || following() || (!inputMissing() && !waiting)) {
+    const bool noAudio = !tracker_.audioProblem().empty();
+    if (running() || runPending_ || following() || (!inputMissing() && !waiting && !noAudio)) {
         nextLookAt_ = -1.0;
         return;
     }
@@ -1315,15 +1340,22 @@ void WindowController::lookForMissingInput(double now) {
     }
     rescanKeep_ = remembered_;
     quietLook_ = true;
+    lookForAudio_ = noAudio;
 }
 
 void WindowController::finishQuietLook(const settings::MachineSettings& keep) {
     refreshDevices(keep);
+    const bool audioUp = std::exchange(lookForAudio_, false) && tracker_.audioProblem().empty();
     if (inputMissing()) {
         if (std::exchange(startAfterLook_, false)) {
             requestToggleRun();
+        } else if (audioUp) {
+            sayInputMissing(); // no longer for want of the audio
         }
         return;
+    }
+    if (audioUp && devices_.empty()) {
+        sayHowToStart();
     }
     publishMissingReason();
     const bool start = std::exchange(startAfterLook_, false) || startWhenFound_;
@@ -1449,7 +1481,7 @@ void WindowController::refreshDevices(const settings::MachineSettings& remembere
         if (!asioProblem.empty()) {
             setStatus(asioProblem, true);
         } else if (!following()) {
-            setStatus("No input device. Connect an interface and press RESCAN.", true);
+            setStatus(noInputWords(), true);
         }
         return;
     }
@@ -2070,9 +2102,7 @@ void WindowController::toggleRun() {
             publishStopped();
             return;
         }
-        setStatus(devices_.empty() ? "No input device. Connect an interface and press RESCAN."
-                                   : "Pick an input, then press Start.",
-                  true);
+        setStatus(devices_.empty() ? noInputWords() : "Pick an input, then press Start.", true);
         publishStopped();
         return;
     }
@@ -5408,10 +5438,7 @@ void WindowController::sayHowToStart() {
     if (!following()) {
         if (devices_.empty() && !inputMissing()) {
             const std::string asioProblem = audio::asioScanProblem();
-            setStatus(asioProblem.empty()
-                          ? "No input device. Connect an interface and press RESCAN."
-                          : asioProblem,
-                      true);
+            setStatus(asioProblem.empty() ? noInputWords() : asioProblem, true);
         } else if (inputMissing()) {
             sayInputMissing();
         } else {

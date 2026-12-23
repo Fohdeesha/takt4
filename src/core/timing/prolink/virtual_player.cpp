@@ -254,6 +254,7 @@ void VirtualPlayer::beat(const BeatPacket& packet, std::uint32_t from, std::int6
     heard.bpm = packet.bpm();
     heard.nextBeatMs = packet.nextBeatMs;
     heard.pitch = packet.pitch;
+    heard.mixer = device.hasStatus && device.status.mixer;
     heard.beatInBar =
         packet.beatInBar >= 1 && packet.beatInBar <= 4 ? packet.beatInBar : std::uint8_t{0};
     heard_.push_back(heard);

@@ -671,6 +671,11 @@ public:
     /// followed, and an input the sleep took is reopened as any lost one is. Nothing for a takt4
     /// that is stopped.
     void systemSleeps(bool asleep);
+    /// Something was plugged in or pulled out (`whenDevicesChange`): the MIDI ports are looked at
+    /// half a second from now, when it has had time to be listed, rather than whenever the next
+    /// look was due — a controller pulled out and pushed back between two looks was never missed,
+    /// and stayed deaf.
+    void devicesChanged();
     /// takt4 is crashing (`CrashReport::letGoFirst`): tells the output thread, and whether it has
     /// let go of the rig yet. Neither allocates nor waits.
     bool letGoForCrash() noexcept {
@@ -731,6 +736,9 @@ private:
     void publishMissingReason();
     /// "MOTU Pro Audio is not here..." and what to do about it, on the status line.
     void sayInputMissing();
+    /// Why there is no input to pick: the audio did not start (`LiveTracker::audioProblem`), and is
+    /// tried again, or there simply is none.
+    std::string noInputWords() const;
     /// What a look of `lookForMissingInput`'s found.
     void finishQuietLook(const settings::MachineSettings& keep);
     /// The input picked by hand: it is the one wanted, and nothing is waited for.
@@ -968,6 +976,8 @@ private:
     /// The RESCAN going on is one of `lookForMissingInput`'s, which nobody pressed: the button is
     /// not greyed for it, and a START pressed meanwhile waits for it (`startAfterLook_`).
     bool quietLook_ = false;
+    /// And it looks because the audio did not start: what comes of it is said when it does.
+    bool lookForAudio_ = false;
     bool startAfterLook_ = false;
     double nextLookAt_ = -1.0; ///< negative before the first is due
     bool startListening_ = false;

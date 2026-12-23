@@ -476,6 +476,22 @@ std::filesystem::path existingSettingsFile() {
     return beside;
 }
 
+std::filesystem::path existingPresetsDirectory() {
+    const std::filesystem::path directory = settingsDirectory();
+    const std::filesystem::path beside = directory.empty() ? directory : directory / "presets";
+#if defined(__APPLE__)
+    // As `existingSettingsFile`, and never in a process given a folder of its own.
+    std::error_code code;
+    if (!std::filesystem::exists(beside, code) && namedSettingsDirectory().empty()) {
+        const std::filesystem::path user = userSettingsDirectory() / "presets";
+        if (user != beside && std::filesystem::is_directory(user, code)) {
+            return user;
+        }
+    }
+#endif
+    return beside;
+}
+
 void migrateTransportOutputs(Settings& settings) {
     std::vector<output::OutputTarget>& outputs = settings.preset.outputs;
     // Link was a switch of its own; it is the first output now, carrying that switch. And the
@@ -1072,9 +1088,23 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         loaded = loadChecked(readFrom);
     }
     const std::string name = io::pathText(readFrom.filename());
-    // Only the file takt4 writes to is protected by `writable`: a damaged or locked file in the
-    // old per-user location is not what the next save replaces.
     const bool isOurs = !file.empty() && readFrom == file;
+    // The copies worth going back to, the one kept beside the file that would not do first: a rig
+    // read from elsewhere (a Mac's per-user folder) has its copy there, and beside `file` there is
+    // nothing yet.
+    std::vector<std::filesystem::path> copies{backupFile(readFrom)};
+    if (!file.empty() && !isOurs) {
+        copies.push_back(backupFile(file));
+    }
+    const auto copyThatReads = [&copies]() -> std::optional<std::pair<std::string, Settings>> {
+        for (const std::filesystem::path& copy : copies) {
+            Loaded read = loadChecked(copy);
+            if (read.status == LoadStatus::Loaded) {
+                return std::pair{io::pathText(copy.filename()), std::move(read.settings)};
+            }
+        }
+        return std::nullopt;
+    };
 
     switch (loaded.status) {
     case LoadStatus::Missing:
@@ -1115,22 +1145,25 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         }
         return out;
     case LoadStatus::Unreadable: {
-        out.writable = !isOurs;
+        // Nothing is saved unasked, so the file is there when whatever has it lets go — read from
+        // elsewhere too: a first save beside the app is what is read from then on, and the rig in
+        // the other file was never looked at again.
+        out.writable = false;
         // The copy from the last start rather than an empty show, which is what a damaged file
-        // gets — and nothing saved unasked, so the file is there when whatever has it lets go.
-        const Loaded backup = file.empty() ? Loaded{} : loadChecked(backupFile(file));
-        const bool kept = backup.status == LoadStatus::Loaded;
+        // gets.
+        auto kept = copyThatReads();
         if (kept) {
-            out.settings = backup.settings;
+            out.settings = std::move(kept->second);
         }
         out.notice =
             name + " could not be opened, so takt4 started from " +
-            (kept ? io::pathText(backupFile(file).filename()) + ", the copy from its last start. "
+            (kept ? kept->first + ", the copy from its last start. "
                   : std::string("default settings. ")) +
-            (isOurs ? "Close whatever has it open, then restart takt4. SAVE goes on from "
-                      "here instead, and keeps that file beside the new one. ("
-                    : "(") +
-            loaded.problem + ")";
+            "Close whatever has it open, then restart takt4. SAVE goes on from here "
+            "instead, and " +
+            (isOurs ? "keeps that file beside the new one."
+                    : "leaves that file in " + io::pathText(readFrom.parent_path()) + ".") +
+            " (" + loaded.problem + ")";
         return out;
     }
     case LoadStatus::Corrupt:
@@ -1144,20 +1177,17 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         out.writable = false;
     }
     std::string from = "default settings";
-    if (!file.empty()) {
-        const Loaded backup = loadChecked(backupFile(file));
-        if (backup.status == LoadStatus::Loaded) {
-            out.settings = backup.settings;
-            from = io::pathText(backupFile(file).filename()) +
-                   ", the copy kept when takt4 last started";
-        }
+    if (auto kept = copyThatReads()) {
+        out.settings = std::move(kept->second);
+        from = kept->first + ", the copy kept when takt4 last started";
     }
     out.recovered = true;
     out.notice =
         name + " is damaged, so takt4 started from " + from + ". " +
-        (aside.empty() ? "The damaged file could not be moved aside, so takt4 will not save over "
-                         "it automatically: move or fix it, then restart."
-                       : "The damaged file was kept as " + io::pathText(aside.filename()) + ".") +
+        (!aside.empty() ? "The damaged file was kept as " + io::pathText(aside.filename()) + "."
+         : isOurs       ? "The damaged file could not be moved aside, so takt4 will not save over "
+                          "it automatically: move or fix it, then restart."
+                  : "The damaged file is still in " + io::pathText(readFrom.parent_path()) + ".") +
         " (" + loaded.problem + ")";
     return out;
 }

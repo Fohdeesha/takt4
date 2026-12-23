@@ -418,6 +418,11 @@ struct Startup {
     std::optional<std::string> bytes;
 };
 
+/// Where presets are to be read from: `presetsDirectory()` — or, on a Mac whose app has been moved
+/// since it kept its rig in the per-user folder, that folder's, while there is none beside the app
+/// (`existingSettingsFile` does the same for the settings). For `bringPresets` at a launch.
+std::filesystem::path existingPresetsDirectory();
+
 /// Reads the settings for a launch, and **never lets a damaged file be lost**.
 ///
 /// `file` is where settings are written (`settingsFile()`); `readFrom` is where they are
@@ -430,8 +435,11 @@ struct Startup {
 ///   * **Damaged** — the file is renamed to `settings.json.corrupt-<date>-<time>` beside itself,
 ///     never overwritten, and the backup is loaded instead if there is one that reads. The
 ///     notice names both.
-///   * **Could not be opened** — the defaults, a notice, and `writable` false, since a save
-///     would replace a file that may be perfectly good and merely locked.
+///   * **Could not be opened** — the copy from the last start, or the defaults, a notice, and
+///     `writable` false, since a save would replace a file that may be perfectly good and merely
+///     locked — or, where it was read from elsewhere, be read instead of it from then on.
+///
+/// The copy gone back to is the one beside `readFrom`, else the one beside `file`.
 ///
 /// `keepBackup` leaves the backup as it is however the file reads: the last session ended before
 /// it had settled, and the file it started from may be why — the copy from the start before it is

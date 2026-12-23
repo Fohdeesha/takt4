@@ -38,6 +38,10 @@ std::optional<double> parseNumber(std::string_view text) noexcept;
 /// ("LEDFrequency" → "LED Frequency"). Anything else is left as written.
 std::string splitCamelCase(std::string_view text);
 
+/// Whether `word` appears in `text` as a word of its own, ignoring case; with `prefix`, whether one
+/// starts with it ("program" is "Programs" too; "auto" is not "Autofocus").
+bool hasWord(std::string_view text, std::string_view word, bool prefix = false) noexcept;
+
 /// Whether "open" appears as a word of its own, ignoring case: not inside "opener" or
 /// "reopen", but in "Open", "Shutter Open", "Main_Shutter_Open" and "No Func - Shutter Open".
 /// Letters are a to z; anything else — a digit, an underscore, a space — separates words.

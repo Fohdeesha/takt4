@@ -97,6 +97,26 @@ takt4_patch_rtmidi("closePort's error path lets go of the lock" [==[
         errorString_ = "MidiInWinMM::openPort: error closing Windows MM MIDI input port (midiInUnprepareHeader).";
         error( RtMidiError::DRIVER_ERROR, errorString_ );]==])
 
+# **The driver's word that a device has gone.** Unplugged while open, an input is closed by Windows,
+# which says so with MIM_CLOSE — and RtMidi dropped it, so an input knocked out and pushed back in
+# between two looks at the list stayed on a dead handle for good. Passed on as an empty message,
+# which RtMidi sends for nothing else; not for a close of our own (`closing`).
+takt4_patch_rtmidi("the close notice" [==[
+  if ( inputStatus != MIM_DATA && inputStatus != MIM_LONGDATA && inputStatus != MIM_LONGERROR ) return;
+]==] [==[
+  if ( inputStatus == MIM_CLOSE ) {
+    // takt4 (cmake/rtmidi_patch.cmake): the device closed under us, as when it is unplugged.
+    MidiInApi::RtMidiInData *input = (MidiInApi::RtMidiInData *)instancePtr;
+    if ( input && input->apiData && !static_cast<WinMidiData *> (input->apiData)->closing && input->usingCallback ) {
+      std::vector<unsigned char> none;
+      RtMidiIn::RtMidiCallback told = (RtMidiIn::RtMidiCallback) input->userCallback;
+      told( 0.0, &none, input->userData );
+    }
+    return;
+  }
+  if ( inputStatus != MIM_DATA && inputStatus != MIM_LONGDATA && inputStatus != MIM_LONGERROR ) return;
+]==])
+
 takt4_patch_rtmidi("openPort lowers the flag" [==[
   WinMidiData *data = static_cast<WinMidiData *> (apiData_);
   MMRESULT result = midiInOpen( &data->inHandle,]==] [==[

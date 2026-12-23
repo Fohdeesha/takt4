@@ -1,6 +1,7 @@
 #include "core/fixtures/definition.hpp"
 #include "core/fixtures/natural_order.hpp"
 #include "core/fixtures/ofl_reader.hpp"
+#include "core/fixtures/profile_mapper.hpp"
 
 #include "fixtures/fixture_files.hpp"
 
@@ -314,6 +315,37 @@ TEST_CASE("an OFL shutter's closed value is the start of its first Closed range"
     CHECK_FALSE(closedOf(R"([{"dmxRange": [0, 9], "type": "ShutterStrobe", "shutterEffect": "Open"},
                      {"dmxRange": [10, 255], "type": "ShutterStrobe", "shutterEffect": "Strobe"}])")
                     .has_value());
+}
+
+TEST_CASE("an OFL channel that rests in an effect of its own is parked where it does nothing",
+          "[fixtures][ofl]") {
+    // Six of the library's lights rest their effects channel at 0, which is "Paparazzi", with a
+    // "no function" range at 160: imported, they flickered through it whenever takt4 lit them.
+    const auto parkedAs = [](const std::string& capabilities, const std::string& more = "") {
+        const takt4::fixtures::Definition light = readOflJson(
+            oflFixture(R"("FX": {)" + more + R"("capabilities": [)" + capabilities + "]}",
+                       R"({"name": "a", "channels": ["FX"]})"));
+        return takt4::fixtures::mapDefinition(light).modes.at(0).parts.at(0).at(0);
+    };
+    const std::string none = R"(,{"dmxRange": [160, 255], "type": "NoFunction"})";
+    const std::string effects =
+        R"({"dmxRange": [0, 19], "type": "Effect", "effectName": "Paparazzi"},
+           {"dmxRange": [20, 159], "type": "Effect", "effectName": "Fireworks"})";
+    const takt4::fixtures::ProfileChannel moved = parkedAs(effects + none);
+    CHECK(moved.parked == 160);
+    CHECK(moved.note.find("Paparazzi") != std::string::npos);
+    CHECK(parkedAs(effects + none, R"("defaultValue": 30, )").note.find("Fireworks") !=
+          std::string::npos);
+    // Where the file puts it outside them, or has nowhere to put it, it is the file's.
+    CHECK(parkedAs(effects + none, R"("defaultValue": 200, )").parked == 200);
+    CHECK(parkedAs(effects + none, R"("defaultValue": 200, )").note.empty());
+    CHECK(parkedAs(R"({"dmxRange": [0, 159], "type": "Effect", "effectName": "Paparazzi"},
+                      {"dmxRange": [160, 255], "type": "Effect", "effectName": "Fireworks"})")
+              .parked == 0);
+    // A tube's "One Color Static" is the tube simply lit.
+    CHECK(parkedAs(R"({"dmxRange": [0, 159], "type": "Effect", "effectName": "One Color Static"})" +
+                   none)
+              .parked == 0);
 }
 
 TEST_CASE("an OFL shutter's open value is its first Open range's menu value", "[fixtures][ofl]") {

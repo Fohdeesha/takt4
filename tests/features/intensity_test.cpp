@@ -111,6 +111,52 @@ TEST_CASE("a steady track reads normal from its first seconds, not intense for f
     CHECK(onsetsInFirstSecond == 0);
 }
 
+TEST_CASE("music after a silence is measured from where it starts", "[features][intensity]") {
+    // START before the music is the usual order. The silence was averaged in, so the long average
+    // stood at nothing when the record came, and climbed for its whole twenty seconds: INTENSE for
+    // the first thirty to forty-five, and "only if intense" rules through from the first lock.
+    IntensityClassifier classifier;
+    const auto play = [&classifier](int frames, double level = 0.1) {
+        int notNormal = 0;
+        for (int frame = 0; frame < frames; ++frame) {
+            // The step from nothing, for as long as the window holds both; then a steady track.
+            const double flux = frame < 4 && classifier.fast() == 0.0 ? 150.0
+                                : frame % 2 == 0                      ? 9.0
+                                                                      : 11.0;
+            (void)classifier.push(frameWithFlux(flux), level);
+            notNormal += classifier.intensity() != Intensity::Normal ? 1 : 0;
+        }
+        return notNormal;
+    };
+    const auto silence = [&classifier](int frames) {
+        for (int frame = 0; frame < frames; ++frame) {
+            CHECK_FALSE(classifier.push(frameWithFlux(0.0), 0.0));
+            // Not even a hiss makes one of it.
+            CHECK_FALSE(classifier.push(frameWithFlux(frame % 7 == 0 ? 3.0 : 0.1), 0.0005));
+        }
+    };
+    for (const int before : {0, 30, 125, 1500}) {
+        INFO(before * 2 << " frames of silence first");
+        classifier.reset();
+        silence(before);
+        CHECK(play(2500) == 0);
+        // And the next record after a gap, at another level altogether.
+        silence(750);
+        CHECK(classifier.intensity() == Intensity::Normal);
+        CHECK(play(2500, 0.01) == 0);
+    }
+
+    // A cut shorter than that is the same track's: what it was measured against is kept, so the
+    // drop after it reads as one.
+    classifier.reset();
+    CHECK(play(2500) == 0);
+    const double usual = classifier.slow();
+    silence(50);
+    CHECK(classifier.slow() == Approx(usual));
+    (void)hold(classifier, 30.0, 300);
+    CHECK(classifier.intensity() == Intensity::Intense);
+}
+
 TEST_CASE("intensity is relative to the track, not to the gain", "[features][intensity]") {
     // Absolute flux is a fact about whoever mastered the track. Calm and intense are meant
     // to separate a breakdown from a drop *within* what is playing.

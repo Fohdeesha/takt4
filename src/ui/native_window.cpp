@@ -92,6 +92,10 @@ void tellSystemSleep(bool asleep) {
     }
 }
 
+/// See `whenDevicesChange`.
+DevicesChange g_devicesChange = nullptr;
+void* g_devicesChangeUser = nullptr;
+
 /// See `keepAwake`.
 bool g_keptAwake = false;
 
@@ -188,6 +192,13 @@ LRESULT CALLBACK dragPumpProc(HWND window, UINT message, WPARAM wparam, LPARAM l
             tellSystemSleep(false);
         }
         break;
+    case WM_DEVICECHANGE:
+        // DBT_DEVNODES_CHANGED, of <dbt.h>: the one every top-level window is sent unasked.
+        if (constexpr WPARAM kNodesChanged = 0x0007;
+            wparam == kNodesChanged && g_devicesChange != nullptr) {
+            g_devicesChange(g_devicesChangeUser);
+        }
+        break;
     case WM_NCDESTROY:
         // Put back before the window goes, and the property with it — a procedure pointing
         // into this module must not outlive the window it was installed on.
@@ -274,6 +285,11 @@ void whenSystemSleeps(SystemSleep hook, void* user) {
     g_systemSleep = hook;
     g_systemSleepUser = user;
     g_systemAsleep = false;
+}
+
+void whenDevicesChange(DevicesChange hook, void* user) {
+    g_devicesChange = hook;
+    g_devicesChangeUser = user;
 }
 
 void keepAwake(bool on) noexcept {
@@ -480,6 +496,8 @@ void stopPumping(std::uintptr_t) {}
 void whenSessionEnds(SessionEnd, void*) {}
 
 void whenSystemSleeps(SystemSleep, void*) {}
+
+void whenDevicesChange(DevicesChange, void*) {}
 
 #if !defined(__APPLE__) // native_window_mac.mm
 namespace {

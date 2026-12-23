@@ -148,25 +148,20 @@ std::string splitCamelCase(std::string_view text) {
     return out;
 }
 
-namespace {
-
-/// Whether `word` appears in `text` as a word of its own, ignoring case.
-bool hasWord(std::string_view text, std::string_view word) noexcept {
+bool hasWord(std::string_view text, std::string_view word, bool prefix) noexcept {
     for (std::size_t at = 0; at + word.size() <= text.size(); ++at) {
         if (!equalsIgnoreCase(text.substr(at, word.size()), word)) {
             continue;
         }
         const bool startsWord = at == 0 || !isLetter(text[at - 1]);
         const std::size_t after = at + word.size();
-        const bool endsWord = after == text.size() || !isLetter(text[after]);
+        const bool endsWord = prefix || after == text.size() || !isLetter(text[after]);
         if (startsWord && endsWord) {
             return true;
         }
     }
     return false;
 }
-
-} // namespace
 
 bool hasWordOpen(std::string_view text) noexcept {
     return hasWord(text, "open");

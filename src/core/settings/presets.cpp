@@ -199,6 +199,32 @@ bool savePreset(const Preset& preset, const std::filesystem::path& folder, std::
     return true;
 }
 
+bool bringPresets(const std::filesystem::path& from, const std::filesystem::path& to) {
+    std::error_code code;
+    if (from.empty() || to.empty() || from == to || !std::filesystem::is_directory(from, code) ||
+        std::filesystem::exists(to, code)) {
+        return false;
+    }
+    std::filesystem::path partly = to;
+    partly += ".copying";
+    std::filesystem::remove_all(partly, code); // one that stopped part-way
+    std::filesystem::create_directories(partly, code);
+    for (const std::string& name : listPresets(from)) {
+        if (!code) {
+            std::filesystem::copy_file(presetFile(from, name), presetFile(partly, name), code);
+        }
+    }
+    if (!code) {
+        std::filesystem::rename(partly, to, code);
+    }
+    if (code) {
+        std::error_code ignored;
+        std::filesystem::remove_all(partly, ignored);
+        return false;
+    }
+    return true;
+}
+
 bool deletePreset(const std::filesystem::path& folder, std::string_view name,
                   std::string& problem) {
     // Checked as a saved one would be, so no name reaches outside the folder.

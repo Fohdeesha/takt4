@@ -113,6 +113,7 @@ GridReading MidiClockFollower::read() noexcept {
             reading.anchored = placed_;
             reading.placements = placements_;
             reading.placedAt = placedAt_;
+            reading.countsLost = gapsUncounted_;
         } else {
             ++refused_;
             // **A song started at a tempo it was only assumed to be at stops rather than coasts**

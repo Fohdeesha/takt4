@@ -5346,7 +5346,11 @@ TEST_CASE("nothing in the rule editor runs off its pane at the window's narrowes
                            takt4::trigger::Trigger::Euclid) -
                  takt4::trigger::kTriggers.begin()));
              REQUIRE(editor.rules().front().trigger == takt4::trigger::Trigger::Euclid);
-             editor.window().set_rule_rate(slint::SharedString("16× faster"));
+             for (int i = 0; i < 4; ++i) {
+                 editor.nudgeRate(2.0);
+             }
+             editor.tick();
+             REQUIRE_FALSE(std::string(window.get_rule_rate()).empty());
          }},
         {"an OSC value that ramps",
          [&] {
@@ -5397,6 +5401,22 @@ TEST_CASE("nothing in the rule editor runs off its pane at the window's narrowes
              fresh();
              sendAs(Kind::Dmx);
              effect(EffectKind::Strobe);
+         }},
+        {"beats from a beat of the bar, slowed down as far as they go",
+         [&] {
+             fresh();
+             editor.pickTrigger(static_cast<int>(std::find(takt4::trigger::kTriggers.begin(),
+                                                           takt4::trigger::kTriggers.end(),
+                                                           takt4::trigger::Trigger::Beat) -
+                                                 takt4::trigger::kTriggers.begin()));
+             editor.setEvery(2);
+             window.invoke_beat_of_bar_changed(2);
+             for (int i = 0; i < 5; ++i) {
+                 editor.nudgeRate(2.0);
+             }
+             editor.tick();
+             REQUIRE(std::string(window.get_rule_rate()) == "now every 64 beats");
+             REQUIRE(window.get_beat_of_bar_shown());
          }},
         {"a hue sweep",
          [&] {

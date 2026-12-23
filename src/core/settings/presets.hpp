@@ -55,6 +55,12 @@ std::filesystem::path presetFile(const std::filesystem::path& folder, std::strin
 bool savePreset(const Preset& preset, const std::filesystem::path& folder, std::string_view name,
                 std::string& problem);
 
+/// Copies the presets kept in `from` to `to`, when `to` is not there yet, and says whether it did.
+/// All of them or none: a copy that stops part-way leaves no `to`, so the next launch tries again.
+/// `from` is left as it is. A Mac app moved to Applications took its settings along and left its
+/// presets in the per-user folder: the presets window said none were saved.
+bool bringPresets(const std::filesystem::path& from, const std::filesystem::path& to);
+
 /// Deletes preset `name` from `folder`. False with `problem` saying why.
 bool deletePreset(const std::filesystem::path& folder, std::string_view name, std::string& problem);
 

@@ -44,6 +44,11 @@ std::optional<Intensity> intensityOf(std::string_view label) noexcept;
 /// a long one and thresholds the ratio. A uniformly busy track therefore reads normal
 /// throughout, which is right: nothing in it is more intense than the rest of it.
 ///
+/// **Silence is no part of what is playing.** It is not fed to either average, and after a few
+/// seconds of it (`Options::forgetAfterFrames`) what comes next is measured afresh, as after a
+/// START: averaged in, a minute of silence before the first record held the long one at nothing,
+/// and the record read INTENSE for its first forty seconds.
+///
 /// Nothing here allocates, and `push` is a few dozen flops.
 class IntensityClassifier {
 public:
@@ -100,6 +105,13 @@ public:
         /// frames is 60 ms, which is about the fastest a person hears two hits as two.
         double onsetRatio = 1.6;
         std::uint32_t onsetGapFrames = 3;
+
+        /// The input's level, as an RMS, below which a frame is silence: -60 dBFS, where the
+        /// tracker hears no signal either (`engine::BeatEngine::Options::noSignalBelowDb`). And how
+        /// much of it on end makes what comes after another piece of music: the tracker's four
+        /// seconds.
+        double silentBelow = 0.001;
+        std::uint32_t forgetAfterFrames = 200;
     };
 
     IntensityClassifier();
@@ -108,8 +120,9 @@ public:
     void reset() noexcept;
 
     /// One feature frame, as `FeatureExtractor::frame()` gives it. Returns true when this
-    /// frame is an onset (for the rules that fire *on onset*).
-    bool push(std::span<const float, kFeatureDim> frame) noexcept;
+    /// frame is an onset (for the rules that fire *on onset*). `level` is the RMS of the audio the
+    /// frame came with, for `Options::silentBelow`.
+    bool push(std::span<const float, kFeatureDim> frame, double level = 1.0) noexcept;
 
     /// The flux of the last frame, before any smoothing — the raw sum. Published for a
     /// diagnostic trace; nothing downstream should threshold it directly, for the reason
@@ -126,10 +139,14 @@ public:
     /// Onsets since the last reset. The output thread has no frames of its own, so this is
     /// how it learns that one happened.
     std::uint64_t onsets() const noexcept { return onsets_; }
+    /// Frames measured since the last reset, or since a silence long enough to start afresh.
     std::uint64_t frames() const noexcept { return frames_; }
     const Options& options() const noexcept { return options_; }
 
 private:
+    /// What is known of the music, forgotten: the averages and the state, not the onsets counted.
+    void startAfresh() noexcept;
+
     Options options_;
     double flux_ = 0.0;
     double fast_ = 0.0;
@@ -141,6 +158,9 @@ private:
     /// The frame before this one, for the "higher than its neighbour" half of a peak.
     double previousFlux_ = 0.0;
     std::uint32_t sinceOnset_ = 0;
+    /// Frames of silence on end, and frames still to let go by after a long one: see `push`.
+    std::uint32_t silent_ = 0;
+    std::uint32_t rising_ = 0;
 };
 
 } // namespace takt4::features

@@ -42,7 +42,10 @@ protected:
 ///
 /// **The bar is the DJ's**: the player's beat in the bar (Bb, 1 to 4) is where its beat grid puts
 /// the beat, so a whole multiple of four on the grid read out is a downbeat. CDJs count four to
-/// the bar always.
+/// the bar always. **A mixer's is not**: as the tempo master it sends beats too, counted 1 to 4
+/// from nowhere in particular ("the mixer makes no effort to synchronize downbeats with players",
+/// Deep Symmetry's Beat Link), so its beats carry on the bar already counted, and have none when
+/// there was none.
 ///
 /// **A beat that does not carry on the grid moves it** — a hot cue, a loop, a jump, a hand-off to
 /// another player, the first beat after a pause or after START. Such a beat is a new placement
@@ -103,6 +106,9 @@ public:
 
 private:
     void take(const prolink::VirtualPlayer::Heard& beat) noexcept;
+    /// A mixer's beat, `since` microseconds after the last heard: it has a time and no bar.
+    void takeMixers(const prolink::VirtualPlayer::Heard& beat, double period,
+                    double since) noexcept;
     /// The beat is somewhere the grid did not carry on to: it is `index` on a grid placed afresh.
     void place(std::int64_t index) noexcept;
     /// How long without a beat before the source is gone, at `periodMicros`.

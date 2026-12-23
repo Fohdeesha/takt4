@@ -142,6 +142,8 @@ public:
         std::uint32_t pitch = 0;
         /// 1 to 4, or 0 when the track's beat grid gives none.
         std::uint8_t beatInBar = 0;
+        /// It is the mixer's own beat: on the music's time, and its count of the bar nobody's.
+        bool mixer = false;
     };
 
     /// `setFollow`'s "the tempo master".

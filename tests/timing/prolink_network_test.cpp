@@ -581,6 +581,11 @@ TEST_CASE("the CDJ network on Pro DJ Link's own ports, 50000 to 50002: bound, he
     std::string problem;
     const bool opened = network.open(problem);
     INFO(problem);
+    if (!opened && problem.find("reserved by Windows") != std::string::npos) {
+        // Windows hands Hyper-V and the like blocks of ports at every boot, and a build machine's
+        // may have 50000 in it. Nothing takt4 can bind there, and nothing to learn about takt4.
+        SKIP(problem);
+    }
     REQUIRE(opened);
     rig.start(config);
     REQUIRE(eventually([&] { return network.snapshot().devices.size() == 2; }, 3s));

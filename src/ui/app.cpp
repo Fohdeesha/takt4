@@ -6,6 +6,7 @@
 #include "core/io/utf8.hpp"
 #include "core/model/weights.hpp"
 #include "core/rt/thread_priority.hpp"
+#include "core/settings/presets.hpp"
 #include "core/settings/settings.hpp"
 #include "core/tracking/state_space.hpp"
 #include "ui/crash_report.hpp"
@@ -124,9 +125,9 @@ int run() {
 
     // **A recovery is written straight away**: the damaged file has been moved aside, and the
     // settings takt4 is now running on — the backup's, or the defaults — should be what a crash
-    // in the next minute leaves behind. (`readFrom` was the old per-user file on a folder's
-    // first run until 2026-10-08, and this finished that move at once; it is always
-    // `settingsPath` now.) A recovery only (`Startup::recovered`): any notice at all used to be
+    // in the next minute leaves behind. So is a rig read from elsewhere — a Mac app moved out of
+    // the folder it was opened in — and its presets come with it. A recovery only
+    // (`Startup::recovered`): any notice at all used to be
     // taken for one, and a file a newer takt4 had added rules to was rewritten at launch with
     // them switched off.
     // What the file is known to hold: a save that finds anything else there puts it aside first.
@@ -138,10 +139,16 @@ int run() {
         }
     }
 
+    (void)settings::bringPresets(settings::existingPresetsDirectory(),
+                                 settings::presetsDirectory());
+
     engine::LiveTracker::Options options;
     options.engine.tempo = saved.preset.tempo;
     options.engine.decoder = saved.preset.decoder;
     options.engine.forward.meters = saved.preset.meters;
+    // Up without any audio too, and saying why: following Link, a MIDI clock or the CDJs needs
+    // none, and nor do the lights.
+    options.withoutAudio = true;
 
     // The assets come out of the executable itself (`core/assets/embedded.hpp`), so there is
     // no folder to find and nothing to go missing when somebody copies takt4.exe somewhere
@@ -259,6 +266,9 @@ int run() {
     whenSystemSleeps(
         [](bool asleep, void* user) { static_cast<WindowController*>(user)->systemSleeps(asleep); },
         controller.get());
+    // A cable plugged in or pulled out: the MIDI devices looked at there and then.
+    whenDevicesChange([](void* user) { static_cast<WindowController*>(user)->devicesChanged(); },
+                      controller.get());
     // And a crash lets go of it first: the lasers off, the lights held as PANIC holds them.
     CrashReport::letGoFirst(
         [](void* user) noexcept { return static_cast<WindowController*>(user)->letGoForCrash(); },
@@ -278,6 +288,7 @@ int run() {
     controller->run();
     whenSessionEnds(nullptr, nullptr);
     whenSystemSleeps(nullptr, nullptr);
+    whenDevicesChange(nullptr, nullptr);
     // Once more on the way out, for whatever changed in the last few seconds — before the audio
     // is touched: closing the interface is where a driver's rare crash on close happens, and it
     // took those seconds with it.

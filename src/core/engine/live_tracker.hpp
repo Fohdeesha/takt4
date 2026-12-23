@@ -57,6 +57,14 @@ public:
     struct Options {
         BeatEngine::Options engine;
         audio::InputStreamOptions stream;
+        /// Up even when the audio will not start — the Windows Audio service stopped, or not up yet
+        /// after a restart, a driver that does not answer — with no devices and the reason in
+        /// `audioProblem`, rather than thrown. The window's; a command line has nothing to show it
+        /// on.
+        bool withoutAudio = false;
+        /// For the tests: called on the audio thread before the audio is first brought up, to stand
+        /// for a machine whose audio will not start by throwing, or by not coming back.
+        std::function<void()> bringUpHook;
     };
 
     /// How long each kind of call to the drivers is waited for before the caller gets on
@@ -80,7 +88,8 @@ public:
     /// PortAudio, so `devices()` is answerable from here on and stays so until this is
     /// destroyed.
     ///
-    /// Throws whatever the assets throw, or `audio::PortAudioError`.
+    /// Throws whatever the assets throw, or `audio::PortAudioError` — unless
+    /// `Options::withoutAudio`.
     LiveTracker(const std::filesystem::path& weights, const std::filesystem::path& stateSpace,
                 Options options);
     LiveTracker(const std::filesystem::path& weights, const std::filesystem::path& stateSpace);
@@ -124,6 +133,10 @@ public:
     /// caller stopped waiting for among them — which put a table in place that nobody has listed.
     /// A list read under another number names devices by indices that now mean something else.
     std::uint64_t deviceTable() const noexcept { return table_->load(std::memory_order_acquire); }
+
+    /// Why the audio did not start with takt4 (`Options::withoutAudio`), until a list of devices
+    /// has been read; empty when it did.
+    const std::string& audioProblem() const noexcept { return audioProblem_; }
 
     /// For the tests: every listing passes through `hook` before anybody sees it — a machine
     /// whose devices reorder, vanish or appear across a rescan, which no test can arrange with
@@ -284,6 +297,8 @@ private:
     std::unique_ptr<audio::PortAudioSession> session_;
     /// The list the last look found, answered while the drivers are not answering.
     mutable std::vector<audio::InputDevice> lastDevices_;
+    /// See `audioProblem`.
+    mutable std::string audioProblem_;
     /// Before the engine: `BeatEngine` keeps a pointer to it and must not outlive it.
     tracking::StateSpaceModel stateSpace_;
     std::filesystem::path weightsPath_;
