@@ -526,6 +526,81 @@ TEST_CASE("an open is begun and asked after, and fails as a start would", "[audi
     tracker.setAudioJobHook({});
 }
 
+TEST_CASE(
+    "a driver left holding an open that STOP gave up on is found out, and nothing waits on it",
+    "[audio]") {
+    // The open was dropped and its job with it, so a driver that hung in it was never called
+    // stuck: every START queued behind it and held the window, PANIC and all, for the whole of an
+    // open's limit, and then blamed whichever input had been picked.
+    LiveTracker tracker(kWeights, kStateSpace);
+    LiveTracker::Limits limits = shortLimits();
+    limits.open = std::chrono::milliseconds(400);
+    limits.rescan = std::chrono::milliseconds(400);
+    tracker.setLimits(limits);
+    InputDevice gone;
+    gone.index = 4096;
+    gone.name = "takt4 test - an input that is not there";
+    gone.hostApiName = "ASIO";
+    gone.maxInputChannels = 2;
+    gone.defaultSampleRate = 48000.0;
+    const std::size_t listed = tracker.devices().size();
+
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> entered{false};
+    const char* held = "open";
+    SECTION("an open") {}
+    SECTION("a look at the devices") {
+        held = "rescan";
+    }
+    tracker.setAudioJobHook([released, &entered, held](const char* what) {
+        if (std::string_view(what) == held) {
+            entered = true;
+            released.wait();
+        }
+    });
+    const auto began = std::chrono::steady_clock::now();
+    if (std::string_view(held) == "open") {
+        tracker.beginStart(gone, ChannelSelection::single(0));
+    } else {
+        REQUIRE(tracker.beginRescan());
+    }
+    REQUIRE(within(std::chrono::milliseconds(2000), [&] { return entered.load(); }));
+    CHECK_FALSE(tracker.busy()); // whoever began it is still asking after it
+    tracker.stop();              // the operator's STOP
+    CHECK(tracker.busy());
+    CHECK_FALSE(tracker.stuck()); // not yet late
+
+    // START at once refuses, rather than wait its turn. So does every other way in, and the list
+    // is the one there was.
+    const auto asked = std::chrono::steady_clock::now();
+    CHECK_THROWS_AS(tracker.start(gone, ChannelSelection::single(0)),
+                    takt4::audio::DriverNotAnswering);
+    CHECK_THROWS_AS(tracker.beginStart(gone, ChannelSelection::single(0)),
+                    takt4::audio::DriverNotAnswering);
+    CHECK_FALSE(tracker.beginRescan());
+    CHECK(tracker.devices().size() == listed);
+    CHECK(std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(150));
+    CHECK_FALSE(tracker.engine().running());
+
+    // Past the time it was given, counted from when it was begun, the driver is stuck and named.
+    REQUIRE(within(std::chrono::milliseconds(3000), [&] { return tracker.stuck(); }));
+    CHECK(std::chrono::steady_clock::now() - began >= std::chrono::milliseconds(400));
+    CHECK(tracker.stuckOn() == held);
+
+    // It answers after all, and nothing is left of it.
+    release.set_value();
+    REQUIRE(within(std::chrono::milliseconds(5000), [&] { return !tracker.stuck(); }));
+    CHECK_FALSE(tracker.busy());
+    tracker.setAudioJobHook({});
+    std::string error;
+    tracker.setLimits(LiveTracker::Limits{});
+    tracker.beginStart(gone, ChannelSelection::single(0));
+    REQUIRE(within(std::chrono::milliseconds(5000),
+                   [&] { return tracker.pollStart(error) != LiveTracker::Progress::Pending; }));
+    CHECK(error.find("Press RESCAN") != std::string::npos); // the driver was asked, and said no
+}
+
 TEST_CASE("the device list after a rescan that could not bring PortAudio back up is empty, "
           "not a throw",
           "[audio]") {

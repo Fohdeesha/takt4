@@ -43,6 +43,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <portaudio.h>
 #include <slint-platform.h>
@@ -66,6 +67,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -2168,7 +2170,7 @@ TEST_CASE("a driver that does not answer leaves the window working, says so, and
     {
         const std::string trouble(controller.window().get_input_trouble());
         INFO(trouble);
-        CHECK(trouble.find("audio driver not answering since it was asked to rescan") !=
+        CHECK(trouble.find("the audio driver has not answered since it was asked to rescan") !=
               std::string::npos);
         const std::string status(controller.window().get_status());
         INFO(status);
@@ -2387,7 +2389,8 @@ TEST_CASE("a stereo warning that has passed leaves the status line, and only its
     controller.window().invoke_save_now();
     const std::string news(controller.window().get_status());
     REQUIRE(news.find("share almost nothing") == std::string::npos);
-    play(10.0, 0.009);
+    // The pair is fine again, which is said for ten seconds, and the news has the line back.
+    play(16.0, 0.009);
     CHECK(std::string(controller.window().get_status()) == news);
 }
 
@@ -2402,7 +2405,7 @@ TEST_CASE("a stereo warning in the first seconds joins what the window met start
     device.name = "takt4 test stereo";
     device.hostApi = takt4::audio::HostApiKind::Wasapi;
     device.maxInputChannels = 2;
-    double now = 100.0;
+    double now = 0.0; // the window has only just opened
     controller.assumeRunningOn({device, takt4::audio::ChannelSelection::pair(0, 1)}, now);
     controller.showNotice("A notice held at startup.");
     const std::string held(controller.window().get_status());
@@ -4201,8 +4204,12 @@ TEST_CASE("an outage waits for no driver, and its tries come further apart the l
     {
         const std::string status = answered(101.1);
         INFO(status);
-        CHECK(status.find("did not answer") != std::string::npos);
+        // What is so now on the status line, and the whole reason under the meter.
+        CHECK(status.rfind("No audio for 1 s: MOTU Pro Audio would not open", 0) == 0);
         CHECK(status.find("Trying again in 2 s") != std::string::npos);
+        const std::string why(controller.window().get_input_trouble());
+        INFO(why);
+        CHECK(why.find("did not answer") != std::string::npos);
     }
 
     // Then two seconds, four, eight, sixteen, and thirty from then on — never a moment early.
@@ -4404,14 +4411,51 @@ TEST_CASE("an outage that looks for the devices again finds its interface there 
             // The reopen says it is gone rather than opening the old entry.
             const std::string status(controller.window().get_status());
             INFO(status);
-            CHECK(status.find("MOTU Pro Audio is not on this machine") != std::string::npos);
+            CHECK(status.find("MOTU Pro Audio is not there. Trying again in") != std::string::npos);
         }
-        // STOP, and START with nothing in its place opens nothing — and asks for a pick.
-        controller.toggleRun();
+        // **Its box still names it**, as missing, with its channels: both were blank, and nothing
+        // on the window said which input takt4 was looking for.
+        const auto picked = [&controller](const auto& model, int index) {
+            return index >= 0 && static_cast<std::size_t>(index) < model->row_count()
+                       ? std::string(*model->row_data(static_cast<std::size_t>(index)))
+                       : std::string("(nothing)");
+        };
+        MainWindow& window = controller.window();
+        CHECK(picked(window.get_devices(), window.get_device_index()) ==
+              "MOTU Pro Audio \xE2\x80\x94 not found");
+        CHECK(picked(window.get_channels(), window.get_channel_index()) == "In 5 + In 6");
+        // STOP says what is missing and what to press, not "pick an input" with it off the list —
+        // and nothing about trying again, which nothing is.
         controller.toggleRun();
         CHECK_FALSE(controller.wantsRunning());
-        CHECK(std::string(controller.window().get_status()).find("Pick an input") !=
+        {
+            const std::string status(window.get_status());
+            INFO(status);
+            CHECK(status == "MOTU Pro Audio is not here. Switch it on, press RESCAN, then START.");
+        }
+        CHECK(std::string(window.get_input_trouble()).empty());
+        CHECK(window.get_input_missing()); // START is grey: there is nothing for it to open
+        CHECK(picked(window.get_devices(), window.get_device_index()) ==
+              "MOTU Pro Audio \xE2\x80\x94 not found");
+        // START from anywhere else opens nothing, and says the same.
+        controller.toggleRun();
+        CHECK_FALSE(controller.wantsRunning());
+        CHECK(std::string(window.get_status()).find("MOTU Pro Audio is not here") !=
               std::string::npos);
+        // A RESCAN that does not find it leaves it the one wanted, and puts nothing in its place.
+        controller.rescanDevices();
+        rescanned(controller);
+        CHECK(controller.deviceIndex() == -1);
+        CHECK(std::string(window.get_status()).find("MOTU Pro Audio is not here") !=
+              std::string::npos);
+        // Another picked is the operator's, and its own entry, picked again, is wanted again.
+        window.invoke_device_picked(1);
+        CHECK(selected() == "Realtek Mic");
+        CHECK_FALSE(window.get_input_missing());
+        CHECK(controller.currentSettings().machine.deviceName == "Realtek Mic");
+        window.invoke_device_picked(3);
+        CHECK(controller.deviceIndex() == -1);
+        CHECK(window.get_input_missing());
         // Still the one wanted after STOP, and RESCAN finds it again by name when it is back.
         CHECK(controller.currentSettings().machine.deviceName == "MOTU Pro Audio");
         CHECK(controller.currentSettings().machine.channel == 5);
@@ -4552,8 +4596,8 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     }
     CHECK(tracker.running());
     CHECK(controller.window().get_input_lost());
-    CHECK(std::string(controller.window().get_status()).find("waiting for it to send audio") !=
-          std::string::npos);
+    CHECK(std::string(controller.window().get_status())
+              .find("is open again, and has sent nothing yet") != std::string::npos);
     const auto sent = std::chrono::steady_clock::now() + std::chrono::seconds{5};
     while (tracker.stream()->counters().callbacks == 0 && std::chrono::steady_clock::now() < sent) {
         std::this_thread::sleep_for(std::chrono::milliseconds{10});
@@ -4640,14 +4684,15 @@ TEST_CASE("a driver that keeps asking to be reset is reopened four times a minut
     controller.superviseInput(Reading{}, reset, 104.0);
     const std::string held(controller.window().get_status());
     INFO(held);
-    CHECK(held.find("reopened 4 times in a minute") != std::string::npos);
+    CHECK(held.find("keeps asking to be reopened, so it is left as it is") != std::string::npos);
+    CHECK(
+        std::string(controller.window().get_input_trouble()).find("reopened 4 times in a minute") !=
+        std::string::npos);
     CHECK(controller.statusIsError());
     CHECK(tracker.stream() == kept);
-    // Not again, and not said again — a minute on included.
-    controller.window().set_status(slint::SharedString("something else"));
+    // Not again, for as long as it goes on asking — a minute on included.
     controller.superviseInput(Reading{}, reset, 200.0);
     CHECK(tracker.stream() == kept);
-    CHECK(std::string(controller.window().get_status()) == "something else");
     // START is the operator's word that it is worth reopening again.
     controller.toggleRun();
     controller.toggleRun();
@@ -4886,7 +4931,9 @@ TEST_CASE("a driver saying its rate changed to the rate it runs at reopens nothi
     moved.reportedRate = 48000.0;
     controller.superviseInput(healthy, moved, 101.0);
     INFO(status());
-    CHECK(status().find("changed its sample rate") != std::string::npos);
+    CHECK(status().find("No audio from takt4 test interface") != std::string::npos);
+    CHECK(std::string(controller.window().get_input_trouble()).find("changed its sample rate") !=
+          std::string::npos);
     CHECK(controller.window().get_input_lost());
 }
 
@@ -4902,7 +4949,7 @@ TEST_CASE("a driver that asks to be reset with the same rate is still reset", "[
     both.reportedRate = 44100.0;
     both.resetRequest = true;
     controller.superviseInput({}, both, 100.5);
-    const std::string said(controller.window().get_status());
+    const std::string said(controller.window().get_input_trouble());
     INFO(said);
     CHECK(said.find("asked to be reset") != std::string::npos);
     // The outputs let go of the rig before the interface is asked for again, and once more when it
@@ -5120,7 +5167,8 @@ TEST_CASE("an input that opens again and sends nothing is not back", "[ui][hardw
     for (const std::string& line : said) {
         INFO("said: " << line);
         CHECK(line.find("Audio is back") == std::string::npos);
-        reopened += line.find("waiting for it to send audio") != std::string::npos ? 1U : 0U;
+        reopened +=
+            line.find("is open again, and has sent nothing yet") != std::string::npos ? 1U : 0U;
     }
     CHECK(reopened >= 3); // tried, and tried again, and not taken for back
     controller.toggleRun();
@@ -8155,6 +8203,7 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     window->on_import_settings([&] { note("import"); });
     window->on_presets_opened([&] { note("presets"); });
     window->on_about_opened([&] { note("about"); });
+    window->on_messages_opened([&] { note("messages"); });
     window->on_manual_fired([&] { note("manual"); });
 
     const auto strings = [](std::initializer_list<const char*> items) {
@@ -8641,7 +8690,12 @@ TEST_CASE("every control in the main window does what it says, once, and a switc
     const int statusRow = kHeight - 25;
     const auto status = occupied(shot, statusRow - 12, statusRow + 12, 400, kWidth, kPage, 5);
     INFO("status bar: " << spans(status));
-    REQUIRE(status.size() == 5);
+    REQUIRE(status.size() == 6);
+    // The arrow at the end of the status line, for the list of what it said; a click on nothing
+    // closes it.
+    click(middleOf(status[0]), statusRow);
+    background();
+    expect({"messages"}, "the status line's arrow");
     // From the right: about, presets, import, export, save — so a sweep never meets the file
     // routes first.
     for (std::size_t i = 0; i < 5; ++i) {
@@ -14175,4 +14229,627 @@ TEST_CASE("an output set further ahead than a cue can go says how late its cues 
     CHECK(lateNote(-0.900, 64.0, 0.060).empty());
     // To 10 ms: a tempo drifting in its decimals does not change the line.
     CHECK(lateNote(-0.900, 174.2, 0.060) == lateNote(-0.900, 174.0, 0.060));
+}
+
+TEST_CASE("mono ticked before an interface goes is still ticked when it is back", "[ui]") {
+    // An outage in which the interface left the list remembered its name and channel and not
+    // mono, so from its end the settings said In 6 with mono off: the next launch, and a RESCAN in
+    // this one, listened to In 5 and In 6 averaged. And the other way round.
+    LiveTracker tracker(kWeights, kStateSpace);
+    std::vector<InputDevice> machine = {motuAt(0)};
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    saved.machine.channel = 5;
+    const bool mono = GENERATE(true, false);
+    saved.machine.mono = !mono;
+    CAPTURE(mono);
+    WindowController controller(tracker, saved);
+    controller.window().invoke_input_mono_toggled(mono);
+    REQUIRE(controller.currentSettings().machine.mono == mono);
+    controller.beginOutageOn({machine[0], controller.selection()}, 100.0);
+    machine.clear();
+    double now = 100.0;
+    for (int i = 0; i < 2; ++i) {
+        now += 31.0;
+        controller.superviseInput({}, {}, now);
+        REQUIRE(waitFor([&] {
+            controller.superviseInput({}, {}, now);
+            return !controller.outageAsking();
+        }));
+    }
+    REQUIRE(controller.deviceIndex() == -1);
+    CHECK(controller.currentSettings().machine.mono == mono);
+
+    SECTION("STOP, then RESCAN finds it") {
+        controller.toggleRun();
+        CHECK(controller.currentSettings().machine.mono == mono);
+        machine = {motuAt(0)};
+        controller.rescanDevices();
+        rescanned(controller);
+        CHECK(controller.deviceIndex() == 0);
+        CHECK(controller.currentSettings().machine.mono == mono);
+        CHECK(controller.window().get_input_mono() == mono);
+    }
+    SECTION("ticked the other way while it is gone, it comes back that way") {
+        controller.toggleRun();
+        controller.window().invoke_input_mono_toggled(!mono);
+        CHECK(controller.currentSettings().machine.mono == !mono);
+        CHECK(controller.deviceIndex() == -1);
+        machine = {motuAt(0)};
+        controller.rescanDevices();
+        rescanned(controller);
+        CHECK(controller.currentSettings().machine.mono == !mono);
+        CHECK(controller.currentSettings().machine.deviceName == motuAt(0).name);
+    }
+}
+
+TEST_CASE("an interface switched on after takt4 is said to be missing, and found by itself",
+          "[ui]") {
+    // The picker showed a webcam's microphone and the status "press Start to listen to" it: the
+    // interface the rig is on was not mentioned, and nothing looked for it again until RESCAN.
+    LiveTracker tracker(kWeights, kStateSpace);
+    InputDevice webcam = motuAt(0);
+    webcam.name = "Webcam Mic";
+    webcam.hostApiName = "Windows WASAPI";
+    webcam.maxInputChannels = 2;
+    std::vector<InputDevice> machine = {webcam};
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    saved.machine.channel = 5;
+    WindowController controller(tracker, saved);
+    MainWindow& window = controller.window();
+    const auto status = [&window] { return std::string(window.get_status()); };
+    INFO("at launch: " << status());
+    CHECK(status() == "MOTU Pro Audio is not here, so Webcam Mic is picked until it is.");
+    CHECK(controller.statusIsError());
+    CHECK(controller.inputMissing());
+
+    // Looked for every half a minute, and nothing is said or moved while it is not there.
+    controller.tick(); // counted from the first redraw
+    CHECK_FALSE(controller.rescanning());
+    controller.lookForMissingInput(50.0);
+    REQUIRE(controller.rescanning());
+    CHECK_FALSE(window.get_rescanning()); // nobody pressed it, so nothing is greyed
+    rescanned(controller);
+    CHECK(status().find("MOTU Pro Audio is not here") == 0);
+    CHECK(controller.deviceIndex() == 0);
+    controller.lookForMissingInput(79.0); // not yet
+    CHECK_FALSE(controller.rescanning());
+
+    SECTION("it is switched on") {
+        machine = {webcam, motuAt(1)};
+        controller.lookForMissingInput(81.0);
+        REQUIRE(controller.rescanning());
+        rescanned(controller);
+        CHECK(status() == "MOTU Pro Audio is here now: press Start to listen to it.");
+        CHECK_FALSE(controller.statusIsError());
+        CHECK(controller.deviceIndex() == 1);
+        CHECK(controller.channelIndex() == 5);
+        CHECK_FALSE(controller.inputMissing());
+        // And not looked for again.
+        controller.lookForMissingInput(500.0);
+        controller.lookForMissingInput(1000.0);
+        CHECK_FALSE(controller.rescanning());
+    }
+    SECTION("somebody picks the webcam: it is the one wanted, and nothing is looked for") {
+        window.invoke_device_picked(0);
+        CHECK(status() == "press Start to listen to Webcam Mic.");
+        controller.lookForMissingInput(500.0);
+        controller.lookForMissingInput(1000.0);
+        CHECK_FALSE(controller.rescanning());
+        CHECK(controller.currentSettings().machine.deviceName == "Webcam Mic");
+    }
+    SECTION("RESCAN pressed while takt4 looks is the operator's from there on") {
+        controller.lookForMissingInput(81.0);
+        REQUIRE(controller.rescanning());
+        window.invoke_rescan_clicked();
+        CHECK(window.get_rescanning());
+        CHECK(status().find("Looking for devices") == 0);
+        rescanned(controller);
+        CHECK_FALSE(window.get_rescanning());
+        CHECK(status().find("MOTU Pro Audio is not here") == 0);
+    }
+    SECTION("START pressed while takt4 looks waits for the look") {
+        controller.lookForMissingInput(81.0);
+        REQUIRE(controller.rescanning());
+        controller.toggleRun();
+        CHECK(status().find("Looking for devices first") == 0);
+        CHECK_FALSE(controller.wantsRunning());
+        // Carried out once it is over: on the webcam, which is what START was pressed over, and
+        // which the sandbox refuses to open.
+        waitUntil(controller, [&] { return status().find("Cannot open") == 0; });
+        CHECK(status().find("Cannot open Webcam Mic") == 0);
+    }
+    SECTION("a list the operator has open is not replaced under them") {
+        (void)takt4::tests::render(window, 1000, 934);
+        window.window().dispatch_window_active_changed_event(true);
+        clickAt(window.window(), 100.0f, 58.0f); // the audio-in box
+        REQUIRE(window.get_hand_on());
+        controller.lookForMissingInput(81.0);
+        CHECK_FALSE(controller.rescanning());
+        clickAt(window.window(), 500.0f, 700.0f); // away
+        REQUIRE_FALSE(window.get_hand_on());
+        controller.lookForMissingInput(82.0);
+        CHECK(controller.rescanning());
+        rescanned(controller);
+    }
+}
+
+TEST_CASE("a START from the network opens the input saved, or one somebody picked, and no other",
+          "[ui][remote]") {
+    // With the interface not up yet a show controller's START opened whatever else the machine had,
+    // and was answered "running".
+    LiveTracker tracker(kWeights, kStateSpace);
+    InputDevice webcam = motuAt(0);
+    webcam.name = "Webcam Mic";
+    webcam.hostApiName = "Windows WASAPI";
+    std::vector<InputDevice> machine = {webcam};
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    WindowController controller(tracker, saved);
+    listenForRemote(controller);
+    takt4::testing::LoopbackReceiver showController;
+    const auto askFor = [&](const char* address, std::int32_t seq) {
+        takt4::output::OscMessage message(address);
+        message.addInt(seq);
+        return replyIn(ask(controller, showController, message));
+    };
+    const Reply refused = askFor("/takt4/ctl/audio/start", 1);
+    INFO(refused.note);
+    CHECK(refused.verdict == "refused");
+    CHECK(refused.note.find("MOTU Pro Audio is not here, and nobody picked Webcam Mic") == 0);
+    CHECK_FALSE(controller.wantsRunning());
+
+    // The way round it, from the same controller: looked for again, and answered when it has been.
+    machine.push_back(motuAt(1));
+    const Reply looked = askFor("/takt4/ctl/audio/rescan", 2);
+    INFO(looked.note);
+    CHECK(looked.seq == 2);
+    CHECK(looked.verdict == "ok");
+    CHECK(looked.note == "2 inputs");
+    CHECK_FALSE(controller.inputMissing());
+    CHECK(controller.deviceIndex() == 1);
+    // START is carried out now: the sandbox refuses the open, which is what is answered.
+    const Reply tried = askFor("/takt4/ctl/audio/start", 3);
+    INFO(tried.note);
+    CHECK(tried.note.find("Cannot open MOTU Pro Audio") != std::string::npos);
+
+    // One that cannot be looked for is refused with why.
+    controller.assumeRunningOn({motuAt(1), takt4::audio::ChannelSelection::single(0)}, 100.0);
+    const Reply running = askFor("/takt4/ctl/audio/rescan", 4);
+    CHECK(running.verdict == "refused");
+    CHECK(running.note.find("stop first") == 0);
+}
+
+TEST_CASE("takt4 asked to press START when it opens does, on the input saved and no other",
+          "[ui]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    InputDevice webcam = motuAt(0);
+    webcam.name = "Webcam Mic";
+    webcam.hostApiName = "Windows WASAPI";
+    std::vector<InputDevice> machine = {webcam};
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    const auto settled = [](WindowController& controller) {
+        for (int i = 0; i < 60; ++i) {
+            controller.tick();
+            slint::platform::update_timers_and_animations();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+    };
+    const auto status = [](WindowController& controller) {
+        return std::string(controller.window().get_status());
+    };
+
+    SECTION("not asked, it waits for START as ever") {
+        machine = {motuAt(0)};
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        CHECK_FALSE(controller.window().get_start_listening());
+        controller.startAtLaunch();
+        settled(controller);
+        CHECK(status(controller) == "press Start to listen to MOTU Pro Audio.");
+    }
+    saved.machine.startListening = true;
+    SECTION("the input is there") {
+        machine = {motuAt(0)};
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        CHECK(controller.window().get_start_listening());
+        CHECK(controller.currentSettings().machine.startListening);
+        controller.startAtLaunch();
+        waitUntil(controller, [&] { return status(controller).find("Cannot open") == 0; });
+        // START was pressed, and the sandbox refused it. It is tried again: a driver that is not
+        // up yet refuses the same way.
+        CHECK(status(controller).find("Cannot open MOTU Pro Audio") == 0);
+        CHECK(controller.startWaiting());
+        CHECK(std::string(controller.window().get_input_trouble()).find("tries again every 30 s") !=
+              std::string::npos);
+        waitUntil(controller, [&] { return !controller.window().get_run_busy(); });
+        controller.lookForMissingInput(100.0);
+        CHECK(controller.window().get_run_busy()); // pressed again
+        settled(controller);
+    }
+    SECTION("the input is not there: waited for, and started when it is") {
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.startAtLaunch();
+        settled(controller);
+        CHECK(status(controller) ==
+              "MOTU Pro Audio is not here yet. takt4 starts listening as soon as it is.");
+        CHECK_FALSE(controller.window().get_run_busy()); // never on the webcam
+        CHECK(controller.startWaiting());
+        machine = {webcam, motuAt(1)};
+        controller.lookForMissingInput(100.0);
+        waitUntil(controller, [&] { return status(controller).find("Cannot open") == 0; });
+        CHECK(status(controller).find("Cannot open MOTU Pro Audio") == 0);
+    }
+    SECTION("somebody picks another input while it waits: they press START") {
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.startAtLaunch();
+        REQUIRE(controller.startWaiting());
+        controller.window().invoke_device_picked(0);
+        CHECK_FALSE(controller.startWaiting());
+        controller.lookForMissingInput(100.0);
+        controller.lookForMissingInput(200.0);
+        settled(controller);
+        CHECK(status(controller) == "press Start to listen to Webcam Mic.");
+    }
+    SECTION("unticked while it waits, it stops waiting") {
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.startAtLaunch();
+        controller.window().invoke_start_listening_toggled(false);
+        CHECK_FALSE(controller.startWaiting());
+        CHECK_FALSE(controller.window().get_start_listening());
+        CHECK_FALSE(controller.currentSettings().machine.startListening);
+        CHECK(status(controller).find("so Webcam Mic is picked until it is") != std::string::npos);
+    }
+    SECTION("no input saved: nothing anybody asked to be listened to") {
+        saved.machine.deviceName.clear();
+        saved.machine.hostApiName.clear();
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.startAtLaunch();
+        settled(controller);
+        CHECK_FALSE(controller.startWaiting());
+        CHECK(status(controller) == "press Start to listen to Webcam Mic.");
+    }
+    SECTION("a source followed is followed") {
+        saved.machine.timingSource = "link";
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        takt4::testing::FakeGridSource source([&controller] { return linkNow(controller); }, 120.0,
+                                              static_cast<double>(linkNow(controller)));
+        controller.followForTests(&source);
+        controller.startAtLaunch();
+        waitUntil(controller, [&] { return controller.followed().running(); });
+        CHECK(controller.followed().running());
+        controller.toggleRun();
+        controller.followForTests(nullptr);
+    }
+}
+
+TEST_CASE("STOP while a reopen hangs in its driver leaves a window that goes on", "[ui]") {
+    // The open's job was forgotten with it, so the driver was never called stuck: every START after
+    // it queued behind the hung open and froze the window for ten seconds, and blamed the input.
+    LiveTracker tracker(kWeights, kStateSpace);
+    LiveTracker::Limits limits;
+    limits.open = std::chrono::milliseconds(500);
+    limits.stop = std::chrono::milliseconds(100);
+    limits.rescan = std::chrono::milliseconds(500);
+    limits.list = std::chrono::milliseconds(100);
+    tracker.setLimits(limits);
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> entered{false};
+    tracker.setAudioJobHook([released, &entered](const char* what) {
+        if (std::string_view(what) == "open") {
+            entered = true;
+            released.wait();
+        }
+    });
+    WindowController controller(tracker);
+    controller.beginOutageOn({motuAt(0), takt4::audio::ChannelSelection::single(5)}, 100.0);
+    controller.superviseInput({}, {}, 101.1); // a try, which the driver holds
+    REQUIRE(waitFor([&] { return entered.load(); }));
+    controller.toggleRun();
+    CHECK_FALSE(controller.wantsRunning());
+
+    const auto pressed = std::chrono::steady_clock::now();
+    controller.toggleRun(); // START
+    CHECK(std::chrono::steady_clock::now() - pressed < std::chrono::milliseconds(250));
+    CHECK_FALSE(controller.wantsRunning());
+    {
+        const std::string status(controller.window().get_status());
+        INFO(status);
+        CHECK(status.find("Cannot open MOTU Pro Audio: the audio driver is still busy") == 0);
+    }
+    // And the driver is found out, by the redraws alone.
+    waitUntil(controller, [&] {
+        return std::string(controller.window().get_status()).find("stopped answering") !=
+               std::string::npos;
+    });
+    CHECK(tracker.stuck());
+    release.set_value();
+    waitUntil(controller, [&] {
+        return std::string(controller.window().get_status()).find("answering again") !=
+               std::string::npos;
+    });
+    CHECK_FALSE(tracker.stuck());
+    CHECK(std::string(controller.window().get_status()).find("answering again") !=
+          std::string::npos);
+    tracker.setAudioJobHook({});
+}
+
+TEST_CASE("what the status line says when it matters fits it, at 800 wide", "[ui]") {
+    // Its two lines hold about 120 characters at that width, and the messages began with what had
+    // gone wrong first and ended with what was so now and what to do — off the end of it.
+    LiveTracker tracker(kWeights, kStateSpace);
+    std::vector<InputDevice> machine = {motuAt(0)};
+    tracker.setDeviceListHook([&machine](std::vector<InputDevice>& list) { list = machine; });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    const auto fits = [](WindowController& controller, const std::string& begins,
+                         const std::string& ends) {
+        controller.tick();
+        (void)takt4::tests::render(controller.window(), 800, 700);
+        const std::string status(controller.window().get_status());
+        INFO(status);
+        CHECK(status.find(begins) != std::string::npos);
+        CHECK(status.find(ends) != std::string::npos);
+        CHECK_FALSE(controller.window().get_status_cut());
+    };
+    {
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        // A control for the check itself: something longer is seen to be cut.
+        controller.showNotice(std::string(400, 'm') + " " + std::string(400, 'm'));
+        (void)takt4::tests::render(controller.window(), 800, 700);
+        CHECK(controller.window().get_status_cut());
+        controller.window().invoke_save_now();
+        controller.window().set_status(slint::SharedString("short"));
+        CHECK_FALSE(controller.window().get_status_cut());
+    }
+    SECTION("an outage, from its beginning") {
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.window().invoke_save_now();
+        controller.beginOutageOn({motuAt(0), takt4::audio::ChannelSelection::single(5)}, 100.0);
+        fits(controller, "No audio from MOTU Pro Audio", "Reopening it...");
+        double now = 100.0;
+        const auto tries = [&](int count) {
+            for (int i = 0; i < count; ++i) {
+                now += 31.0;
+                controller.superviseInput({}, {}, now);
+                REQUIRE(waitFor([&] {
+                    controller.superviseInput({}, {}, now);
+                    return !controller.outageAsking();
+                }));
+            }
+        };
+        tries(1);
+        fits(controller, "MOTU Pro Audio would not open", "Trying again in");
+        machine.clear();
+        tries(2);
+        fits(controller, "MOTU Pro Audio is not there", "Trying again in");
+        // The whole of why is under the meter, which wraps.
+        CHECK(std::string(controller.window().get_input_trouble()).find("stopped sending") !=
+              std::string::npos);
+        // And a remote command's line is over it for a moment, not instead of it.
+        controller.toggleRun();
+        fits(controller, "MOTU Pro Audio is not here", "then START.");
+    }
+    SECTION("a START that fails") {
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.toggleRun();
+        fits(controller, "Cannot open MOTU Pro Audio", "or a spare input.");
+        CHECK(std::string(controller.window().get_input_trouble()).find("would not open: ") !=
+              std::string::npos);
+    }
+    SECTION("an interface that keeps asking to be reopened") {
+        // Reopened on what is not there is an outage, so the hold is asked of the session alone;
+        // here its words, as the window is given them.
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        controller.window().invoke_save_now();
+        controller.assumeRunningOn({motuAt(0), takt4::audio::ChannelSelection::single(5)}, 100.0);
+        controller.session().holdForTests(100.0);
+        fits(controller, "MOTU Pro Audio keeps asking", "Check its clock and sample rate.");
+    }
+    SECTION("nobody there at launch") {
+        InputDevice webcam = motuAt(0);
+        webcam.name = "Microphone (HD Pro Webcam C920)";
+        machine = {webcam};
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        fits(controller, "MOTU Pro Audio is not here", "is picked until it is.");
+    }
+    SECTION("a show loaded with rules that will not fire") {
+        const takt4::test::TempDir dir;
+        const std::filesystem::path file = dir.path() / "Friday night.json";
+        {
+            std::ofstream out(file, std::ios::binary);
+            out << R"({"version": 4, "preset": {"rules": [
+                {"id": "a", "name": "one", "address": "no slash", "send": "osc"},
+                {"id": "b", "name": "two", "address": "nor here", "send": "osc"},
+                {"id": "c", "name": "three", "address": "/fine", "send": "osc"}]}})";
+        }
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        REQUIRE(controller.importFrom(file));
+        const std::string status(controller.window().get_status());
+        INFO(status);
+        CHECK(status.rfind("2 rules will not fire until fixed. Imported", 0) == 0);
+        CHECK(controller.statusIsError());
+    }
+}
+
+TEST_CASE("changes that are not being kept are said beside SAVE for as long as it is so", "[ui]") {
+    // Said once on the status line, which the next START, preset load or remote command took: from
+    // then on nothing showed that a rig was no longer being saved.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir dir;
+    // The file SAVE and the autosave both write, with a folder where it has to be.
+    const std::filesystem::path file = takt4::settings::settingsFile();
+    std::filesystem::remove_all(file);
+    std::filesystem::create_directories(file);
+    controller.enableAutosave(file, 0.0);
+    controller.setPhraseBars(3);
+    waitUntil(controller, [&] { return controller.window().get_not_saved(); });
+    REQUIRE(controller.window().get_not_saved());
+    CHECK(std::string(controller.window().get_status()).find("Changes are not being kept") == 0);
+    controller.exportTo(dir.path() / "elsewhere.json"); // news, over it
+    CHECK(std::string(controller.window().get_status()).find("Exported") == 0);
+    CHECK(controller.window().get_not_saved());
+    CHECK_FALSE(controller.saveNow()); // nor by hand
+    CHECK(controller.window().get_not_saved());
+    std::filesystem::remove_all(file);
+    CHECK(controller.saveNow());
+    CHECK_FALSE(controller.window().get_not_saved());
+    controller.tick();
+    CHECK(std::string(controller.window().get_status()).find("Saved to") == 0);
+    std::filesystem::remove_all(file);
+}
+
+TEST_CASE("the event log is kept from the tick, beside the settings, and opened by its button",
+          "[ui]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
+    const takt4::test::TempDir dir;
+    const std::filesystem::path file = dir.path() / "takt4-events.txt";
+    const auto kept = [&file] {
+        std::ifstream in(file, std::ios::binary);
+        std::ostringstream out;
+        out << in.rdbuf();
+        return out.str();
+    };
+    takt4::settings::Settings out;
+    {
+        WindowController controller(tracker);
+        controller.keepEventLogIn(file);
+        CHECK_FALSE(controller.window().get_event_log()); // off unless it is asked for
+        controller.window().invoke_save_now();
+        CHECK_FALSE(std::filesystem::exists(file));
+
+        controller.window().invoke_event_log_toggled(true);
+        CHECK(controller.window().get_event_log());
+        controller.beginOutageOn({motuAt(0), takt4::audio::ChannelSelection::single(5)}, 100.0);
+        controller.superviseInput({}, {}, 101.1);
+        REQUIRE(waitFor([&] {
+            controller.superviseInput({}, {}, 101.1);
+            return !controller.outageAsking();
+        }));
+        controller.toggleRun();
+        const std::string text = kept();
+        INFO(text);
+        // The outage as it went, each line with its time: how it began, the try, why, and the end.
+        const std::size_t began =
+            text.find("  warning  No audio from MOTU Pro Audio. Reopening it...");
+        const std::size_t why = text.find("  Why: MOTU Pro Audio stopped sending");
+        const std::size_t tried =
+            text.find("  warning  No audio for 1 s: MOTU Pro Audio would not open");
+        const std::size_t over = text.find("  Over: No audio for 1 s");
+        const std::size_t stopped = text.find("  Stopped.");
+        CHECK(began != std::string::npos);
+        CHECK(why != std::string::npos);
+        CHECK(tried != std::string::npos);
+        CHECK(over != std::string::npos);
+        CHECK(stopped != std::string::npos);
+        CHECK(began < tried);
+        CHECK(tried < over);
+
+        std::filesystem::path opened;
+        controller.setFileOpener([&opened](const std::filesystem::path& path) {
+            opened = path;
+            return true;
+        });
+        controller.window().invoke_event_log_opened();
+        CHECK(opened == file);
+        out = controller.currentSettings();
+        CHECK(out.machine.eventLog);
+    }
+    CHECK(kept().find("takt4 closed.") != std::string::npos);
+    {
+        // The next launch goes on with it, from its first line.
+        WindowController controller(tracker, out);
+        CHECK(controller.window().get_event_log());
+        const std::size_t before = kept().size();
+        controller.keepEventLogIn(file);
+        CHECK(kept().substr(before).find(" opened.") != std::string::npos);
+        controller.window().invoke_event_log_toggled(false);
+        const std::size_t end = kept().size();
+        controller.window().invoke_save_now();
+        CHECK(kept().size() == end);
+        CHECK_FALSE(controller.currentSettings().machine.eventLog);
+    }
+}
+
+TEST_CASE("the status line opens the whole of what it says and what it said before, by a click",
+          "[ui]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
+    WindowController controller(tracker);
+    MainWindow& window = controller.window();
+    controller.exportTo(std::filesystem::path{}); // cancelled: nothing said
+    const takt4::test::TempDir dir;
+    REQUIRE(controller.exportTo(dir.path() / "one.json"));
+    REQUIRE(controller.exportTo(dir.path() / "two.json"));
+    constexpr int kWidth = 800;
+    constexpr int kHeight = 700;
+    (void)takt4::tests::render(window, kWidth, kHeight);
+    window.window().dispatch_window_active_changed_event(true);
+    REQUIRE_FALSE(window.get_messages_open());
+    clickAt(window.window(), 60.0f, static_cast<float>(kHeight - 25));
+    CHECK(window.get_messages_open());
+    // What is over the list is not in it; what came before is, with when.
+    const auto rows = window.get_status_recent();
+    REQUIRE(rows != nullptr);
+    REQUIRE(rows->row_count() >= 1);
+    const StatusEntry first = *rows->row_data(0);
+    CHECK(std::string(first.text).find("one.json") != std::string::npos);
+    CHECK(std::string(first.time).size() == 8);
+    CHECK_FALSE(first.is_error);
+    for (std::size_t i = 0; i < rows->row_count(); ++i) {
+        CHECK(std::string(rows->row_data(i)->text).find("two.json") == std::string::npos);
+    }
+
+    // Its two ticks, found as an operator would, by clicking down its left edge: each does its one
+    // thing, and the list stays open for it.
+    std::set<std::string> done;
+    window.on_event_log_toggled([&](bool on) { done.insert(on ? "log on" : "log off"); });
+    window.on_start_listening_toggled([&](bool on) { done.insert(on ? "start on" : "start off"); });
+    std::vector<int> hits;
+    for (int y = kHeight - 130; y > 200 && done.size() < 2; y -= 6) {
+        const std::size_t before = done.size();
+        clickAt(window.window(), 40.0f, static_cast<float>(y));
+        if (done.size() != before) {
+            hits.push_back(y);
+        }
+        REQUIRE(window.get_messages_open());
+    }
+    CHECK(done == std::set<std::string>{"log on", "start on"});
+    // Above the triggers row, so PANIC is never behind it.
+    CHECK(hits.front() < kHeight - 51 - 60);
+    // Escape closes it, and is not PANIC; a click outside closes it too.
+    window.window().dispatch_key_press_event(slint::SharedString(u8"\u001b"));
+    CHECK_FALSE(window.get_messages_open());
+    CHECK_FALSE(panickedNow(controller));
+    clickAt(window.window(), 60.0f, static_cast<float>(kHeight - 25));
+    REQUIRE(window.get_messages_open());
+    clickAt(window.window(), 780.0f, 100.0f);
+    CHECK_FALSE(window.get_messages_open());
 }

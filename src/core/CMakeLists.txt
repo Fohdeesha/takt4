@@ -141,6 +141,7 @@ add_library(takt4_core STATIC
   io/blob_file.hpp
   io/chars.cpp
   io/chars.hpp
+  io/event_log.cpp
   io/npy_file.cpp
   io/npy_file.hpp
   io/utf8.cpp

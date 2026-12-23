@@ -62,6 +62,8 @@ add_library(takt4_ui STATIC
   fixtures_controller.hpp
   headless.cpp
   headless.hpp
+  input_session.cpp
+  input_session.hpp
   model_rows.hpp
   native_window.cpp
   native_window.hpp
@@ -78,6 +80,8 @@ add_library(takt4_ui STATIC
   shot.cpp
   single_instance.cpp
   single_instance.hpp
+  status_line.cpp
+  status_line.hpp
   window_controller.cpp
   window_controller.hpp
   window_state.cpp

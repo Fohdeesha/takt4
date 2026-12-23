@@ -152,6 +152,8 @@ struct Command {
         /// The input stopped and started again — the outage path's own reopen, for a stream that
         /// has gone quiet or dropped out.
         Restart,
+        /// The machine looked at again for devices, as RESCAN does: answered once it has been.
+        Rescan,
         /// `text` the host, `text2` the device — by name, as the settings file keeps it.
         Device,
         /// `number` the first input, from 1; `flag` mono when given.

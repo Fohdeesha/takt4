@@ -35,6 +35,9 @@ struct InputStreamCounters {
     double sinceLastCallbackSeconds = 0.0;
     /// `CallbackClock::Reading::clockChanges`: a rate is measured afresh when this moves.
     std::uint64_t clockChanges = 0;
+    /// PortAudio's own thread for the stream has finished, on an error of the device's: nothing
+    /// more will come from this stream, whatever plays.
+    bool ended = false;
 };
 
 /// Puts `clock` into `counters` as of `nowNanos` on `CallbackClock::steadyNanos()`'s clock — how

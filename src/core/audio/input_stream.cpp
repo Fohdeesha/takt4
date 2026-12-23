@@ -262,6 +262,7 @@ InputStreamCounters InputStream::counters() const noexcept {
     c.inputOverflows = impl_->inputOverflows.load(std::memory_order_relaxed);
     c.samplesRepaired = impl_->pipeline.samplesRepaired();
     addClockReading(c, impl_->clock.read(), CallbackClock::steadyNanos());
+    c.ended = impl_->stream != nullptr && Pa_IsStreamActive(impl_->stream) == 0;
     return c;
 }
 

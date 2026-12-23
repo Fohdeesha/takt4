@@ -69,6 +69,10 @@ public:
         Verdict verdict = Verdict::Starting;
         /// How long since the last callback, while `Silent`.
         double silentForSeconds = 0.0;
+        /// The stream itself has finished (`InputStreamCounters::ended`). A loopback with nothing
+        /// playing is `Silent` and not this; one whose output was unplugged, switched off or given
+        /// another format is both, and never comes back by itself.
+        bool ended = false;
         /// The device's rate as measured over the last window, once there is a window's worth;
         /// zero before that.
         double measuredRate = 0.0;

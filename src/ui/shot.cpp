@@ -1668,6 +1668,54 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
                                                                     io::validUtf8(picked) + "."));
     }
     window->set_status_is_error(false);
+    // An input that is gone: the short of it on the status line, the whole reason under the meter,
+    // and, with `messages`, the list of what was said, opened by a click as an operator opens it.
+    const bool messages = options.state == "messages";
+    if (options.state == "no-audio" || messages) {
+        window->set_status(slint::SharedString(
+            "No audio for 64 s: Studio Interface is not there. Trying again in 16 s."));
+        window->set_status_is_error(true);
+        window->set_input_lost(true);
+        window->set_input_reading(slint::SharedString("no audio"));
+        window->set_input_trouble(slint::SharedString(
+            "The driver for Studio Interface asked to be reset, and it would not open again "
+            "(Pa_OpenStream failed: Unanticipated host error (Hardware not found)); its driver "
+            "would not start: Hardware not found"));
+        window->set_event_log(true);
+        auto said = std::make_shared<slint::VectorModel<StatusEntry>>();
+        const auto line = [&said](const char* time, const char* text, bool error) {
+            StatusEntry entry;
+            entry.time = slint::SharedString(time);
+            entry.text = slint::SharedString(text);
+            entry.is_error = error;
+            said->push_back(entry);
+        };
+        line("21:14:41", "The driver for Studio Interface asked to be reset; reopening it...",
+             false);
+        line("20:02:10",
+             "Remote, from 192.168.1.60:7001: /takt4/ctl/preset \xE2\x80\x94 2 rules will not fire "
+             "until fixed. loaded Friday: 14 rules, 3 outputs, 12 fixtures.",
+             true);
+        line("19:58:02", "Now listening to Studio Interface, In 11 + In 12.", false);
+        window->set_status_recent(said);
+    }
+    // Stopped with the input wanted not on the machine.
+    if (options.state == "input-missing") {
+        auto names = std::make_shared<slint::VectorModel<slint::SharedString>>();
+        names->push_back(slint::SharedString("Studio Interface \xE2\x80\x94 not found"));
+        window->set_devices(names);
+        window->set_device_index(0);
+        auto channels = std::make_shared<slint::VectorModel<slint::SharedString>>();
+        channels->push_back(slint::SharedString("In 11 + In 12"));
+        window->set_channels(channels);
+        window->set_channel_index(0);
+        window->set_input_missing(true);
+        window->set_status(slint::SharedString(
+            "Studio Interface is not here. Switch it on, press RESCAN, then START."));
+        window->set_status_is_error(true);
+        window->set_input_trouble(slint::SharedString(
+            "Studio Interface: its driver would not start: Hardware not found"));
+    }
     // The timing row as it was before it had beats per bar, running or not, for a before-and-after.
     if (options.state == "no-meter") {
         window->set_meter_offered(false);
@@ -1734,6 +1782,12 @@ int renderShot(const std::filesystem::path& out, const ShotOptions& options) {
     std::vector<slint::Rgb8Pixel> pixels(static_cast<std::size_t>(physicalWidth) *
                                          static_cast<std::size_t>(physicalHeight));
     (*rendered)->software().render(pixels, static_cast<std::size_t>(physicalWidth));
+    if (messages) {
+        const auto at = slint::LogicalPosition({60.0f, static_cast<float>(height) - 25.0f});
+        window->window().dispatch_pointer_press_event(at, slint::PointerEventButton::Left);
+        window->window().dispatch_pointer_release_event(at, slint::PointerEventButton::Left);
+        (*rendered)->software().render(pixels, static_cast<std::size_t>(physicalWidth));
+    }
     writeBmp(out, pixels, physicalWidth, physicalHeight);
 
     std::cout << "takt4-shot: " << physicalWidth << " x " << physicalHeight << " written to "

@@ -93,6 +93,13 @@ export struct OutputRow {
 }
 
 /// One Link peer as SHOW PEERS lists it: what the peer announces on the network.
+/// A line the status line has said, for the list behind it: when, on this computer's clock.
+export struct StatusEntry {
+  time: string,
+  text: string,
+  is-error: bool,
+}
+
 export struct LinkPeer {
   /// Where it is, as it announced itself: "192.168.1.20".
   address: string,
@@ -724,6 +731,9 @@ export component MainWindow inherits Window {
   /// Autosave is held — the settings file was written by a newer takt4, or another program held
   /// it at the start — until SAVE writes it: said beside SAVE for as long as it is.
   in property <bool> autosave-held;
+  /// Changes are not reaching the settings file — a full disk, a folder gone read-only — and are
+  /// tried again: said in the same place, for as long as it is so.
+  in property <bool> not-saved;
 
   callback rules-clicked();
   /// ABOUT in the status line: the licence, the source and the notices.
@@ -736,6 +746,22 @@ export component MainWindow inherits Window {
 
   in-out property <string> status;
   in-out property <bool> status-is-error;
+  /// The last lines it said, the newest first, listed over it when it is clicked
+  /// (`messages-opened`, which fills this).
+  in property <[StatusEntry]> status-recent;
+  callback messages-opened();
+  out property <bool> messages-open;
+  /// The status is longer than its two lines, and the rest is a click away — for a test to read.
+  out property <bool> status-cut: status-box.cut;
+  /// START pressed by takt4 itself when it opens, and what is said kept in a file: both ticked
+  /// under the messages.
+  in property <bool> start-listening;
+  callback start-listening-toggled(bool);
+  in property <bool> event-log;
+  callback event-log-toggled(bool);
+  callback event-log-opened();
+  /// The input picked is one that is not on this machine: named in its box, and not startable.
+  in property <bool> input-missing;
 
   // What this build is, kept where it cannot be scrolled or overwritten: the title bar and
   // the corner of the status bar.
@@ -1126,7 +1152,8 @@ export component MainWindow inherits Window {
                   // STOP always**: an outage on a machine whose only input is the interface that
                   // went empties the list, and greyed out STOP while it kept trying to reopen it.
                   enabled: (root.running
-                      || (root.following ? root.timing-ready : root.devices.length > 0))
+                      || (root.following ? root.timing-ready
+                        : root.devices.length > 0 && !root.input-missing))
                     && !root.run-busy;
                   font-size: 19px;
                   pad: 16px;
@@ -3129,18 +3156,172 @@ export component MainWindow inherits Window {
             padding-bottom: 9px;
             spacing: 8px;
 
-            Text {
+            // **Two lines, and the rest a click away**: the whole of what it says and what it said
+            // before, over it, with the arrow that says so. The first line is always the one kept.
+            status-box := Rectangle {
+              out property <bool> cut: status-whole.preferred-height > two-lines.preferred-height + 1px;
+              private property <color> ink: status-touch.has-hover || messages.is-open ? Wf.ink : Wf.ink2;
+              private property <bool> messages-shown: messages.is-open;
+              changed messages-shown => {
+                root.messages-open = self.messages-shown;
+              }
               horizontal-stretch: 1;
               min-width: 60px;
-              text: root.status;
-              color: root.status-is-error ? Wf.holding : Wf.ink2;
-              font-size: 13px;
-              vertical-alignment: center;
-              // Two lines before it elides; the longest messages are the ones that say what to do.
-              // The first line is always the one kept.
-              wrap: word-wrap;
-              max-lines: 2;
-              overflow: elide;
+              accessible-role: button;
+              accessible-label: "messages";
+              accessible-value: root.status;
+              accessible-expandable: true;
+              accessible-expanded: messages.is-open;
+              accessible-action-default => {
+                root.messages-opened();
+                messages.show();
+              }
+
+              status-line := Text {
+                width: parent.width - 21px;
+                height: parent.height;
+                text: root.status;
+                color: root.status-is-error ? Wf.holding : status-box.ink;
+                font-size: 13px;
+                vertical-alignment: center;
+                wrap: word-wrap;
+                max-lines: 2;
+                overflow: elide;
+              }
+              Path {
+                x: parent.width - self.width - 2px;
+                y: (parent.height - self.height) / 2;
+                width: 11px;
+                height: 7px;
+                viewbox-width: 11;
+                viewbox-height: 7;
+                commands: messages.is-open ? "M 1 1 L 5.5 5.5 L 10 1" : "M 1 6 L 5.5 1.5 L 10 6";
+                stroke: status-box.ink;
+                stroke-width: 2px;
+                stroke-line-cap: LineCap.square;
+              }
+              // How tall it would be whole, and how tall two lines are: neither is drawn.
+              status-whole := Text {
+                visible: false;
+                width: status-line.width;
+                text: root.status;
+                font-size: 13px;
+                wrap: word-wrap;
+              }
+              two-lines := Text {
+                visible: false;
+                text: "A\nA";
+                font-size: 13px;
+              }
+
+              status-sink := FocusSink { }
+              status-touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                  status-sink.take();
+                  root.messages-opened();
+                  messages.show();
+                }
+              }
+
+              messages := PopupWindow {
+                x: 0px;
+                // Above the triggers row, so PANIC is never behind it.
+                y: -self.height - 80px;
+                width: min(root.width - 32px, 720px);
+                close-policy: close-on-click-outside;
+                forward-focus: messages-keys;
+
+                // Escape closes it, and cannot reach PANIC from here: see the global messages' list.
+                messages-keys := FocusScope {
+                  key-pressed(event) => {
+                    if (event.text == Key.Escape) {
+                      messages.close();
+                    }
+                    return accept;
+                  }
+
+                  Rectangle {
+                    background: Wf.sheet;
+                    border-width: 1px;
+                    border-color: Wf.edge;
+
+                    VerticalLayout {
+                      padding: 14px;
+                      spacing: 10px;
+
+                      Text {
+                        text: root.status;
+                        color: root.status-is-error ? Wf.holding : Wf.ink;
+                        font-size: 15px;
+                        wrap: word-wrap;
+                      }
+
+                      if root.status-recent.length > 0: VerticalLayout {
+                        spacing: 4px;
+                        Text {
+                          height: 18px;
+                          text: "before that";
+                          color: Wf.ink2;
+                          font-size: 13px;
+                        }
+                        for line in root.status-recent: HorizontalLayout {
+                          spacing: 10px;
+                          Text {
+                            width: 62px;
+                            text: line.time;
+                            color: Wf.ink2;
+                            font-family: Wf.mono;
+                            font-size: 13px;
+                          }
+                          Text {
+                            horizontal-stretch: 1;
+                            text: line.text;
+                            color: line.is-error ? Wf.holding : Wf.ink;
+                            font-size: 13px;
+                            wrap: word-wrap;
+                          }
+                        }
+                      }
+
+                      Rectangle {
+                        height: 1px;
+                        background: Wf.line;
+                      }
+
+                      HorizontalLayout {
+                        height: 26px;
+                        spacing: 12px;
+                        Tick {
+                          text: "keep these in a file";
+                          checked: root.event-log;
+                          toggled(on) => {
+                            root.event-log-toggled(on);
+                          }
+                        }
+                        Btn {
+                          text: "open the file";
+                          enabled: root.event-log;
+                          height: 26px;
+                          font-size: 13px;
+                          pad: 10px;
+                          clicked => {
+                            root.event-log-opened();
+                          }
+                        }
+                      }
+                      Tick {
+                        height: 26px;
+                        text: "press start by itself when takt4 opens";
+                        checked: root.start-listening;
+                        toggled(on) => {
+                          root.start-listening-toggled(on);
+                        }
+                      }
+                    }
+                  }
+                }
+              }
             }
 
             Text {
@@ -3157,16 +3338,16 @@ export component MainWindow inherits Window {
             // where the status line's notice of it at the start had long been replaced.
             // Two short lines rather than one long one, which pushed the status's second line
             // off the bar — and saying what turns it back on, which it did not.
-            if root.autosave-held: VerticalLayout {
+            if root.autosave-held || root.not-saved: VerticalLayout {
               alignment: center;
               horizontal-stretch: 0;
               Text {
-                text: "autosave off";
+                text: root.not-saved ? "not saved" : "autosave off";
                 color: Wf.holding;
                 font-size: 12px;
               }
               Text {
-                text: "until save";
+                text: root.not-saved ? "still trying" : "until save";
                 color: Wf.holding;
                 font-size: 12px;
               }

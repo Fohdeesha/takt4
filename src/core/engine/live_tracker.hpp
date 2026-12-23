@@ -198,7 +198,15 @@ public:
     bool running() const noexcept { return stream_ != nullptr; }
 
     /// A driver did not answer a call in its time and has not answered since. See the class.
-    bool stuck() const { return thread_.stuck(); }
+    ///
+    /// **One nobody asks after any more counts too**: an open STOP gave up on, or a look at the
+    /// devices an outage had begun, is timed here from when it was begun. Dropped and forgotten, a
+    /// driver that never came back from one was never called stuck, and every START after it queued
+    /// behind it and held the window for the whole of `Limits::open`.
+    bool stuck() const;
+    /// The driver is still over an open or a look at the devices that whoever began it has moved on
+    /// from. `start` and `beginStart` refuse meanwhile, rather than wait their turn behind it.
+    bool busy() const;
     /// What it was asked — "stop", "open", "rescan" — or empty.
     std::string stuckOn() const { return thread_.stuckOn(); }
 
@@ -242,6 +250,8 @@ private:
     void initialise();
     /// Throws `audio::DriverNotAnswering` while a driver holds the audio thread.
     void refuseWhileStuck(const char* asked) const;
+    /// And while it is `busy`.
+    void refuseWhileBusy(const char* asked) const;
     /// Where the audio thread puts a stream it has opened and started, for a caller that may have
     /// stopped waiting for it by then — which the job finds out there, under the same lock.
     struct OpenSlot;
@@ -292,6 +302,12 @@ private:
     std::unique_ptr<Opening> opening_;
     audio::AudioThread::Ticket rescanning_;
     std::chrono::steady_clock::time_point rescanBegan_;
+    /// What `stop` gave up on and the driver has not finished: see `stuck`.
+    struct Dropped {
+        audio::AudioThread::Ticket ticket;
+        std::chrono::steady_clock::time_point until;
+    };
+    mutable std::vector<Dropped> dropped_;
     std::optional<Running> current_;
     /// Bar lengths asked for while a run was going, for the next one: see `setMeters`.
     std::optional<std::array<std::uint8_t, 4>> nextMeters_;

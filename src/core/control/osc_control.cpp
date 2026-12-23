@@ -322,10 +322,12 @@ bool OscControl::handleRemote(const OscView& message, const remote::Endpoint& fr
     using Kind = remote::Command::Kind;
     bool known = true;
     bool wellFormed = true;
-    if (verb == "audio/start" || verb == "audio/stop" || verb == "audio/restart") {
-        command.kind = verb == "audio/start"  ? Kind::Start
-                       : verb == "audio/stop" ? Kind::Stop
-                                              : Kind::Restart;
+    if (verb == "audio/start" || verb == "audio/stop" || verb == "audio/restart" ||
+        verb == "audio/rescan") {
+        command.kind = verb == "audio/start"     ? Kind::Start
+                       : verb == "audio/stop"    ? Kind::Stop
+                       : verb == "audio/restart" ? Kind::Restart
+                                                 : Kind::Rescan;
         wellFormed = count <= 1;
         numbered(0);
         if (released) {

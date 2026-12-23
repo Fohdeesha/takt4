@@ -125,6 +125,13 @@ struct MachineSettings {
     std::string proLinkInterfaceMac;
     std::string proLinkInterfaceName;
 
+    /// START pressed by takt4 itself when it opens, for a computer that restarts with nobody at it:
+    /// on the input saved here and no other, waited for when it is not there, or on the source
+    /// followed. **Off unless asked for.**
+    bool startListening = false;
+    /// What the window says is kept in a text file as well (`io::EventLog`). Off unless asked for.
+    bool eventLog = false;
+
     /// The main window's Inputs and Outputs folded down to their headings, as they were left.
     /// Machine-local: how much of the
     /// window a desk's screen has room for is that desk's business, not the music's. Inputs —
@@ -372,8 +379,9 @@ struct Loaded {
 /// more whenever a key or a name is added** that an older takt4 would lose or not read: a field,
 /// or a trigger, effect, role or kind spelled in the file. 4 since 1.8.0's `phraseBars` and
 /// `ruleRemoteFolded`, which went out as 3 — so a 1.7 takt4 took such a file for its own, and
-/// its save left them out. The keys of each format are pinned in a test (settings_test.cpp).
-inline constexpr int kFormatVersion = 4;
+/// its save left them out. 5 since `startListening` and `eventLog`. The keys of each format are
+/// pinned in a test (settings_test.cpp).
+inline constexpr int kFormatVersion = 5;
 
 /// `load`, saying what happened. Never throws.
 Loaded loadChecked(const std::filesystem::path& path);

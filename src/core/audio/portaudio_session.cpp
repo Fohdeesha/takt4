@@ -16,7 +16,7 @@ void scanAsioFirst() {
         return;
     }
     // No ASIO wanted is no scan, and so no problem left over from the last one.
-    useAsioScan(asioWanted() ? scanAsio() : AsioScan{});
+    useAsioScan(asioWanted() ? withLastGood(scanAsio(), asioScanInUse()) : AsioScan{});
 }
 
 } // namespace

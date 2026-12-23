@@ -26,6 +26,13 @@
 #      drivers from a process of its own and hands the answers over, so that a driver which
 #      falls over as it is released — the MOTU's does, now and then — takes that process with
 #      it rather than takt4 (src/core/audio/asio_scan.hpp).
+#   6. A driver that will not start **says why**: the words it leaves in ASIODriverInfo are the
+#      error's text, where upstream had one sentence for every driver, and a driver left out of
+#      the list is named, with its reason (PaAsio_Takt4_SetRefused).
+#   7. A stream whose caller names no latency opens with **the buffer the interface is set to
+#      now**. Upstream works it out from a latency in seconds, which takt4 had from the last
+#      listing: an operator who raised the buffer to cure dropouts got the old size back, and at
+#      another rate the same seconds came to twice the frames.
 #
 # Written like the asiolist.cpp patch in asiosdk.cmake: the vendored file is never touched,
 # the patched copy goes to the build tree, and every edit is an exact-text replacement that
@@ -71,7 +78,49 @@ static volatile double takt4_clockedRate_ = 0.;
 /* takt4: what each driver would say, from a scan made in another process; null to ask them. */
 #include \"asio_probe.h\"
 static PaAsioTakt4Probe takt4_probe_ = 0;
+static PaAsioTakt4Refused takt4_refused_ = 0;
 ")
+
+takt4_patch_pa_asio("the driver's own words for why it would not start"
+"    if( (asioError = ASIOInit( &driverInfo->asioDriverInfo )) != ASE_OK )
+    {
+        result = paUnanticipatedHostError;
+        PA_ASIO_SET_LAST_ASIO_ERROR( asioError );"
+"    if( (asioError = ASIOInit( &driverInfo->asioDriverInfo )) != ASE_OK )
+    {
+        result = paUnanticipatedHostError;
+        /* takt4: the driver's own words, where it left any. */
+        driverInfo->asioDriverInfo.errorMessage[ sizeof(driverInfo->asioDriverInfo.errorMessage) - 1 ] = 0;
+        if( driverInfo->asioDriverInfo.errorMessage[0] != 0 )
+            PaUtil_SetLastHostErrorInfo( paASIO, asioError, driverInfo->asioDriverInfo.errorMessage );
+        else
+            PA_ASIO_SET_LAST_ASIO_ERROR( asioError );")
+
+takt4_patch_pa_asio("name a driver that is left out"
+"                else
+                {
+                    PA_DEBUG((\"Skipping ASIO device:%s\\n\",names[i]));
+                    continue;"
+"                else
+                {
+                    PA_DEBUG((\"Skipping ASIO device:%s\\n\",names[i]));
+                    /* takt4: and said, with why. */
+                    if( takt4_refused_ )
+                    {
+                        const PaHostErrorInfo *why = Pa_GetLastHostErrorInfo();
+                        takt4_refused_( names[i], why && why->errorText ? why->errorText : \"\" );
+                    }
+                    continue;")
+
+takt4_patch_pa_asio("the buffer the interface is set to"
+"        framesPerHostBuffer = SelectHostBufferSize( targetBufferingLatencyFrames,
+                framesPerBuffer, driverInfo );"
+"        framesPerHostBuffer = SelectHostBufferSize( targetBufferingLatencyFrames,
+                framesPerBuffer, driverInfo );
+        /* takt4: a caller that names no latency gets the size the interface is set to. */
+        if( inputParameters && !outputParameters )
+            framesPerHostBuffer = PaAsio_Takt4_HostBuffer( inputParameters->suggestedLatency,
+                    framesPerHostBuffer, driverInfo->bufferPreferredSize );")
 
 takt4_patch_pa_asio("describe a driver without loading it"
 "    asioDeviceInfo->asioChannelInfos = 0; /* we check this below to handle error cleanup */
@@ -144,11 +193,32 @@ takt4_patch_pa_asio("the current rate as the default rate"
         }
         for( int j=0; !foundDefaultSampleRate && j < PA_DEFAULTSAMPLERATESEARCHORDER_COUNT_; ++j )")
 
+takt4_patch_pa_asio("the interface's own rate first"
+"    // check that the device supports the requested sample rate
+
+    asioError = ASIOCanSampleRate( sampleRate );"
+"    /* takt4: never move a shared interface's clock. Refused, with the rate it is running at
+       left for PaAsio_Takt4_ClockedRate, so the caller can open again at that rate. **Asked
+       first**: a driver that takes only the rate it runs at — clocked from outside, or a network
+       card at a fixed rate — says no to the question below, and its own rate was never read. */
+    {
+        ASIOSampleRate runningAt = 0.;
+        if( ASIOGetSampleRate( &runningAt ) == ASE_OK && runningAt > 0. && runningAt != sampleRate )
+        {
+            takt4_clockedRate_ = runningAt;
+            result = paInvalidSampleRate;
+            goto error;
+        }
+    }
+
+    // check that the device supports the requested sample rate
+
+    asioError = ASIOCanSampleRate( sampleRate );")
+
 takt4_patch_pa_asio("never re-clock the interface"
 "    if (oldRate != sampleRate){
         /* Set sample rate */"
-"    /* takt4: never move a shared interface's clock. Refused, with the rate it is running at
-       left for PaAsio_Takt4_ClockedRate, so the caller can open again at that rate. */
+"    /* takt4: and refused here too, for a rate that moved between the two looks. */
     if (oldRate != sampleRate){
         takt4_clockedRate_ = oldRate;
         result = paInvalidSampleRate;
@@ -208,6 +278,17 @@ extern \"C\" void PaAsio_Takt4_ForgetClockedRate( void )
 extern \"C\" void PaAsio_Takt4_SetProbe( PaAsioTakt4Probe probe )
 {
     takt4_probe_ = probe;
+}
+
+extern \"C\" void PaAsio_Takt4_SetRefused( PaAsioTakt4Refused refused )
+{
+    takt4_refused_ = refused;
+}
+
+extern \"C\" unsigned long PaAsio_Takt4_HostBuffer( double suggestedLatency, unsigned long chosen,
+        long preferred )
+{
+    return suggestedLatency <= 0. && preferred > 0 ? (unsigned long)preferred : chosen;
 }
 ")
 

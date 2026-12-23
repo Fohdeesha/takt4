@@ -24,10 +24,12 @@
 #endif
 #include <windows.h>
 // After windows.h, which it needs.
-#include <tlhelp32.h>
+#include "core/audio/asio_probe.h"
 
 #include <pa_asio.h>
 #include <portaudio.h>
+
+#include <tlhelp32.h>
 #endif
 
 using takt4::audio::AsioScan;
@@ -56,6 +58,8 @@ AsioScan sample() {
     AsioScannedDevice empty;
     empty.name = "An output-only driver";
     scan.devices.push_back(empty);
+    scan.refused.push_back({"A driver with\ttabs", "Hardware not found\nis it switched on?"});
+    scan.refused.push_back({"One that says nothing", ""});
     return scan;
 }
 
@@ -67,6 +71,7 @@ TEST_CASE("an ASIO scan reads back exactly what was written and nothing cut shor
     const AsioScan read = takt4::audio::readAsioScan(text);
     CHECK(read.problem.empty());
     CHECK(read.devices == written.devices);
+    CHECK(read.refused == written.refused);
 
     // A scanning process that falls over part way leaves a text cut short somewhere. Every
     // cut is a scan that did not finish — never a shorter list taken for the whole one.
@@ -88,11 +93,75 @@ TEST_CASE("an ASIO scan reads back exactly what was written and nothing cut shor
     CHECK(reported.devices.empty());
 }
 
+TEST_CASE("an ASIO scan that fails leaves the drivers of the last good one listed", "[audio]") {
+    // One driver that hangs, or falls over twice, emptied the list, and an interface that had gone
+    // quiet for a moment could not be reopened until every driver on the machine answered.
+    const AsioScan good = sample();
+    AsioScan failed;
+    failed.problem = "An ASIO driver did not answer within 20 seconds";
+    const AsioScan kept = takt4::audio::withLastGood(failed, good);
+    CHECK(kept.devices == good.devices);
+    CHECK(kept.refused == good.refused);
+    CHECK(kept.problem == failed.problem);
+    // And through a second failure, whose own reason is the one said.
+    AsioScan again;
+    again.problem = "takt4 could not start its ASIO scan";
+    const AsioScan still = takt4::audio::withLastGood(again, kept);
+    CHECK(still.devices == good.devices);
+    CHECK(still.problem == again.problem);
+    // One that finishes is the list, however short: a driver that has gone is not kept.
+    const AsioScan finished = takt4::audio::withLastGood(AsioScan{}, still);
+    CHECK(finished.devices.empty());
+    CHECK(finished.refused.empty());
+    CHECK(finished.problem.empty());
+
+    // What the window is told of each.
+    const AsioScan before = takt4::audio::asioScanInUse();
+    takt4::audio::useAsioScan(kept);
+    CHECK(takt4::audio::asioScanProblem() ==
+          "An ASIO driver did not answer within 20 seconds, so the ASIO devices are the ones "
+          "found before. Press RESCAN to try again.");
+    CHECK(takt4::audio::asioScanCause() == failed.problem);
+    CHECK(takt4::audio::asioRefusal("A driver with\ttabs") ==
+          "its driver would not start: Hardware not found\nis it switched on?");
+    CHECK(takt4::audio::asioRefusal("One that says nothing") == "its driver would not start");
+    CHECK(takt4::audio::asioRefusal("MOTU Pro Audio").empty());
+    takt4::audio::useAsioScan(failed);
+    CHECK(takt4::audio::asioScanProblem() ==
+          "An ASIO driver did not answer within 20 seconds, so ASIO devices are not listed. Press "
+          "RESCAN to try again.");
+    takt4::audio::useAsioScan(before);
+}
+
 #if defined(_WIN32)
 
 namespace {
 
 using takt4::test::ScopedVariable;
+
+} // namespace
+
+TEST_CASE("an input opened with no latency named takes the buffer the interface is set to",
+          "[audio]") {
+    // Frames PortAudio chose from the latency of the last listing, and the size the interface is
+    // set to by the time it is reopened: the operator raised the buffer in its control panel, or
+    // lowered it, or the same seconds came to twice the frames at another rate.
+    struct Row {
+        unsigned long chosen;
+        long now;
+    };
+    for (const Row row : {Row{1024, 256}, Row{128, 1024}, Row{1024, 512}, Row{2048, 512}}) {
+        INFO("chosen " << row.chosen << ", set to " << row.now);
+        CHECK(PaAsio_Takt4_HostBuffer(0.0, row.chosen, row.now) ==
+              static_cast<unsigned long>(row.now));
+        // A latency somebody named is theirs.
+        CHECK(PaAsio_Takt4_HostBuffer(0.02, row.chosen, row.now) == row.chosen);
+    }
+    // A driver that says nothing about its size leaves the choice where it was.
+    CHECK(PaAsio_Takt4_HostBuffer(0.0, 512, 0) == 512);
+}
+
+namespace {
 
 /// The DLL of every ASIO driver installed, from where the ASIO SDK looks them up: each driver
 /// under HKLM\SOFTWARE\ASIO names a COM class, whose InprocServer32 is the file.
@@ -226,7 +295,7 @@ TEST_CASE("an ASIO driver that never answers is given up on in time", "[audio]")
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
     INFO("the problem: " << scan.problem << "; took " << took << " s");
     CHECK(scan.devices.empty());
-    CHECK(scan.problem.find("did not answer within 2 seconds") != std::string::npos);
+    CHECK(scan.problem == "An ASIO driver did not answer within 2 seconds");
     // Asked once: a driver that hung will hang again, and each try costs the whole limit.
     CHECK(took >= 2.0);
     CHECK(took < 3.5);

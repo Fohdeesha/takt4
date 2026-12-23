@@ -16,7 +16,13 @@ void setupInputParameters(PaStreamParameters& params, HostStreamInfo& info,
     params.device = device.index;
     params.channelCount = channelCount;
     params.sampleFormat = paFloat32;
-    params.suggestedLatency = suggestedLatency < 0.0 ? device.defaultLowInputLatency : suggestedLatency;
+    // **None named, to an ASIO interface**: it opens with the buffer it is set to now, which the
+    // patched host reads from the driver (cmake/pa_asio_patch.cmake). The device's own default is
+    // a listing old, in seconds — the size before the operator changed it, or twice that at
+    // another rate.
+    params.suggestedLatency = suggestedLatency >= 0.0               ? suggestedLatency
+                              : device.hostApi == HostApiKind::Asio ? 0.0
+                                                                    : device.defaultLowInputLatency;
     params.hostApiSpecificStreamInfo = nullptr;
     info.pointer = nullptr;
 

@@ -227,6 +227,17 @@ std::vector<AsioScannedDevice> asioDevicesHere() {
     return devices;
 }
 
+/// The drivers this process's PortAudio left out, as it named them.
+std::vector<AsioRefusal>& refusedHere() {
+    static std::vector<AsioRefusal> refused;
+    return refused;
+}
+
+void noteRefused(const char* driverName, const char* reason) {
+    refusedHere().push_back(
+        AsioRefusal{driverName != nullptr ? driverName : "", reason != nullptr ? reason : ""});
+}
+
 /// The scanning process's answer, written to the pipe the asking process reads.
 void answer(const AsioScan& scan) {
     const std::string text = writeAsioScan(scan);
@@ -292,9 +303,11 @@ void benchSwitch() {
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
     benchSwitch();
     AsioScan scan;
+    PaAsio_Takt4_SetRefused(&noteRefused);
     const PaError error = Pa_Initialize();
     if (error == paNoError) {
         scan.devices = asioDevicesHere();
+        scan.refused = refusedHere();
     } else {
         scan.problem = std::string("PortAudio would not start: ") + Pa_GetErrorText(error);
     }
@@ -484,6 +497,12 @@ std::string writeAsioScan(const AsioScan& scan) {
             out += '\n';
         }
     }
+    for (const AsioRefusal& refusal : scan.refused) {
+        out += "refused";
+        appendField(out, refusal.name);
+        appendField(out, refusal.reason);
+        out += '\n';
+    }
     out += kEnd;
     out += '\n';
     return out;
@@ -536,6 +555,8 @@ AsioScan readAsioScan(std::string_view text) {
                  number(f[5], device->defaultHighOutputLatency);
         } else if (kind == "name" && f.size() == 2 && device != nullptr) {
             device->channelNames.push_back(unescape(f[1]));
+        } else if (kind == "refused" && f.size() == 3) {
+            scan.refused.push_back(AsioRefusal{unescape(f[1]), unescape(f[2])});
         } else {
             ok = false;
         }
@@ -563,36 +584,43 @@ AsioScan scanAsio(std::chrono::milliseconds limit) {
         attempt = scanOnce(limit);
     }
     switch (attempt.outcome) {
-    // Each short enough for the window's two-line status bar at its narrowest, the last
-    // sentence — what to do — included.
+    // Each short enough for the window's two-line status bar at its narrowest, with what
+    // `asioScanProblem` adds to it.
     case Outcome::Finished:
         scan = std::move(attempt.scan);
-        if (!scan.problem.empty()) {
-            scan.problem =
-                "ASIO devices are not listed: " + scan.problem + ". Press RESCAN to try again.";
-        }
         break;
     case Outcome::FellOver:
-        scan.problem = "An ASIO driver fell over twice while being asked what it is (" +
-                       hex(attempt.exitCode) +
-                       "), so ASIO devices are not listed; takt4 is unaffected. Press RESCAN "
-                       "to try again.";
+        scan.problem =
+            "An ASIO driver fell over twice when asked what it is (" + hex(attempt.exitCode) + ")";
         break;
     case Outcome::TimedOut:
         scan.problem = "An ASIO driver did not answer within " +
-                       std::to_string(limit.count() / 1000) +
-                       " seconds, so ASIO devices are not listed. Press RESCAN to try again.";
+                       std::to_string(limit.count() / 1000) + " seconds";
         break;
     case Outcome::NotStarted:
         scan.problem = "takt4 could not start its ASIO scan (Windows error " +
-                       std::to_string(attempt.error) +
-                       "), so ASIO devices are not listed. Press RESCAN to try again.";
+                       std::to_string(attempt.error) + ")";
         break;
     }
 #else
     (void)limit;
 #endif
     return scan;
+}
+
+AsioScan withLastGood(AsioScan scan, const AsioScan& last) {
+    if (scan.problem.empty()) {
+        return scan;
+    }
+    AsioScan kept = last;
+    kept.problem = std::move(scan.problem);
+    return kept;
+}
+
+AsioScan asioScanInUse() {
+    Handed& state = handed();
+    const std::lock_guard lock(state.mutex);
+    return state.scan;
 }
 
 void useAsioScan(AsioScan scan) {
@@ -616,7 +644,31 @@ void useAsioScan(AsioScan scan) {
 std::string asioScanProblem() {
     Handed& state = handed();
     const std::lock_guard lock(state.mutex);
+    if (state.scan.problem.empty()) {
+        return {};
+    }
+    return state.scan.problem +
+           (state.scan.devices.empty() ? ", so ASIO devices are not listed."
+                                       : ", so the ASIO devices are the ones found before.") +
+           " Press RESCAN to try again.";
+}
+
+std::string asioScanCause() {
+    Handed& state = handed();
+    const std::lock_guard lock(state.mutex);
     return state.scan.problem;
+}
+
+std::string asioRefusal(std::string_view name) {
+    Handed& state = handed();
+    const std::lock_guard lock(state.mutex);
+    for (const AsioRefusal& refusal : state.scan.refused) {
+        if (refusal.name == name) {
+            return "its driver would not start" +
+                   (refusal.reason.empty() ? std::string{} : ": " + refusal.reason);
+        }
+    }
+    return {};
 }
 
 bool asioWanted() {

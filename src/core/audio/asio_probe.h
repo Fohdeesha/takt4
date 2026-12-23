@@ -33,6 +33,17 @@ typedef int (*PaAsioTakt4Probe)(const char* driverName, PaAsioTakt4Device* devic
 /* Set before Pa_Initialize. Null — the default — has PortAudio load each driver itself. */
 void PaAsio_Takt4_SetProbe(PaAsioTakt4Probe probe);
 
+/* Told of each driver PortAudio asked and left out, with why: the driver's own words where it
+   gave any. Set before Pa_Initialize, by the process that scans; null is nobody. */
+typedef void (*PaAsioTakt4Refused)(const char* driverName, const char* reason);
+void PaAsio_Takt4_SetRefused(PaAsioTakt4Refused refused);
+
+/* The buffer to open an input with, in frames: the size the interface is set to now
+   (`preferred`) when the caller names no latency, and otherwise what PortAudio chose for the
+   latency it named (`chosen`). */
+unsigned long PaAsio_Takt4_HostBuffer(double suggestedLatency, unsigned long chosen,
+                                      long preferred);
+
 #ifdef __cplusplus
 }
 #endif

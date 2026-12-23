@@ -46,12 +46,28 @@ struct AsioScannedDevice {
     bool operator==(const AsioScannedDevice&) const = default;
 };
 
+/// A driver that is installed and would not start, in its own words where it gave any.
+struct AsioRefusal {
+    std::string name;
+    std::string reason;
+
+    bool operator==(const AsioRefusal&) const = default;
+};
+
 struct AsioScan {
     std::vector<AsioScannedDevice> devices;
-    /// Empty when the scan finished. Otherwise why it did not, as a sentence for the status
-    /// line — and then `devices` is empty, and no ASIO device is offered.
+    std::vector<AsioRefusal> refused;
+    /// Empty when the scan finished. Otherwise why it did not, without a full stop: "An ASIO driver
+    /// did not answer within 20 seconds" — and then `devices` is empty, or the last good scan's
+    /// (`withLastGood`).
     std::string problem;
 };
+
+/// `scan` as it is when it finished; otherwise the answers of `last` — the last one handed to
+/// PortAudio — with why this one failed. **A driver nobody heard from is where it was**: one
+/// that hangs, or falls over twice, used to empty the whole list, and a healthy interface that had
+/// gone quiet for a moment could not even be tried until every driver on the machine answered.
+AsioScan withLastGood(AsioScan scan, const AsioScan& last);
 
 /// The last argument of the command line that makes a takt4 executable scan instead of
 /// starting. Every executable that links PortAudio answers it, before `main`.
@@ -73,9 +89,17 @@ AsioScan readAsioScan(std::string_view text);
 /// Has the next `Pa_Initialize` take its ASIO devices from `scan` instead of loading drivers.
 /// `PortAudioSession` calls it with a fresh scan before each initialise that builds the table.
 void useAsioScan(AsioScan scan);
+/// What it was last given.
+AsioScan asioScanInUse();
 
-/// Why the last scan left the ASIO devices out; empty when it did not, or when there was none.
+/// Why the last scan failed, and what that means for the list, as sentences for the status line;
+/// empty when it did not, or when there was none.
 std::string asioScanProblem();
+/// The first half of that: why, for a sentence of the caller's own.
+std::string asioScanCause();
+/// Why the driver called `name` was left out of the last scan — "it would not start", and its own
+/// words for why — or empty when it was not.
+std::string asioRefusal(std::string_view name);
 
 /// Whether this process lists ASIO devices at all: a platform that has ASIO, and no
 /// TAKT4_NO_ASIO in the environment (the test binaries set it; cmake/pa_asio_patch.cmake).

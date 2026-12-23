@@ -22,6 +22,13 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 3. Under **outputs**, tick **Link**, or click **add output** and pick its **protocol**: OSC, MIDI, MIDI clock or Art-Net (DMX)
 4. (optional) In the **triggers** row, click **add a rule**. Pick a ready-made set from **select a preset**, or build your own.
 
+## If the audio stops
+
+- takt4 keeps trying the input until it's back, then carries on by itself. The reason is under the input meter
+- Interface switched on after takt4? It gets found within half a minute, or press **rescan**
+- Click the message at the bottom left for the whole of it and the last few before it
+- In there too: **keep these in a file** (a log, `takt4-events.txt` next to `settings.json`), and **press start by itself when takt4 opens**, for a computer that restarts with nobody at it. It only ever starts on your saved input, or the source you follow
+
 ## If the beat is wrong (rare)
 
 - BPM correct, but start of the count/downbeat isn't: press **downbeat** (or **D**) on the one
@@ -213,6 +220,7 @@ address                         send                                 does
 /takt4/ctl/audio/start          nothing                              start
 /takt4/ctl/audio/stop           nothing                              stop
 /takt4/ctl/audio/restart        nothing                              reopen the audio input
+/takt4/ctl/audio/rescan         nothing                              look for audio and MIDI devices again *
 /takt4/ctl/audio/device         host, device                         pick the input, named as audio/devices lists it *
 /takt4/ctl/audio/channel        input (from 1), mono (1 or 0)        pick the channel. Stereo pairs start on an odd input *
 /takt4/ctl/source               audio, link, midi-clock or prolink   where the beats come from *
@@ -228,6 +236,7 @@ address                         send                                 does
 - Add a request number (one more int) to any of these, questions included, and you get `/takt4/reply` back: the number, `ok` or `refused`, and a note. For **output/add** the note is the new output's id. On **audio/channel**, send mono before the number
 - Without a request number you only hear back on a refusal: `/takt4/status/refused`, with the address and why
 - Refused while a dialog is open in takt4, during a start or stop, or when it just can't be done
+- **audio/start** is refused while your saved input is missing: send **audio/rescan** once it's on, or pick another with **audio/device**
 - Restarting takt4 from a script: close the running one first, since a second launch only brings it to the front. Set `TAKT4_NO_CRASH_DIALOG=1` so a crash exits instead of waiting on a dialog
 
 ## Saving

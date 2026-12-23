@@ -171,6 +171,28 @@ TEST_CASE("an input whose callbacks stop reads silent after half a second of non
     CHECK_FALSE(alarm);
 }
 
+TEST_CASE("a stream that has ended says so, whether or not it ever sent anything",
+          "[audio][watchdog]") {
+    // A loopback with nothing playing sends nothing, and so does one whose output was unplugged:
+    // the only difference is that the second's stream is over.
+    InputWatchdog watchdog;
+    watchdog.reset(48000.0, 10.0);
+    InputStreamCounters counters;
+    CHECK_FALSE(watchdog.observe(counters, 13.0).ended);
+    counters.ended = true;
+    InputWatchdog::Reading reading = watchdog.observe(counters, 13.0);
+    CHECK(reading.ended);
+    CHECK(reading.verdict == Verdict::Silent);
+    counters.callbacks = 4;
+    counters.sinceLastCallbackSeconds = 1.0;
+    reading = watchdog.observe(counters, 14.0);
+    CHECK(reading.ended);
+    CHECK(reading.verdict == Verdict::Silent);
+    // Not yet silent for long enough to act on, but over.
+    counters.sinceLastCallbackSeconds = 0.1;
+    CHECK(watchdog.observe(counters, 14.1).ended);
+}
+
 TEST_CASE("dropouts the driver recovers from are not a new clock", "[audio][watchdog]") {
     // The failure this watchdog's first version had: frames missing from the rate window read
     // as a slower clock, so a hiccup of a few hundred milliseconds — one that never became

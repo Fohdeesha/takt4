@@ -56,6 +56,7 @@ add_executable(takt4_tests
   features/intensity_test.cpp
   io/blob_file_test.cpp
   io/chars_test.cpp
+  io/event_log_test.cpp
   io/npy_file_test.cpp
   io/utf8_test.cpp
   io/wav_file_test.cpp
@@ -281,6 +282,7 @@ if(TAKT4_BUILD_UI)
     ui/file_dialog_test.cpp
     ui/fixtures_test.cpp
     ui/import_test.cpp
+    ui/input_session_test.cpp
     ui/main.cpp
     ui/keys.hpp
     ui/real_window.hpp
@@ -290,6 +292,7 @@ if(TAKT4_BUILD_UI)
     ui/rule_text_test.cpp
     ui/rules_test.cpp
     ui/shot.hpp
+    ui/status_line_test.cpp
     ui/widget_test.cpp
     ui/window_test.cpp
     support/crt_dialogs.cpp

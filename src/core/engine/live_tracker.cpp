@@ -93,6 +93,31 @@ void LiveTracker::refuseWhileStuck(const char* asked) const {
     }
 }
 
+bool LiveTracker::busy() const {
+    std::erase_if(dropped_, [](const Dropped& job) { return job.ticket.done(); });
+    return !dropped_.empty();
+}
+
+bool LiveTracker::stuck() const {
+    if (busy()) {
+        const auto now = std::chrono::steady_clock::now();
+        for (Dropped& job : dropped_) {
+            if (now >= job.until) {
+                job.ticket.abandon();
+            }
+        }
+    }
+    return thread_.stuck();
+}
+
+void LiveTracker::refuseWhileBusy(const char* asked) const {
+    refuseWhileStuck(asked);
+    if (busy()) {
+        throw audio::DriverNotAnswering("the audio driver is still busy with what it was asked "
+                                        "before; try again in a moment");
+    }
+}
+
 std::vector<audio::InputDevice> LiveTracker::devices() const {
     // A heap copy for the job to fill: one that outlives its time goes on running after this has
     // returned, and must not be writing into a list on a stack that is gone.
@@ -100,7 +125,7 @@ std::vector<audio::InputDevice> LiveTracker::devices() const {
     bool answered = false;
     bool none = false;
     // A rescan going on has the thread, and the question would wait behind it.
-    const bool rescanning = rescanning_ && !rescanning_.done();
+    const bool rescanning = (rescanning_ && !rescanning_.done()) || busy();
     if (!thread_.stuck() && !rescanning) {
         try {
             answered = thread_.run(
@@ -269,7 +294,7 @@ void LiveTracker::giveUp(OpenSlot& slot) noexcept {
 void LiveTracker::start(const audio::InputDevice& device,
                         const audio::ChannelSelection& selection) {
     stop();
-    refuseWhileStuck("open an input");
+    refuseWhileBusy("open an input");
     readyForRun();
     auto slot = std::make_shared<OpenSlot>();
     bool opened = false;
@@ -295,7 +320,7 @@ void LiveTracker::start(const audio::InputDevice& device,
 void LiveTracker::beginStart(const audio::InputDevice& device,
                              const audio::ChannelSelection& selection) {
     stop();
-    refuseWhileStuck("open an input");
+    refuseWhileBusy("open an input");
     readyForRun();
     auto opening = std::make_unique<Opening>();
     opening->slot = std::make_shared<OpenSlot>();
@@ -355,7 +380,7 @@ bool LiveTracker::beginRescan() {
     if (rescanning_ && rescanning_.done()) {
         rescanning_ = {}; // one nobody asked after — the outage it was for has ended
     }
-    if (stream_ || opening_ || rescanning_) {
+    if (stream_ || opening_ || rescanning_ || busy()) {
         return false;
     }
     refuseWhileStuck("look for devices again");
@@ -397,9 +422,14 @@ LiveTracker::Progress LiveTracker::pollRescan(std::string& error) {
 
 void LiveTracker::stop() noexcept {
     if (opening_) {
-        // An open nobody will now ask after: whatever it opens is closed where it was made.
+        // An open nobody will now ask after: whatever it opens is closed where it was made. Its
+        // job is kept until the driver has finished with it (`stuck`).
         giveUp(*opening_->slot);
+        dropped_.push_back(Dropped{std::move(opening_->ticket), opening_->began + limits_.open});
         opening_.reset();
+    }
+    if (rescanning_) {
+        dropped_.push_back(Dropped{std::exchange(rescanning_, {}), rescanBegan_ + limits_.rescan});
     }
     if (stream_) {
         // **Off the engine first, on this thread**: no PortAudio call, and a callback's length at

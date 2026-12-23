@@ -8,6 +8,7 @@
 #include "core/control/osc_control.hpp"
 #include "core/engine/beat_source.hpp"
 #include "core/engine/live_tracker.hpp"
+#include "core/io/event_log.hpp"
 #include "core/midi/midi_input_hub.hpp"
 #include "core/output/link_peers.hpp"
 #include "core/output/output_runner.hpp"
@@ -24,8 +25,10 @@
 #include "ui/delete_guard.hpp"
 #include "ui/file_dialog.hpp"
 #include "ui/fixtures_controller.hpp"
+#include "ui/input_session.hpp"
 #include "ui/model_rows.hpp"
 #include "ui/rules_controller.hpp"
+#include "ui/status_line.hpp"
 #include "ui/window_state.hpp"
 
 #include "main_window.h" // generated from main_window.slint
@@ -167,13 +170,34 @@ public:
     void rescanDevices();
     /// A RESCAN is going on.
     bool rescanning() const noexcept { return rescanKeep_.has_value(); }
-    /// A restart's reopen is with the driver (`restarting_`).
-    bool restarting() const noexcept { return restarting_.has_value(); }
+    /// **The input wanted is not on this machine**, and nobody has picked another: the interface
+    /// was off when takt4 started, or went away. It is what is saved, and what is looked for.
+    bool inputMissing() const noexcept { return deviceFallback_ && !deviceChosen_; }
+    /// While stopped with the input missing, the machine looked at again every `kLookSeconds`,
+    /// without a word until it is found — an interface switched on after takt4 was never listed
+    /// until somebody pressed RESCAN. Asked at every redraw; public so a test can bring its clock.
+    void lookForMissingInput(double now);
+
+    /// What takt4 does by itself once it is up, when it was asked to (`setStartListening`):
+    /// START, on the input saved and no other — waited for, and started when it is found — or on
+    /// the source followed. Called once, by the application.
+    void startAtLaunch();
+    void setStartListening(bool on);
+    bool startListening() const noexcept { return startListening_; }
+    /// START is waiting for the input saved to be there (`startAtLaunch`).
+    bool startWaiting() const noexcept { return startWhenFound_; }
+
+    /// Where what the window says is kept while it is ticked (`setEventLog`).
+    void keepEventLogIn(const std::filesystem::path& file);
+    void setEventLog(bool on);
+    const io::EventLog& eventLog() const noexcept { return eventLog_; }
+    /// A restart's reopen is with the driver.
+    bool restarting() const noexcept { return session_.phase() == InputSession::Phase::Restarting; }
 
     /// Whether the operator has asked for the tracker to run: true from Start to Stop, and
     /// **through an outage the window is recovering from**, when the tracker itself may be
     /// stopped between attempts. It is what the START/STOP button shows.
-    bool wantsRunning() const noexcept { return wantRunning_; }
+    bool wantsRunning() const noexcept { return session_.wanted(); }
 
     /// The supervision of a running input, one look — what the redraw timer does each round.
     /// `reading` is the watchdog's and `events` the ASIO driver's, both handed in rather than
@@ -181,9 +205,7 @@ public:
     /// machine can produce. `now` is on `nowSeconds()`'s clock.
     ///
     /// Silence begins an outage: the readout says NO AUDIO, the status line says which device,
-    /// and the input is reopened after a second, then every two, with the device list looked at
-    /// again now and then in case it went away and came back under another number. It is back
-    /// when the reopened input sends something, not when it opens. A moved clock or a driver
+    /// and the input is reopened until it is back (`InputSession`). A moved clock or a driver
     /// asking to be reset reopens at once — a driver's "new rate" naming the rate already in
     /// use does not. The outputs are not stopped for any of it: Link and the MIDI clock carry
     /// the last tempo on while the input comes back.
@@ -198,16 +220,16 @@ public:
     /// tests' sandbox opens no device — so `superviseInput` can be handed what such an input
     /// would do.
     void assumeRunningOn(const engine::LiveTracker::Running& input, double now);
+    /// The input from START to STOP, for the tests.
+    InputSession& session() noexcept { return session_; }
     /// How many times the outage in progress has tried to reopen the input, or nothing when
-    /// there is none. Every third try looks at the device list again.
+    /// there is none.
     std::optional<int> outageTries() const noexcept {
-        return outage_ ? std::optional<int>(outage_->tries) : std::nullopt;
+        return session_.lost() ? std::optional<int>(session_.tries()) : std::nullopt;
     }
     /// For the tests: an open or a look at the devices the outage began and has not had an
     /// answer to yet — asked after on every look (`superviseInput`).
-    bool outageAsking() const noexcept {
-        return outage_ && outage_->asking != Outage::Asking::Nothing;
-    }
+    bool outageAsking() const noexcept { return session_.asking(); }
 
     /// For the tests: the state `input` opening and then going silent at `now` leaves — running
     /// as far as the operator is concerned, the tracker stopped, an outage begun. Nothing on a
@@ -647,7 +669,7 @@ public:
     int deviceIndex() const noexcept { return device_; }
     /// 0-based channel of the selected device.
     int channelIndex() const noexcept { return channel_; }
-    bool statusIsError() const noexcept { return statusIsError_; }
+    bool statusIsError() const noexcept { return statusShown_.error; }
 
     /// Times `tick()` has been entered, however it was reached. What a test watches to
     /// tell "the redraw timer is running" from "the redraw does the right thing" — two
@@ -678,6 +700,20 @@ private:
     /// by name — or, when it is not there, nothing selected in its place and it remembered as
     /// the one wanted.
     void relistDuringOutage();
+    /// The input wanted and not there, in the pickers, named as missing — rather than two empty
+    /// boxes, which said neither what takt4 wants nor what to do. Picked, and not startable.
+    void showMissingInput();
+    /// Why the input wanted is not in the list, when the drivers have said: under the meter.
+    void publishMissingReason();
+    /// "MOTU Pro Audio is not here..." and what to do about it, on the status line.
+    void sayInputMissing();
+    /// What a look of `lookForMissingInput`'s found.
+    void finishQuietLook(const settings::MachineSettings& keep);
+    /// The input picked by hand: it is the one wanted, and nothing is waited for.
+    void inputChosen();
+    /// The last lines said, for the list over the status line.
+    void publishMessages();
+    void openEventLog();
     /// RESCAN, asked after on every redraw until the drivers have answered, and finished.
     void pollRescanAsked();
     /// What RESCAN does once PortAudio has looked: the list read again and `keep` found in it,
@@ -698,26 +734,25 @@ private:
     /// `deviceNames_` for `targets`: this machine's MIDI outputs and the devices those targets
     /// name that it has not. True when that changed the list.
     bool listDevicesFor(const std::vector<output::OutputTarget>& targets);
-    /// Closes the input and **begins** opening the same device and channel again, found by name
-    /// — a rescan renumbers devices. False, with `error` saying why, when it could not be begun.
-    /// How it went is asked after in `superviseInput` (`restarting_`).
-    bool beginReopenInput(std::string& error);
-    /// Starts watching the stream just opened: the watchdog, the trouble counts, and what the
-    /// driver said while it opened, which is dropped.
-    void watchOpenedInput();
-    /// A reopen for `why`, begun now; an outage when it fails.
-    void restartInput(const std::string& why, double now);
     /// The outputs told takt4 is listening — to the audio or to a source it follows — or has
     /// stopped, and the PC kept awake for as long as it is. The one way either is said.
     void setListening(bool on);
-    /// A restart's reopen, asked after: false while it is with the driver.
-    bool pollRestart(double now);
     /// A remote `/ctl/audio/restart` waiting on the reopen, answered with how it went.
     void answerRemoteRestart(bool done, const std::string& note);
+    void answerRemoteRescan(bool done, const std::string& note);
     /// An audio driver that has stopped answering, said when it happens and when it comes back —
     /// `engine::LiveTracker::stuck`, looked at every redraw.
     void publishDriverState();
-    void beginOutage(const std::string& why, double since, double now);
+    /// What is wrong with the input, on the line under the meter: why there is none, what a stereo
+    /// pair is doing, and what went missing on the way (`InputTrouble`).
+    void publishInputTrouble();
+    /// START has been pressed and STOP has not: an input wanted, whatever has become of it, or a
+    /// source followed. The one answer to "is it running?".
+    bool running() const noexcept;
+    /// What START opened, until STOP; or nothing.
+    const engine::LiveTracker::Running* openedInput() const noexcept {
+        return session_.input() ? &*session_.input() : nullptr;
+    }
     /// Which MIDI devices have gone quiet, from the runner's snapshot, said on the status line
     /// when the set changes. "Back" only of a device one of `outputs` still sends to.
     void publishLostMidi(const std::vector<std::string>& lost,
@@ -854,11 +889,15 @@ private:
     /// What the status line says now, replacing what it said — and ending the hold on what the
     /// window met starting (see `report`).
     void setStatus(const std::string& text, bool error);
-    /// The status line itself, and nothing else.
-    void showStatus(const std::string& text, bool error);
-    /// Puts `text` on the status line as what the window met starting, and holds it there for
-    /// `kStartupHoldSeconds` against what the window finds out on its own.
-    void holdStartupMessage(const std::string& text);
+    /// The status line drawn again if it now says something else, and `text` to a show controller
+    /// listening.
+    void logStatus(const std::string& text, bool error);
+    void refreshStatus();
+    void refreshStatus(double now);
+    /// Something wrong for as long as it lasts: see `StatusLine`. `clearTrouble` says whether there
+    /// was any.
+    void raiseTrouble(StatusLine::Trouble which, const std::string& text);
+    bool clearTrouble(StatusLine::Trouble which);
     /// What the window finds out on its own — an output that cannot be reached, a MIDI device
     /// gone. Joins the startup message while that is held, rather than replacing it.
     void report(const std::string& text, bool error);
@@ -891,6 +930,18 @@ private:
     /// What a RESCAN going on is to land on, kept from when it was pressed — and moved by any
     /// input picked while it goes on (`keepPickForRescan`).
     std::optional<settings::MachineSettings> rescanKeep_;
+    /// The RESCAN going on is one of `lookForMissingInput`'s, which nobody pressed: the button is
+    /// not greyed for it, and a START pressed meanwhile waits for it (`startAfterLook_`).
+    bool quietLook_ = false;
+    bool startAfterLook_ = false;
+    double nextLookAt_ = -1.0; ///< negative before the first is due
+    bool startListening_ = false;
+    bool startWhenFound_ = false;
+    /// The pickers show the missing input (`showMissingInput`).
+    bool missingShown_ = false;
+    std::string missingReason_;
+    /// A remote `/ctl/audio/rescan`, answered when the look is over.
+    std::optional<remote::Command> remoteRescan_;
     /// **An input picked while a RESCAN looks is what it lands on.** An ASIO scan takes up to half
     /// a minute, and the pickers, IMPORT and `/ctl/audio/device` all work meanwhile: what was
     /// picked was undone when the drivers answered, and that is what was saved and what START
@@ -904,15 +955,6 @@ private:
     /// See `superviseStereo`: its check, and what it last said — empty while the pair is fine.
     audio::StereoCheck stereoCheck_;
     std::string stereoProblem_;
-    /// What the status line said before a stereo warning took it, given back once the pair has
-    /// been fine for `kStereoFineSeconds`; and the "fine again" it says meanwhile, with when.
-    struct StereoStatus {
-        std::string before;
-        bool beforeError = false;
-        std::string fine; ///< empty unless "… are fine again" is what was said
-        double fineSince = 0.0;
-    };
-    std::optional<StereoStatus> stereoStatus_;
 
     /// The machine half as the last run left it, kept for the whole session — see
     /// `deviceFallback_` for why a fallback must not overwrite it.
@@ -994,56 +1036,30 @@ private:
     output::OutputRunner::Snapshot snapshot_;
     std::uint64_t snapshotShown_ = 0;
 
-    /// The watch on the running input. See `superviseInput`.
-    audio::InputWatchdog watchdog_;
-    bool wantRunning_ = false;
-    /// What was opened, for reopening the same device and channel by name.
-    std::optional<engine::LiveTracker::Running> input_;
-    /// An outage in progress: since when, when to try again, how many tries so far.
-    struct Outage {
-        double since = 0.0;
-        double nextTry = 0.0;
-        int tries = 0;
-        std::string why;
-        /// The input is open again and has not yet sent anything. It is not back until it has.
-        bool reopened = false;
-        /// What is with the driver now — a rescan, then an open — asked after at each tick,
-        /// never waited for.
-        enum class Asking : std::uint8_t { Nothing, Rescan, Open };
-        Asking asking = Asking::Nothing;
-        /// The last try's open failed: the machine is looked at again before the next one.
-        bool openFailed = false;
+    /// The input from START to STOP, and what it needs of this window.
+    class SessionHost final : public InputSession::Host {
+    public:
+        explicit SessionHost(WindowController& owner) noexcept : window(&owner) {}
+        const std::vector<audio::InputDevice>& inputs() const override;
+        void inputsLookedFor() override;
+        void inputOpened() override;
+        void letGoOfTheRig() override;
+        void meterSays(const std::string& word) override;
+        void inputSays(const std::string& text) override;
+        void inputTrouble(const std::string& now, const std::string& reason) override;
+        void restarted(bool done, const std::string& note) override;
+        std::string latencyFigures() const override;
+        std::string whyMissing(const std::string& device) const override;
+
+    private:
+        WindowController* window;
     };
-    /// Begins the open of the input the outage is about, found again by name, or says why it
-    /// cannot be and when it is tried again.
-    void beginReopen(double now);
-    void failedReopen(const std::string& error, double now);
-    std::optional<Outage> outage_;
-    /// When the last outage ended and how many tries it had taken, so an input that comes back
-    /// for a moment and goes again carries on counting. Negative before any.
-    double outageEndedAt_ = -1.0;
-    int outageEndedTries_ = 0;
-    /// What the window met starting, and until when it is held on the status line.
-    std::string startupMessage_;
-    double startupHeldUntil_ = -1.0;
-    /// A loopback input that has gone quiet: nothing is playing on the output it captures, which
-    /// is not a fault to reopen. Said once, and cleared when
-    /// sound comes back.
-    bool nothingPlaying_ = false;
-    /// And quiet for as long as no signal takes, which the engine has been told
-    /// (`engine::Command::Kind::InputIdle`): once a quiet spell.
-    bool idleDeclared_ = false;
-    /// When PortAudio last looked for devices during an outage; negative before that.
-    double rescannedAt_ = -1.0;
-    /// When the input was last reopened on a driver's say-so, within the last minute, and whether
-    /// that has happened too often for another until START (`restartInput`).
-    std::vector<double> restarts_;
-    bool restartsHeld_ = false;
-    /// **A restart's reopen with the driver**, and why it was asked for. It was opened there and
-    /// then, and the window — PANIC's button and Escape included — froze for as long as the
-    /// driver took, up to ten seconds; an outage's reopen had been made this way for exactly
-    /// that. Begun in `restartInput`, asked after in `superviseInput`, given up by STOP.
-    std::optional<std::string> restarting_;
+    SessionHost sessionHost_{*this};
+    InputSession session_{tracker_, sessionHost_};
+    /// Why there is no audio, and why the driver cannot be asked: under the meter, with the status
+    /// line saying the short of it.
+    std::string inputReason_;
+    std::string driverReason_;
     /// A remote `/ctl/audio/restart` waiting on it.
     std::optional<remote::Command> remoteRestart_;
     /// See `requestToggleRun`. A member, so a press still waiting to be carried out goes with
@@ -1071,10 +1087,6 @@ private:
     /// The music's level over the last 20 s or so, from every hop the meter is given.
     MusicLevel musicLevel_;
     InputTrouble inputTroubleShown_;
-    /// The driver's resync messages since the input was opened (`AsioDriverEvents::resync`).
-    std::uint64_t driverResyncs_ = 0;
-    /// Whether the window has said the audio driver stopped answering. See `publishDriverState`.
-    bool driverStuckShown_ = false;
 
     tracking::TapTempo taps_;
     /// When the last tap landed, so a set that has gone quiet stops claiming to be
@@ -1133,11 +1145,6 @@ private:
     /// Watched in `tick` because `post` is asynchronous while the tracker runs — see the note
     /// there, which is a bug report about MIDI ports that failed to open in silence.
     std::string outputErrorShown_;
-    /// The outputs' own complaint, as `applyTargets` last put it on the status line: the one
-    /// message an edit to the outputs that went through may take down again. It used to take down
-    /// any error at all — an outage's "No audio from…", the autosave's "changes are not being
-    /// kept", said once — and put "Pick an input and press Start." in its place, running or not.
-    std::string outputsComplaint_;
     std::shared_ptr<slint::VectorModel<OutputRow>> targetModel_;
 
     /// How much height each section's fold took off the window, in logical pixels — the most
@@ -1184,7 +1191,12 @@ private:
     /// twice a second, and said once rather than on every attempt.
     double autosaveFailedAt_ = -1.0;
     float peak_ = 0.0f;
-    bool statusIsError_ = false;
+    /// What the status line has to say, and what it shows now.
+    StatusLine line_;
+    io::EventLog eventLog_;
+    /// It could not be written, said once.
+    bool eventLogFailed_ = false;
+    StatusLine::Line statusShown_;
     std::uint64_t ticks_ = 0;
     /// When `tick` last ran, on `nowSeconds()`'s clock; negative before it has.
     double lastTickAt_ = -1.0;

@@ -194,18 +194,25 @@ int run() {
     // rig file itself, and the operator has to read it before they trust what is on screen.
     std::string notice = startup.notice;
     if (!leftover.empty()) {
-        notice += std::string(notice.empty() ? "" : " ") +
-                  "takt4 did not close normally last time; what it last printed is in " +
-                  io::pathText(leftover.filename()) + ".";
+        notice += notice.empty() ? "" : " ";
         std::error_code missing;
         const std::filesystem::path backup = settings::backupFile(settingsPath);
-        if (endedEarly && std::filesystem::exists(backup, missing)) {
-            notice += " It ended within half a minute of opening its window. If the settings are "
-                      "why, " +
+        // What to do about it first: the status line shows two lines of this.
+        notice +=
+            endedEarly && std::filesystem::exists(backup, missing)
+                ? "takt4 closed by itself within half a minute last time. If the settings "
+                  "are why, IMPORT " +
                       io::pathText(backup.filename()) +
-                      " is the copy kept when takt4 last started cleanly, left as it was: IMPORT "
-                      "it to go back to it.";
-        }
+                      ", the copy from its last clean start. What it last printed is in "
+                : std::string("takt4 did not close normally last time; what it last printed is "
+                              "in ");
+        notice += io::pathText(leftover.filename()) + ".";
+    }
+    // Beside the settings, so it is found where they are; written only while it is ticked. Before
+    // the notice, which is worth keeping in it.
+    if (!settingsPath.empty()) {
+        std::filesystem::path log = settingsPath;
+        controller->keepEventLogIn(log.replace_filename("takt4-events.txt"));
     }
     controller->showNotice(notice);
     // Written a few seconds after each change from here on, so a crash, a power cut or a
@@ -265,6 +272,7 @@ int run() {
                              announcing.stop();
                          }
                      });
+    controller->startAtLaunch();
     controller->run();
     whenSessionEnds(nullptr, nullptr);
     whenSystemSleeps(nullptr, nullptr);

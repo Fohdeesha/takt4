@@ -50,6 +50,7 @@ void InputWatchdog::reset(double openedRate, double now) {
 InputWatchdog::Reading InputWatchdog::observe(const InputStreamCounters& counters, double now) {
     Reading reading;
     reading.inputOverflows = counters.inputOverflows;
+    reading.ended = counters.ended;
 
     if (counters.callbacks == 0) {
         // Nothing yet. Given its grace period, and then it is as dead as one that stopped.

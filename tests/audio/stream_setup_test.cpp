@@ -73,6 +73,11 @@ TEST_CASE("native channel selection is asked of the host that has it, and refuse
         REQUIRE(info.asio.channelSelectors == info.selectors.data());
         CHECK(info.asio.channelSelectors[0] == 5);
         CHECK(info.asio.channelSelectors[1] == 2);
+        // No latency asked for is none named: the interface opens with the buffer it is set to
+        // now, not the one it had when the devices were listed. One asked for is asked for.
+        CHECK(params.suggestedLatency == 0.0);
+        detail::setupInputParameters(params, info, asio, 2, pair, 0.050);
+        CHECK(params.suggestedLatency == 0.050);
 
         // And a later stream on another host is not handed the ASIO block left from this one.
         detail::setupInputParameters(params, info, deviceOn(HostApiKind::Wasapi), 1, {}, -1.0);

@@ -311,6 +311,8 @@ TEST_CASE("where the beats come from is kept, with how each source is followed",
     in.machine.timingSource = std::string(takt4::settings::kTimingMidiClock);
     in.machine.midiClockInPort = "DJM-A9 2";
     in.machine.midiClockObeyStartStop = true;
+    in.machine.startListening = true;
+    in.machine.eventLog = true;
     in.preset.externalBeatsPerBar = 3;
     in.preset.timingLatency.link = -0.012;
     in.preset.timingLatency.midiClock = 0.031;
@@ -319,6 +321,8 @@ TEST_CASE("where the beats come from is kept, with how each source is followed",
     CHECK(out.machine.timingSource == "midi-clock");
     CHECK(out.machine.midiClockInPort == "DJM-A9 2");
     CHECK(out.machine.midiClockObeyStartStop);
+    CHECK(out.machine.startListening);
+    CHECK(out.machine.eventLog);
     CHECK(out.preset.externalBeatsPerBar == 3);
     CHECK_THAT(out.preset.timingLatency.link, WithinAbs(-0.012, 1e-9));
     CHECK_THAT(out.preset.timingLatency.midiClock, WithinAbs(0.031, 1e-9));
@@ -346,6 +350,8 @@ TEST_CASE("where the beats come from is kept, with how each source is followed",
     CHECK(Settings{}.machine.timingSource == "audio");
     CHECK(before.machine.midiClockInPort.empty());
     CHECK_FALSE(before.machine.midiClockObeyStartStop);
+    CHECK_FALSE(before.machine.startListening);
+    CHECK_FALSE(before.machine.eventLog);
     CHECK(before.preset.externalBeatsPerBar == 4);
     CHECK(before.preset.timingLatency == Settings{}.preset.timingLatency);
     CHECK(before.machine.proLinkFollow == takt4::settings::kProLinkFollowMaster);
@@ -616,18 +622,21 @@ TEST_CASE("a settings file from a newer takt4 is read, and not saved over", "[se
     const TempDir dir;
     const std::filesystem::path file = dir.path() / "settings.json";
     const std::string newer =
-        R"({"version": 5, "machine": {"deviceName": "MOTU Pro Audio", "somethingNew": 7}})";
+        R"({"version": 6, "machine": {"deviceName": "MOTU Pro Audio", "somethingNew": 7}})";
     write(file, newer);
 
-    CHECK(takt4::settings::loadChecked(file).version == 5);
+    CHECK(takt4::settings::loadChecked(file).version == 6);
     const takt4::settings::Startup startup = takt4::settings::openAtStartup(file, file);
     // Read, as far as it is understood.
     CHECK(startup.settings.machine.deviceName == "MOTU Pro Audio");
     // Not written by takt4 without being asked, and said.
     CHECK_FALSE(startup.writable);
     INFO(startup.notice);
-    CHECK(startup.notice.find("written by a newer takt4") != std::string::npos);
-    CHECK(startup.notice.find("settings format 5") != std::string::npos);
+    // What it means first: the status line shows two lines of it.
+    CHECK(
+        startup.notice.find("settings.json is from a newer takt4, so changes here are not saved by "
+                            "themselves.") == 0);
+    CHECK(startup.notice.find("settings format 6") != std::string::npos);
     CHECK(startup.notice.find("EXPORT") != std::string::npos);
     CHECK(readBytes(file) == newer);
     // The copy kept at a good start is the file as it is, unknown fields and all.
@@ -741,8 +750,9 @@ TEST_CASE("a settings file of this format or an older one opens to be saved as b
     REQUIRE(takt4::settings::save(Settings{}, file));
     CHECK(takt4::settings::loadChecked(file).version == takt4::settings::kFormatVersion);
     // 3 since the CDJs' card kept its hardware address and name, which a takt4 of format 2 would
-    // leave out of what it saved; 4 since `phraseBars` and `ruleRemoteFolded`.
-    CHECK(takt4::settings::kFormatVersion == 4);
+    // leave out of what it saved; 4 since `phraseBars` and `ruleRemoteFolded`; 5 since
+    // `startListening` and `eventLog`.
+    CHECK(takt4::settings::kFormatVersion == 5);
 }
 
 namespace {
@@ -778,11 +788,12 @@ TEST_CASE("every key the settings file holds is one its format number says", "[s
     settings.preset.fixtures = {par};
     std::set<std::string> keys;
     keysOf(nlohmann::json::parse(takt4::settings::toJson(settings)), "", keys);
-    REQUIRE(takt4::settings::kFormatVersion == 4);
-    const std::set<std::string> format4 = {
+    REQUIRE(takt4::settings::kFormatVersion == 5);
+    const std::set<std::string> format5 = {
         "machine",
         "machine.channel",
         "machine.deviceName",
+        "machine.eventLog",
         "machine.hostApiName",
         "machine.inputsFolded",
         "machine.midiBindings",
@@ -806,6 +817,7 @@ TEST_CASE("every key the settings file holds is one its format number says", "[s
         "machine.ruleLogOpen",
         "machine.ruleRemoteFolded",
         "machine.ruleSectionsFolded",
+        "machine.startListening",
         "machine.timingSource",
         "preset",
         "preset.decoder",
@@ -875,7 +887,7 @@ TEST_CASE("every key the settings file holds is one its format number says", "[s
         written += "        \"" + key + "\",\n";
     }
     INFO("the keys written:\n" << written);
-    CHECK(keys == format4);
+    CHECK(keys == format5);
 }
 
 TEST_CASE("a launch rewrites the settings file only to keep a recovery", "[settings]") {

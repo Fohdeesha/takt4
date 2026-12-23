@@ -700,6 +700,8 @@ json documentOf(const Settings& settings) {
              {"timingSource", settings.machine.timingSource},
              {"midiClockInPort", settings.machine.midiClockInPort},
              {"midiClockObeyStartStop", settings.machine.midiClockObeyStartStop},
+             {"startListening", settings.machine.startListening},
+             {"eventLog", settings.machine.eventLog},
              {"proLinkFollow", proLinkFollowText(settings.machine.proLinkFollow)},
              {"proLinkInterface", settings.machine.proLinkInterface},
              {"proLinkInterfaceMac", settings.machine.proLinkInterfaceMac},
@@ -775,6 +777,8 @@ Settings fromDocument(const json& document) {
         }
         read(machine, "midiClockInPort", settings.machine.midiClockInPort);
         read(machine, "midiClockObeyStartStop", settings.machine.midiClockObeyStartStop);
+        read(machine, "startListening", settings.machine.startListening);
+        read(machine, "eventLog", settings.machine.eventLog);
         std::string follow;
         read(machine, "proLinkFollow", follow);
         settings.machine.proLinkFollow = proLinkFollowFrom(follow);
@@ -1122,12 +1126,13 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         // backup.
         if (isOurs && loaded.version > kFormatVersion) {
             out.writable = false;
-            out.notice = name + " was written by a newer takt4 (settings format " +
-                         std::to_string(loaded.version) + ", where this one reads " +
-                         std::to_string(kFormatVersion) +
-                         "), so takt4 will not save over it automatically: what only the newer "
-                         "one knows is kept. EXPORT keeps changes made here; SAVE writes the "
-                         "file over without them.";
+            // What it means for the operator first: the status line shows two lines of it.
+            out.notice = name +
+                         " is from a newer takt4, so changes here are not saved by "
+                         "themselves. EXPORT keeps them; SAVE writes over the file, and "
+                         "what only the newer one knows is lost (it is settings format " +
+                         std::to_string(loaded.version) + ", and this takt4 reads " +
+                         std::to_string(kFormatVersion) + ").";
         }
         if (const std::string rules = newerRulesNotice(out.settings.preset); !rules.empty()) {
             out.notice += (out.notice.empty() ? "" : " ") + rules;
@@ -1135,11 +1140,11 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         return out;
     case LoadStatus::Unreadable:
         out.writable = !isOurs;
-        out.notice = name + " could not be opened (" + loaded.problem +
-                     "), so takt4 started with default settings" +
-                     (isOurs ? " and will not save over it automatically. Close whatever has "
-                               "it open, then restart takt4."
-                             : ".");
+        out.notice = name + " could not be opened, so takt4 started with default settings. " +
+                     (isOurs ? "Close whatever has it open, then restart takt4: it will not save "
+                               "over the file by itself. ("
+                             : "(") +
+                     loaded.problem + ")";
         return out;
     case LoadStatus::Corrupt:
         break;
@@ -1161,12 +1166,12 @@ Startup openAtStartup(const std::filesystem::path& file, const std::filesystem::
         }
     }
     out.recovered = true;
-    out.notice = name + " is damaged (" + loaded.problem + "), so takt4 started from " + from +
-                 ". " +
-                 (aside.empty()
-                      ? "The damaged file could not be moved aside, so takt4 will not save over "
-                        "it automatically: move or fix it, then restart."
-                      : "The damaged file was kept as " + io::pathText(aside.filename()) + ".");
+    out.notice =
+        name + " is damaged, so takt4 started from " + from + ". " +
+        (aside.empty() ? "The damaged file could not be moved aside, so takt4 will not save over "
+                         "it automatically: move or fix it, then restart."
+                       : "The damaged file was kept as " + io::pathText(aside.filename()) + ".") +
+        " (" + loaded.problem + ")";
     return out;
 }
 
