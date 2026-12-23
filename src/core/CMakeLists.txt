@@ -160,6 +160,7 @@ add_library(takt4_core STATIC
   net/resolver.cpp
   net/resolver.hpp
   net/udp.hpp
+  output/beat_line.cpp
   output/beat_scheduler.cpp
   output/beat_scheduler.hpp
   output/link_peers.cpp

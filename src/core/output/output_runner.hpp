@@ -3,6 +3,7 @@
 #include "core/audio/host_time.hpp"
 #include "core/control/rule_control.hpp"
 #include "core/engine/beat_source.hpp"
+#include "core/output/beat_line.hpp"
 #include "core/output/beat_scheduler.hpp"
 #include "core/output/rule_sink.hpp"
 #include "core/output/transports.hpp"
@@ -927,6 +928,10 @@ private:
     /// When each beat is fired: as it is heard, or ahead of it on a prediction. See
     /// `BeatScheduler`.
     BeatScheduler scheduler_;
+    /// And where a beat the tracker heard is, by the ones before it. See `BeatLine`.
+    BeatLine line_;
+    /// Nothing predicted from the beats so far, and no line through them.
+    void forgetBeats() noexcept;
     /// Stopped by `setTracking(false)` and not started since: no beat heard or predicted is fired,
     /// and no onset. False until told, so a runner nobody tells — the console's, the tests' —
     /// fires what it hears. The output thread's own.

@@ -13,8 +13,9 @@ With the window's latency and the outputs' delays leaving positive slack, the he
 waited for and the prediction stands by. Those are the beats a lighting rig and a clip launcher
 get, and this is their score.
 
-The replay is the C++ class ported line for line (`BeatScheduler` below; keep it in step with
-`src/core/output/beat_scheduler.cpp`). Its inputs, per network or decoder frame of the trace: the
+The replay is the C++ ported line for line (`BeatScheduler` and `BeatLine` below; keep them in step
+with `src/core/output/beat_scheduler.cpp` and `beat_line.cpp`; `--no-line` leaves the second out).
+Its inputs, per network or decoder frame of the trace: the
 published state (`bpm`, `grid_bpm`, `locked`, `holding`, `meter`, `beat_in_bar`, `acquired`) and
 whether a beat left the tracker there (`published`), whose moment and place in the bar are the
 beat file's line. Everything a frame says reaches the output thread `--heard-after` seconds after
@@ -239,12 +240,75 @@ class BeatScheduler:
         return None
 
 
+class BeatLine:
+    """A heard beat's moment, by the least-squares line through the sixteen before it — begun again
+    when two running are off it to one side, and never moving a beat by more than `MOST`."""
+    BEATS, NEEDS, ON_LINE, JUMP, SAME_TEMPO, FAR, MOST = 16, 6, 0.15, 0.35, 0.04, 0.015, 0.0125
+
+    def __init__(self, beats=BEATS):
+        self.BEATS, self.NEEDS = beats, min(beats, self.NEEDS)
+        self.points, self.far = [], None
+
+    def fit(self):
+        beat0, moment0 = self.points[-1]
+        beats = np.array([p[0] - beat0 for p in self.points])
+        moments = np.array([p[1] - moment0 for p in self.points])
+        b, m = beats.mean(), moments.mean()
+        period = float(((beats - b) * (moments - m)).sum() / ((beats - b) ** 2).sum())
+        return moment0 + m - period * b, period
+
+    def start_at(self, moment):
+        self.points, self.far = [(0.0, moment)], None
+        return moment
+
+    def starts_another(self, moment, off, period):
+        if not abs(off) > self.FAR:
+            self.far = None
+            return False
+        if self.far is None or self.far[1] != (off > 0.0):
+            self.far = (moment, off > 0.0)
+            return False
+        first = self.start_at(self.far[0])
+        self.points.append((max(1.0, float(np.floor((moment - first) / period + 0.5))), moment))
+        return True
+
+    def on_line(self, moment, period):
+        if not self.points:
+            return self.start_at(moment)
+        last = self.points[-1]
+        lined = len(self.points) >= self.NEEDS
+        at, by = self.fit() if lined else (last[1], period)
+        if not by > 0.0:
+            return self.start_at(moment)
+        step = max(1.0, float(np.floor((moment - last[1]) / by + 0.5)))
+        off = moment - (at + step * by)
+        if abs(off) / by > (self.JUMP if lined else self.ON_LINE):
+            return self.start_at(moment)
+        if lined and self.starts_another(moment, off, period):
+            return moment
+        if abs(off) / by > self.ON_LINE:
+            return moment
+        self.points = self.points[-(self.BEATS - 1):] + [(last[0] + step, moment)]
+        if len(self.points) < self.NEEDS:
+            return moment
+        at, by = self.fit()
+        if not by > 0.0 or abs(period / by - 1.0) > self.SAME_TEMPO:
+            return self.start_at(moment)
+        return at
+
+    def place(self, moment, period, locked):
+        if not locked or not period > 0.0:
+            self.points, self.far = [], None
+            return moment
+        return moment + min(max(self.on_line(moment, period) - moment, -self.MOST), self.MOST)
+
+
 def lead_of(slack):
     """`Transports::leadSeconds` from the rig's slack (latency plus the earliest output's delay)."""
     return slack if slack <= 0.0 else max(0.0, slack - K_PREDICTION_MARGIN)
 
 
-def replay(stem, tag, slack=0.0, heard_after=0.07, tail=0.0):
+def replay(stem, tag, slack=0.0, heard_after=0.07, tail=0.0, line=True):
     """(fired [(moment, beat in bar, predicted)], heard-and-acquired [(moment, beat in bar)],
     counts) for one track."""
     rows = np.genfromtxt(TAKT4 / f"{stem}.{tag}.trace", delimiter="\t", names=True)
@@ -255,6 +319,7 @@ def replay(stem, tag, slack=0.0, heard_after=0.07, tail=0.0):
     lead = lead_of(slack)
     stale_after = tail + K_STALE_SECONDS
     sched = BeatScheduler()
+    through = BeatLine() if line is True or not line else BeatLine(line)
     fired, heard_ok = [], []
     beat_of = {int(f): k for k, f in enumerate(published)}
     beats = bars = 0
@@ -279,6 +344,8 @@ def replay(stem, tag, slack=0.0, heard_after=0.07, tail=0.0):
         if k is not None and rows["acquired"][f] > 0.5:
             moment = float(times[k])
             heard_ok.append((moment, int(labels[k])))
+            if line:
+                moment = through.place(moment, beat_seconds(state, state.bpm), state.locked)
             beat = Beat(bpm=state.bpm, locked=state.locked, meter=state.meter,
                         beat_in_bar=int(labels[k]), downbeat=int(labels[k]) == 1, beats=beats,
                         bars=bars, moment=moment)
@@ -533,6 +600,31 @@ def self_test():
         got = said(places, lead)
         check(got == want, f"a bar of {what}: {got}")
 
+    # "beats a frame off are put on the line through the ones before them" and "a line is only
+    # through beats that make one" (tests/output/beat_line_test.cpp)
+    line, worst = BeatLine(), 0.0
+    for k in range(64):
+        beat = 100.0 + k * period
+        put = line.place(np.floor(beat / 0.02) * 0.02 + (0.02 if k % 7 == 3 else 0.0), period, True)
+        if k >= 16:
+            worst = max(worst, abs(put - (beat - 0.01 + 0.02 / 7.0)))
+    check(worst < 0.007, f"line: a beat put {worst * 1000:.1f} ms off")
+    line = BeatLine()  # "the next record's beats are believed at once"
+    for k in range(20):
+        line.place(50.0 + 0.5 * k, 0.5, True)
+    first = line.place(60.045, 0.5, True)
+    check(abs(first - 60.045) <= BeatLine.MOST + 1e-9, f"line: the next record's first beat dragged to {first}")
+    for k in range(1, 30):
+        got = line.place(60.045 + 0.5 * k, 0.5, True)
+        check(abs(got - (60.045 + 0.5 * k)) < 1e-9, f"line: its beat {k + 1} put at {got}")
+    for what, at, by, want in (("half a beat on", 60.25, 0.5, 60.25), ("a stray", 60.1, 0.5, 60.1),
+                               ("one let pass", 60.5, 0.5, 60.5), ("another tempo", 60.01, 0.46, 60.01)):
+        line = BeatLine()
+        for k in range(20):
+            line.place(50.0 + 0.5 * k, 0.5, True)
+        got = line.place(at, by, True)
+        check(abs(got - want) < 1e-9, f"line: {what}: {got}")
+
     # "the grid moved by less than a third of a beat while locked is not a second beat"
     moved = [1.0 + k * period + (0.2 * period if k >= 16 else 0.0) for k in range(32)]
     fires = run_at(moved, [128.0] * 32, -0.200, 0.060)
@@ -569,6 +661,7 @@ def main(argv):
     ap.add_argument("tags", nargs="+")
     ap.add_argument("--slack", type=float, default=0.0,
                     help="latency plus the earliest output's delay, s (0: fired on predictions)")
+    ap.add_argument("--no-line", action="store_true", help="each beat where it was heard (`BeatLine` left out)")
     ap.add_argument("--heard-after", type=float, default=0.07,
                     help="a frame's time to the output thread, s (0.07)")
     ap.add_argument("--tracks", action="store_true")
@@ -586,7 +679,7 @@ def main(argv):
         for s in names:
             if not (TAKT4 / f"{s}.{tag}.trace").exists():
                 continue
-            fired, heard, counts = replay(s, tag, a.slack, a.heard_after)
+            fired, heard, counts = replay(s, tag, a.slack, a.heard_after, line=not a.no_line)
             kept[s] = (fired, heard)
             h = score_times(s, [x[0] for x in heard], [x[1] for x in heard])
             fz = score_times(s, [x[0] for x in fired], [x[1] for x in fired])

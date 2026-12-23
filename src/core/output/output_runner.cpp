@@ -818,7 +818,7 @@ void OutputRunner::start() {
     onsetsSeen_ = 0;
     barsDeclaredSeen_ = 0;
     // And nothing predicted from the last run's beats.
-    scheduler_.reset();
+    forgetBeats();
     try {
         // Before the thread: startOutputs enables Link and starts the MIDI clock, and the
         // thread's first round must not find them half up. On the same clock the rounds use,
@@ -1253,7 +1253,7 @@ void OutputRunner::apply(const OutputCommand& command) {
                 letGoOfTested(now, true);
                 quiet_ = false;
                 triggers_.setListening(true);
-                scheduler_.reset();
+                forgetBeats();
                 transports_.startClock(now);
                 // And Link put under the first locked beat again, not nudged onto it: see
                 // `Transports::resnapLink`.
@@ -1271,7 +1271,7 @@ void OutputRunner::apply(const OutputCommand& command) {
                 // called on its way down;
                 quiet_ = true;
                 triggers_.setListening(false);
-                scheduler_.reset();
+                forgetBeats();
                 engine::EngineBeat late;
                 while (source_.popBeat(late)) {
                 }
@@ -1614,7 +1614,12 @@ void OutputRunner::letGoOfTheRig(double now) {
     forgetZones();
     // And no beat predicted from the last ones heard: an input that is gone says nothing about
     // where the next beat is, and the engine's last locked state stays published through it.
+    forgetBeats();
+}
+
+void OutputRunner::forgetBeats() noexcept {
     scheduler_.reset();
+    line_.reset();
 }
 
 void OutputRunner::drainOnce(double now) {
@@ -1663,8 +1668,15 @@ void OutputRunner::drainOnce(double now) {
                 transports_.publishClocks(beat.event, beat.hostMicros, moment.value_or(now));
             });
             guarded("a beat's rules", [&] {
+                // Put on the line through the beats before it, for the rules; the clocks above have
+                // smoothing of their own, made for the beats as they are heard.
+                std::optional<double> placed = moment;
+                if (moment && !source_.beatsOnTime()) {
+                    placed = line_.place(*moment, beatSeconds(beat.state, beat.event.bpm),
+                                         beat.state.locked);
+                }
                 if (const std::optional<ScheduledBeat> late =
-                        scheduler_.heard(beat, moment, now, staleAfter)) {
+                        scheduler_.heard(beat, placed, now, staleAfter)) {
                     fireBeat(*late, now);
                 }
             });

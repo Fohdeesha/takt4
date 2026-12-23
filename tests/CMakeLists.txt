@@ -70,6 +70,7 @@ add_executable(takt4_tests
   output/link_watch_test.cpp
   output/midi_clock_test.cpp
   output/midi_ports_test.cpp
+  output/beat_line_test.cpp
   output/moved_bar_test.cpp
   output/osc_test.cpp
   output/letting_go_test.cpp
