@@ -392,6 +392,16 @@ TEST_CASE("replacing a definition keeps the parked levels and roles set by hand"
         // One nobody touched is the file's, whole.
         CHECK(patch[2].parked == std::vector<std::uint8_t>{17, file[1], 3});
     }
+    SECTION("a channel taken out by hand, and the levels beside it: gone, and said") {
+        // The file's map was laid over it without a word.
+        next.modes[0].parts[0][2] = library[0].modes[0].parts[0][2];
+        patch[1].channels.pop_back();
+        patch[1].parked.pop_back();
+        const takt4::fixtures::Replaced replaced =
+            takt4::fixtures::replaceProfile(library, 0, next, patch);
+        CHECK(replaced.lost == std::vector<std::string>{patch[1].name});
+        CHECK(patch[1].channels.size() == 3);
+    }
     SECTION("a role as well as a level") {
         next.modes[0].parts[0][2] = library[0].modes[0].parts[0][2];
         const takt4::fixtures::Replaced replaced =

@@ -24,6 +24,7 @@ struct Keeper::State {
         std::uint64_t ticket = 0;
         std::filesystem::path file;
         std::string text;
+        bool onlyIfMissing = false;
     };
 
     std::mutex mutex;
@@ -92,11 +93,15 @@ void Keeper::loop(const std::shared_ptr<State>& state) {
         Result out;
         out.ticket = job.ticket;
         out.text = job.text;
+        bool left = false;
         try {
             std::string problem;
             const std::optional<std::string> there = io::readFile(job.file, problem);
             if (!there && !problem.empty()) {
                 out.problem = problem;
+            } else if (there && job.onlyIfMissing) {
+                out.ok = true; // left as it is
+                left = true;
             } else if (there && *there == job.text) {
                 out.ok = true; // as it is to be already
             } else {
@@ -117,11 +122,25 @@ void Keeper::loop(const std::shared_ptr<State>& state) {
             out.ok = false;
             out.problem = e.what();
         }
+        if (!out.ok && !out.aside.empty()) {
+            // **Put back, when nothing took its place**: moved aside for a file that was then not
+            // written — a disk full — it left no settings at all under their own name, and the next
+            // start was an empty show without a word.
+            std::error_code code;
+            if (!std::filesystem::exists(job.file, code) && !code) {
+                std::filesystem::rename(out.aside, job.file, code);
+                if (!code) {
+                    out.aside.clear();
+                }
+            }
+        }
 
         lock.lock();
         state->writing = false;
         if (generation == state->generation) {
-            if (out.ok) {
+            if (left) {
+                // Still nothing known of it.
+            } else if (out.ok) {
                 state->known = job.text;
             } else if (!out.aside.empty()) {
                 state->known.reset(); // nothing there now, and nothing to be careful of
@@ -173,6 +192,14 @@ void Keeper::keep(std::filesystem::path file, std::optional<std::string> known) 
 }
 
 std::uint64_t Keeper::save(std::string text) {
+    return hand(std::move(text), false);
+}
+
+std::uint64_t Keeper::saveIfMissing(std::string text) {
+    return hand(std::move(text), true);
+}
+
+std::uint64_t Keeper::hand(std::string text, bool onlyIfMissing) {
     if (!thread_.joinable()) {
         // With the first save, so a takt4 that saves nothing has no thread for it.
         thread_ = std::thread([state = state_] { loop(state); });
@@ -181,7 +208,7 @@ std::uint64_t Keeper::save(std::string text) {
     {
         const std::lock_guard<std::mutex> lock(state_->mutex);
         ticket = ++state_->asked;
-        state_->next = State::Job{ticket, file_, std::move(text)};
+        state_->next = State::Job{ticket, file_, std::move(text), onlyIfMissing};
     }
     state_->wake.notify_all();
     return ticket;

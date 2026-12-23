@@ -91,6 +91,39 @@ bool replaceFile(const std::filesystem::path& path, std::string_view bytes) noex
     }
 }
 
+namespace {
+
+/// Whether a path that is "not found" is on a server or a share that is, rather than a file missing
+/// from a folder that answered. The standard library reports the two as one.
+bool serverGone([[maybe_unused]] const std::filesystem::path& path,
+                [[maybe_unused]] std::string& why) {
+#if defined(_WIN32)
+    if (::GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return false;
+    }
+    const DWORD error = ::GetLastError();
+    switch (error) {
+    case ERROR_BAD_NETPATH:
+    case ERROR_BAD_NET_NAME:
+    case ERROR_NETNAME_DELETED:
+    case ERROR_UNEXP_NET_ERR:
+    case ERROR_NETWORK_UNREACHABLE:
+    case ERROR_HOST_UNREACHABLE:
+    case ERROR_NO_NET_OR_BAD_PATH:
+    case ERROR_SEM_TIMEOUT:
+    case ERROR_NOT_READY:
+        why = std::system_category().message(static_cast<int>(error));
+        return true;
+    default:
+        return false;
+    }
+#else
+    return false;
+#endif
+}
+
+} // namespace
+
 std::optional<std::string> readFile(const std::filesystem::path& path, std::string& problem) {
     problem.clear();
     std::error_code code;
@@ -103,7 +136,11 @@ std::optional<std::string> readFile(const std::filesystem::path& path, std::stri
         return std::nullopt;
     }
     if (!std::filesystem::exists(status)) {
-        return std::nullopt; // not there, which is not a problem
+        // Not there, which is not a problem — unless it is the whole folder that is not: a share
+        // whose server was off read as a fresh install, an empty show on the way in and a save over
+        // the real one once it was back.
+        (void)serverGone(path, problem);
+        return std::nullopt;
     }
     if (std::filesystem::is_directory(status)) {
         problem = "it is a folder, not a file";

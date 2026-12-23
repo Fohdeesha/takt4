@@ -4,7 +4,11 @@
 
 #include <algorithm>
 #include <array>
+#include <exception>
+#include <mutex>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -104,6 +108,46 @@ std::string presetNameProblem(std::string_view name) {
         return "Windows keeps the name " + base + " for a device";
     }
     return {};
+}
+
+struct PresetLook::State {
+    std::mutex mutex;
+    bool looking = false;
+    std::optional<std::vector<std::string>> found;
+};
+
+PresetLook::PresetLook() : state_(std::make_shared<State>()) {}
+
+void PresetLook::ask(std::filesystem::path folder) {
+    {
+        const std::lock_guard<std::mutex> lock(state_->mutex);
+        if (std::exchange(state_->looking, true)) {
+            return;
+        }
+    }
+    try {
+        // Let go of: it keeps its own share of the state, and one a dead share is holding is left
+        // to it.
+        std::thread([state = state_, folder = std::move(folder)] {
+            std::optional<std::vector<std::string>> found;
+            try {
+                found = listPresets(folder);
+            } catch (const std::exception&) {
+                found.reset(); // out of memory: the next look has another go
+            }
+            const std::lock_guard<std::mutex> lock(state->mutex);
+            state->found = std::move(found);
+            state->looking = false;
+        }).detach();
+    } catch (const std::exception&) {
+        const std::lock_guard<std::mutex> lock(state_->mutex);
+        state_->looking = false;
+    }
+}
+
+std::optional<std::vector<std::string>> PresetLook::take() {
+    const std::lock_guard<std::mutex> lock(state_->mutex);
+    return std::exchange(state_->found, std::nullopt);
 }
 
 std::vector<std::string> listPresets(const std::filesystem::path& folder) {

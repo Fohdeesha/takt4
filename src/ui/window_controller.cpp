@@ -721,7 +721,9 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
     });
     window_->on_import_settings([this] {
         // **A show that is saved nowhere else is not replaced by one press.** A second within a few
-        // seconds is the one that means it; anything else done meanwhile lets go of the first.
+        // seconds is the one that means it; anything else done meanwhile lets go of the first. With
+        // what is still being typed in it, or it was judged without it, and lost.
+        applyDrafts();
         if (showUnsaved() && !replacing_.press("import", nowSeconds())) {
             setStatus("This show is not saved as a preset or a file. Press IMPORT again to replace "
                       "it, or EXPORT it first.",
@@ -1087,7 +1089,9 @@ WindowController::~WindowController() {
     tracker_.stop();
     tracker_.setHostTimeSource(nullptr);
     tracker_.engine().setHostTimeSource(nullptr);
-    (void)eventLog_.write(false, "takt4 closed.");
+    // And the outputs, dark, before anything below that a folder can hold.
+    runner_.stop();
+    eventLog_.write(false, "takt4 closed.");
     keepAwake(false); // one that goes while it runs would leave the PC awake for good
     // The windows of its own, hidden: a Slint window that is showing keeps itself alive, so one
     // still open when this goes — a test's, which never closes the main window the way a person
@@ -1101,16 +1105,17 @@ WindowController::~WindowController() {
 }
 
 void WindowController::endSession() {
-    (void)eventLog_.write(false, "Windows is closing takt4.");
+    eventLog_.write(false, "Windows is closing takt4.");
     stopFollowing();
     runner_.stop();
+    (void)eventLog_.wait(std::chrono::milliseconds(500)); // the process ends once this has answered
 }
 
 void WindowController::setListening(bool on) {
     runner_.setTracking(on);
     keepAwake(on);
     if (!on) {
-        (void)eventLog_.write(false, "Stopped.");
+        eventLog_.write(false, "Stopped.");
     }
 }
 
@@ -1214,6 +1219,9 @@ void WindowController::relistDuringOutage() {
     listDevices();
     if (const std::optional<std::size_t> i =
             audio::findInput(devices_, wanted.name, wanted.hostApiName)) {
+        // Found, so not the missing one any more: left standing, a look before this one that had
+        // not found it made it "not here" after a STOP, with it in the box and START refused.
+        deviceFallback_ = false;
         window_->set_device_index(static_cast<int>(*i));
         pickDevice(static_cast<int>(*i));
         if (channel > 0 && channel < devices_[*i].maxInputChannels) {
@@ -1309,7 +1317,63 @@ void WindowController::inputChosen() {
     startWhenFound_ = false;
 }
 
+void WindowController::startAfterLook(bool wanted) {
+    if (wanted && !running() && !following()) {
+        requestToggleRun();
+    }
+}
+
+void WindowController::beginQuietStart() {
+    const audio::InputDevice& device = devices_[static_cast<std::size_t>(device_)];
+    try {
+        tracker_.beginStart(device, selection());
+    } catch (const std::exception&) {
+        return; // the driver is stuck, which is said, or is busy; the next look tries again
+    }
+    // As a press is: the button says so, and takes none meanwhile.
+    quietStart_ = true;
+    runPending_ = true;
+    window_->set_run_busy(true);
+    window_->set_run_busy_text(shared("OPENING\xE2\x80\xA6"));
+}
+
+void WindowController::pollQuietStart(double now) {
+    if (!quietStart_) {
+        return;
+    }
+    std::string error;
+    const engine::LiveTracker::Progress progress = tracker_.pollStart(error);
+    if (progress == engine::LiveTracker::Progress::Pending) {
+        return;
+    }
+    quietStart_ = false;
+    runPending_ = false;
+    runSettledAt_ = now;
+    window_->set_run_busy_text(shared(""));
+    // Still wanted: another input or a source picked meanwhile, or the box unticked, is not this.
+    const bool wanted = startWhenFound_ && !following();
+    if (progress == engine::LiveTracker::Progress::Done) {
+        if (wanted) {
+            runBegan({});
+        } else {
+            tracker_.stop();
+        }
+        return;
+    }
+    if (progress != engine::LiveTracker::Progress::Failed || !wanted || device_ < 0 ||
+        static_cast<std::size_t>(device_) >= devices_.size() || startRefusal_ == error) {
+        return;
+    }
+    startRefusal_ = error;
+    setStatus("Cannot open " + devices_[static_cast<std::size_t>(device_)].name +
+                  ". If another program has it, use its WASAPI loopback or a spare input.",
+              true);
+    inputReason_ = "would not open: " + error + "; takt4 tries again every 30 s";
+    publishInputTrouble();
+}
+
 void WindowController::lookForMissingInput(double now) {
+    pollQuietStart(now);
     publishMissingReason();
     const bool waiting = startWhenFound_ && !inputMissing();
     const bool noAudio = !tracker_.audioProblem().empty();
@@ -1329,7 +1393,9 @@ void WindowController::lookForMissingInput(double now) {
     }
     nextLookAt_ = now + kLookSeconds;
     if (waiting) {
-        requestToggleRun(); // it is here, and would not open the last time
+        if (device_ >= 0 && static_cast<std::size_t>(device_) < devices_.size()) {
+            beginQuietStart(); // it is here, and would not open the last time
+        }
         return;
     }
     try {
@@ -1347,9 +1413,13 @@ void WindowController::lookForMissingInput(double now) {
 void WindowController::finishQuietLook(const settings::MachineSettings& keep) {
     refreshDevices(keep);
     const bool audioUp = std::exchange(lookForAudio_, false) && tracker_.audioProblem().empty();
+    const bool pressed = std::exchange(startAfterLook_, false);
+    if (running() || following()) {
+        return; // started on something else meanwhile, or about to be: nothing here is news
+    }
     if (inputMissing()) {
-        if (std::exchange(startAfterLook_, false)) {
-            requestToggleRun();
+        if (pressed) {
+            startAfterLook(true);
         } else if (audioUp) {
             sayInputMissing(); // no longer for want of the audio
         }
@@ -1359,15 +1429,13 @@ void WindowController::finishQuietLook(const settings::MachineSettings& keep) {
         sayHowToStart();
     }
     publishMissingReason();
-    const bool start = std::exchange(startAfterLook_, false) || startWhenFound_;
+    const bool start = pressed || startWhenFound_;
     if (device_ >= 0 && static_cast<std::size_t>(device_) < devices_.size() && !deviceChosen_) {
         setStatus(devices_[static_cast<std::size_t>(device_)].name +
                       (start ? " is here now." : " is here now: press Start to listen to it."),
                   false);
     }
-    if (start) {
-        requestToggleRun();
-    }
+    startAfterLook(start);
 }
 
 void WindowController::startAtLaunch() {
@@ -1375,8 +1443,11 @@ void WindowController::startAtLaunch() {
         return;
     }
     if (following()) {
-        // What it needs and has not got is on the status line already (`sayHowToStart`).
+        // What it needs and has not got is on the status line already (`sayHowToStart`). Kept up
+        // until it is following (`checkMidiInputs`): a clock's interface switched on after the PC
+        // was tried once, and then left for somebody to find.
         if (window_->get_timing_ready()) {
+            startWhenFound_ = true;
             requestToggleRun();
         }
         return;
@@ -1404,7 +1475,7 @@ void WindowController::setStartListening(bool on) {
 
 void WindowController::keepEventLogIn(const std::filesystem::path& file) {
     eventLog_.keepIn(file);
-    (void)eventLog_.write(false, "takt4 " + std::string(window_->get_version()) + " opened.");
+    eventLog_.write(false, "takt4 " + std::string(window_->get_version()) + " opened.");
 }
 
 void WindowController::setEventLog(bool on) {
@@ -1413,7 +1484,7 @@ void WindowController::setEventLog(bool on) {
         return;
     }
     if (!on) {
-        (void)eventLog_.write(false, "Switched off.");
+        eventLog_.write(false, "Switched off.");
         eventLog_.setOn(false);
         return;
     }
@@ -1425,11 +1496,25 @@ void WindowController::setEventLog(bool on) {
         window_->set_event_log(false);
         return;
     }
-    if (eventLog_.write(false,
-                        "Switched on, in takt4 " + std::string(window_->get_version()) + ".")) {
-        setStatus("What takt4 says here is kept in " + io::pathText(eventLog_.file()) + ".", false);
-    } else {
+    eventLog_.write(false, "Switched on, in takt4 " + std::string(window_->get_version()) + ".");
+    if (!eventLog_.wait(std::chrono::milliseconds(500))) {
+        setStatus("What takt4 says here is to be kept in " + io::pathText(eventLog_.file()) +
+                      ", but its folder is not answering yet.",
+                  true);
+    } else if (eventLog_.failed()) {
+        eventLogFailed_ = true;
         setStatus("Could not write " + io::pathText(eventLog_.file()) + ".", true);
+    } else {
+        setStatus("What takt4 says here is kept in " + io::pathText(eventLog_.file()) + ".", false);
+    }
+}
+
+void WindowController::sayEventLogTrouble() {
+    if (eventLog_.failed() && !std::exchange(eventLogFailed_, true)) {
+        line_.say("Could not write " + io::pathText(eventLog_.file()) +
+                      ", so what takt4 says is not being kept.",
+                  true, nowSeconds());
+        refreshStatus();
     }
 }
 
@@ -1463,11 +1548,24 @@ void WindowController::refreshDevices(const settings::MachineSettings& remembere
     // from the list for a reason the operator cannot see would otherwise read as unplugged.
     const std::string asioProblem = audio::asioScanProblem();
 
+    // **An input picked by hand that this look has missed is still the one wanted**, as a launch's
+    // is: remembered as such, and shown as missing. Another was selected in its place, saved, and
+    // opened by the next START — for an interface that had only been a moment too slow.
+    const auto stillWanted = [&] {
+        remembered_.deviceName = remembered.deviceName;
+        remembered_.hostApiName = remembered.hostApiName;
+        remembered_.channel = remembered.channel;
+        remembered_.mono = remembered.mono;
+        deviceChosen_ = false;
+    };
     if (devices_.empty()) {
         // No input at all, so nothing is selected, and the remembered one is still the one
         // wanted: saved, and looked for by RESCAN. Left unset, the next save wrote no input and
         // forgot the interface that had only been switched off.
         deviceFallback_ = !remembered.deviceName.empty();
+        if (deviceFallback_) {
+            stillWanted();
+        }
         device_ = -1;
         window_->set_channels(std::make_shared<slint::VectorModel<slint::SharedString>>());
         if (deviceFallback_) {
@@ -1499,9 +1597,10 @@ void WindowController::refreshDevices(const settings::MachineSettings& remembere
     const bool restored = chosen != devices_.size();
     // Only a fallback when there was something to fall back *from*. See `deviceFallback_`.
     deviceFallback_ = !restored && !remembered.deviceName.empty();
-    if (deviceFallback_ && wasMissing && !deviceChosen_) {
-        // It went away under a run, or a look before this one did not find it either: still the
-        // one wanted, and not to be swapped for whatever else there is.
+    if (deviceFallback_ && (wasMissing || deviceChosen_)) {
+        // It went away under a run, or a look before this one did not find it either, or somebody
+        // picked it: still the one wanted, and not to be swapped for whatever else there is.
+        stillWanted();
         showMissingInput();
         if (!asioProblem.empty() && !quietLook_) {
             setStatus(asioProblem, true);
@@ -1796,6 +1895,8 @@ void WindowController::pollRescanAsked() {
         if (progress == engine::LiveTracker::Progress::Done ||
             tracker_.deviceTable() != listedTable_) {
             finishQuietLook(keep);
+        } else {
+            startAfterLook(std::exchange(startAfterLook_, false)); // on the list there is
         }
         quietLook_ = false;
         return;
@@ -1811,10 +1912,14 @@ void WindowController::pollRescanAsked() {
                   true);
         answerRemoteRescan(false,
                            error.empty() ? std::string("the drivers did not say why") : error);
+        startAfterLook_ = false; // said why nothing came of it
         return;
     }
     finishRescan(keep);
     answerRemoteRescan(true, std::to_string(devices_.size()) + " inputs");
+    // A START pressed while takt4 looked by itself, and RESCAN after it: it was told it would be
+    // carried out, and was — by the next look that finished, hours later.
+    startAfterLook(std::exchange(startAfterLook_, false));
 }
 
 void WindowController::answerRemoteRescan(bool done, const std::string& note) {
@@ -1885,6 +1990,9 @@ void WindowController::pickDevice(int index) {
         // The missing input's own entry, last in the list: it is wanted again.
         if (index >= 0 && deviceFallback_ && !running()) {
             deviceChosen_ = false;
+            if (rescanKeep_) {
+                rescanKeep_ = remembered_;
+            }
             showMissingInput();
             sayInputMissing();
         }
@@ -1962,6 +2070,9 @@ void WindowController::setMono(bool mono) {
     mono_ = mono;
     if (missingShown_) {
         remembered_.mono = mono; // what is wanted of it when it is back
+        if (rescanKeep_) {
+            rescanKeep_->mono = mono; // and when the look going on finds it
+        }
         showMissingInput();
         return;
     }
@@ -2037,6 +2148,7 @@ void WindowController::toggleRun() {
     // What an import said, for the START it asked for and no other: one that fails says why
     // instead, and the next one says what it opened. See `importFrom`.
     const std::string importSaid = std::exchange(importSaid_, std::string{});
+    startAfterLook_ = false; // this press is that one, or takes it back
     // **Following a source**, nothing about the audio is touched, START or STOP: no stream, no
     // outage, no supervision: the session is the audio's.
     if (followed_.running()) {
@@ -2055,6 +2167,8 @@ void WindowController::toggleRun() {
         // After the follower, so nothing ticks for a run that would not start.
         setListening(true);
         window_->set_running(true);
+        startWhenFound_ = false;
+        startRefusal_.clear();
         setStatus(importSaid.empty() ? "following " + timingName() + "." : importSaid, false);
         return;
     }
@@ -2124,7 +2238,8 @@ void WindowController::toggleRun() {
         setStatus("Cannot open " + device.name +
                       ". If another program has it, use its WASAPI loopback or a spare input.",
                   true);
-        inputReason_ = std::string("would not open: ") + e.what() +
+        startRefusal_ = e.what();
+        inputReason_ = "would not open: " + startRefusal_ +
                        (startWhenFound_ ? "; takt4 tries again every 30 s" : "");
         publishInputTrouble();
         publishStopped();
@@ -2134,12 +2249,17 @@ void WindowController::toggleRun() {
         publishStopped();
         return;
     }
+    runBegan(importSaid);
+}
+
+void WindowController::runBegan(const std::string& importSaid) {
     std::fill(trace_.begin(), trace_.end(), TracePoint{});
     publishTrace();
     peak_ = 0.0f;
     // After the tracker, so the MIDI clock does not tick for a run that failed to open.
     setListening(true);
     startWhenFound_ = false;
+    startRefusal_.clear();
     missingReason_.clear();
     session_.started(nowSeconds());
     window_->set_running(true);
@@ -2189,7 +2309,7 @@ void WindowController::SessionHost::inputSays(const std::string& text) {
 void WindowController::SessionHost::inputTrouble(const std::string& now,
                                                  const std::string& reason) {
     if (reason != window->inputReason_ && !reason.empty()) {
-        (void)window->eventLog_.write(false, "Why: " + reason);
+        window->eventLog_.write(false, "Why: " + reason);
     }
     window->inputReason_ = reason;
     if (now.empty()) {
@@ -3886,6 +4006,7 @@ bool WindowController::saveNow() {
     const std::uint64_t ticket = keeper_.save(text);
     if (!keeper_.wait(ticket, kSaveByHand)) {
         savingSince_ = nowSeconds();
+        savingTicket_ = ticket;
         setStatus("Saving to " + io::pathText(path) + ": its folder is not answering yet.", true);
         return false;
     }
@@ -3921,10 +4042,9 @@ void WindowController::enableAutosave(std::filesystem::path file, double quietSe
     window_->set_autosave_held(false);
     autosaveFile_ = std::move(file);
     autosaveQuietSeconds_ = std::max(0.0, quietSeconds);
-    if (!known && !autosaveFile_.empty()) {
-        std::string ignored;
-        known = io::readFile(autosaveFile_, ignored);
-    }
+    // **Nothing known is nothing known.** The file was read again here, and one that had not been
+    // there for the settings to be read from — its share a moment late — was taken for this
+    // window's own and saved over. Now the first save puts it aside.
     nothingSavedYet_ = !known.has_value();
     savingSince_ = -1.0;
     keeper_.keep(autosaveFile_, std::move(known));
@@ -4010,14 +4130,27 @@ std::optional<settings::Keeper::Result> WindowController::takeSaved(double now) 
 
 bool WindowController::saveOnExit(std::chrono::milliseconds limit) {
     if (autosaveFile_.empty()) {
-        return true; // held, or nowhere to: nothing is written unasked
+        if (heldAutosave_.empty() || savingSince_ < 0.0) {
+            return true; // held, or nowhere to: nothing is written unasked
+        }
+        // But a SAVE pressed, whose folder had not answered yet, was asked for.
+        if (!keeper_.wait(savingTicket_, limit)) {
+            return false;
+        }
+        const std::optional<settings::Keeper::Result> asked = takeSaved(nowSeconds());
+        if (!asked || !asked->ok || autosaveFile_.empty()) {
+            return asked && asked->ok;
+        }
     }
     (void)takeSaved(nowSeconds());
     const std::string text = settings::toJson(currentSettings());
     if (text == savedText_ && !nothingSavedYet_ && !keeper_.busy() && autosaveFailedAt_ < 0.0) {
         return true;
     }
-    if (!keeper_.wait(keeper_.save(text), limit)) {
+    // Nothing changed, and only there was no file: one that has turned up since is the show, and
+    // this an empty one.
+    const bool nothingNew = text == savedText_ && !keeper_.busy() && autosaveFailedAt_ < 0.0;
+    if (!keeper_.wait(nothingNew ? keeper_.saveIfMissing(text) : keeper_.save(text), limit)) {
         return false;
     }
     const std::optional<settings::Keeper::Result> out = takeSaved(nowSeconds());
@@ -4045,7 +4178,12 @@ bool WindowController::showUnsaved() {
         std::string ignored;
         const std::optional<std::string> file =
             io::readFile(settings::presetFile(presetsFolder_, name), ignored);
-        if (file && *file == text) {
+        // Or as an older takt4 wrote it, whose file spells the same show another way: as this one
+        // would write it.
+        if (file &&
+            (*file == text ||
+             settings::presetJson(settings::loadChecked(settings::presetFile(presetsFolder_, name))
+                                      .settings.preset) == text)) {
             keptShow_ = show;
             return false;
         }
@@ -4066,7 +4204,7 @@ void WindowController::disarmReplacing() {
     }
     replacing_.clear();
     window_->set_import_armed(false);
-    publishPresets();
+    publishPresets(presetList_);
 }
 
 void WindowController::autosave(double now) {
@@ -4084,7 +4222,9 @@ void WindowController::autosave(double now) {
         ++autosaveTexts_;
     }
     std::string text = lookedText_;
-    if (text == savedText_) {
+    // As it is in the file — unless the last save did not come out, which is said for as long as it
+    // is so: a change taken back is written like any other, and "not being kept" is over with it.
+    if (text == savedText_ && autosaveFailedAt_ < 0.0) {
         pendingText_.clear();
         return;
     }
@@ -4100,7 +4240,7 @@ void WindowController::autosave(double now) {
     if (autosaveFailedAt_ >= 0.0 && now - autosaveFailedAt_ < kRetrySeconds) {
         return;
     }
-    (void)keeper_.save(pendingText_);
+    savingTicket_ = keeper_.save(pendingText_);
     savingSince_ = now;
 }
 
@@ -4364,6 +4504,8 @@ bool WindowController::deletePreset(std::string_view name) {
     if (name == loadedPreset_) {
         showIsPreset({});
     }
+    // Kept nowhere now, if that is where it was: LOAD replaced it without asking.
+    keptShow_.reset();
     return true;
 }
 
@@ -4379,7 +4521,7 @@ void WindowController::openPresets() {
         presets.on_name_typed([this](const slint::SharedString& text) {
             disarmReplacing();
             presetName_ = std::string(text);
-            publishPresets();
+            publishPresets(presetList_);
         });
         presets.on_save_clicked([this] {
             presetArmed_.clear();
@@ -4393,6 +4535,7 @@ void WindowController::openPresets() {
                 const std::string name = presetList_[static_cast<std::size_t>(row)];
                 // A LOAD from across the room goes straight through (`carryOut`): nobody there can
                 // be asked.
+                applyDrafts();
                 if (showUnsaved() && !replacing_.press("load " + name, nowSeconds())) {
                     (*presetsWindow_)
                         ->set_said("This show is not saved as a preset. Press REPLACE to load " +
@@ -4447,12 +4590,11 @@ void WindowController::openPresets() {
     (void)bringWindowToFront("takt4 presets");
 }
 
-void WindowController::publishPresets() {
+void WindowController::publishPresets(std::optional<std::vector<std::string>> names) {
     if (!presetsWindow_) {
         return;
     }
-    presetList_ = presetNames();
-    presetsListedAt_ = nowSeconds();
+    presetList_ = names ? *std::move(names) : presetNames();
     std::vector<PresetRow> rows;
     rows.reserve(presetList_.size());
     for (const std::string& name : presetList_) {
@@ -4613,6 +4755,14 @@ void WindowController::retryControls(double now) {
             recheckMidiInputs(listed.inputs);
         }
         relistMidi(listed);
+        // **And a START of its own that a source was not there for** (`startAtLaunch`), as an
+        // input's is waited for: a MIDI clock once its device is on the list, and the others as
+        // often. Not under a picker the operator has open.
+        if (startWhenFound_ && following() && !running() && !window_->get_hand_on() &&
+            window_->get_timing_ready() &&
+            (timing_ != Timing::MidiClock || output::findMidiPort(listed.inputs, clockPort_))) {
+            requestToggleRun();
+        }
     }
     // The card the CDJs were joined on, looked for on the machine: gone — a cable plugged back
     // in, a new link-local address — and the network leaves and joins again on the card they are
@@ -4901,12 +5051,7 @@ void WindowController::logStatus(const std::string& text, bool error) {
     // And to a show controller listening, as `/status/log` (`remote`), and the file, when it is
     // kept.
     remoteLog_.push(remote::LogLine{error ? "warning" : "info", text});
-    if (!eventLog_.write(error, text) && !std::exchange(eventLogFailed_, true)) {
-        line_.say("Could not write " + io::pathText(eventLog_.file()) +
-                      ", so what takt4 says is not being kept.",
-                  true, nowSeconds());
-        refreshStatus();
-    }
+    eventLog_.write(error, text);
 }
 
 void WindowController::raiseTrouble(StatusLine::Trouble which, const std::string& text) {
@@ -4921,7 +5066,7 @@ bool WindowController::clearTrouble(StatusLine::Trouble which) {
     const std::string said = line_.troubleText(which);
     const bool was = line_.clear(which);
     if (was) {
-        (void)eventLog_.write(false, "Over: " + said);
+        eventLog_.write(false, "Over: " + said);
     }
     refreshStatus();
     return was;
@@ -5012,6 +5157,7 @@ void WindowController::pumpWhileDragged(void* self) {
 
 void WindowController::tick() {
     redraw();
+    sayEventLogTrouble();
     lookForMissingInput(nowSeconds());
     if (nowSeconds() - lateCheckedAt_ >= 0.5) {
         lateCheckedAt_ = nowSeconds();
@@ -5023,7 +5169,7 @@ void WindowController::tick() {
         modifiedCheckedAt_ = nowSeconds();
         showModified_ = !(currentSettings().preset == *loadedShow_);
         if (showModified_) {
-            publishPresets(); // "changed since", on its row
+            publishPresets(presetList_); // "changed since", on its row
         }
     }
     // What takt4 says about itself, for the heartbeat and the control socket's answers: after the
@@ -5045,10 +5191,17 @@ void WindowController::redraw() {
     if (!tickProbe_.empty()) {
         writeTickProbe();
     }
-    // The presets window's list, for a file put in the folder by hand while it is open.
-    if (presetsWindow_ && (*presetsWindow_)->window().is_visible() &&
-        nowSeconds() - presetsListedAt_ >= 2.0) {
-        publishPresets();
+    // The presets window's list, for a file put in the folder by hand while it is open: asked for
+    // and picked up when it comes (`PresetLook`).
+    if (presetsWindow_ && (*presetsWindow_)->window().is_visible()) {
+        if (nowSeconds() - presetsListedAt_ >= 2.0) {
+            presetsListedAt_ = nowSeconds();
+            presetLook_.ask(presetsFolder_);
+        }
+        if (std::optional<std::vector<std::string>> names = presetLook_.take();
+            names && *names != presetList_) {
+            publishPresets(std::move(names));
+        }
     }
     // Half a second apart rather than every round: this walks the thread's top-level windows
     // and subclasses any it has not already, which is how the editor gets covered when it is
@@ -5105,7 +5258,7 @@ void WindowController::redraw() {
     }
     if (replacing_.lapse(nowSeconds())) {
         window_->set_import_armed(false);
-        publishPresets();
+        publishPresets(presetList_);
     }
     if (!heldAutosave_.empty() && savingSince_ >= 0.0) {
         (void)takeSaved(nowSeconds()); // a SAVE its folder had not answered
@@ -5346,6 +5499,8 @@ void WindowController::pickTiming(int index) {
         return;
     }
     timing_ = static_cast<Timing>(index);
+    startWhenFound_ = false; // it was for the source before this one
+    startAfterLook_ = false;
     applyTiming();
     // **What START needs is said over an error too**, which was about the source left: the audio's
     // "No input device" stayed up over the MIDI clock's "pick its input", and the clock's over the
@@ -5548,7 +5703,7 @@ bool WindowController::startFollowing() {
     } else if (source == nullptr && timing_ == Timing::ProLink) {
         std::string problem;
         if (!cdjs_->open(problem)) {
-            setStatus("Cannot follow the CDJs: " + problem, true);
+            sayCannotFollow("Cannot follow the CDJs: " + problem);
             return false;
         }
         source = cdjFollower_.get();
@@ -5560,7 +5715,7 @@ bool WindowController::startFollowing() {
         try {
             (void)clockFollower_.listen(clockPort_);
         } catch (const std::exception& e) {
-            setStatus(std::string("Cannot follow the MIDI clock: ") + e.what(), true);
+            sayCannotFollow(std::string("Cannot follow the MIDI clock: ") + e.what());
             return false;
         }
         clockFollower_.setObeyStartStop(clockObey_);
@@ -5573,6 +5728,14 @@ bool WindowController::startFollowing() {
     followed_.start(*source, options);
     runningSource_ = source;
     return true;
+}
+
+void WindowController::sayCannotFollow(const std::string& why) {
+    if (startWhenFound_ && startRefusal_ == why) {
+        return;
+    }
+    startRefusal_ = why;
+    setStatus(why + (startWhenFound_ ? " \xE2\x80\x94 takt4 goes on trying." : ""), true);
 }
 
 void WindowController::stopFollowing() noexcept {

@@ -1,3 +1,4 @@
+#include "core/io/atomic_file.hpp"
 #include "core/settings/keeper.hpp"
 #include "core/settings/settings.hpp"
 
@@ -101,6 +102,26 @@ TEST_CASE("a save over what somebody else has written keeps theirs beside it",
     CHECK(filesIn(dir).size() == 2);
 }
 
+TEST_CASE("a save for want of a file leaves one that has turned up as it is",
+          "[settings][keeper]") {
+    const TempDir dir;
+    const std::filesystem::path file = dir.path() / "settings.json";
+    Keeper keeper;
+    keeper.keep(file, std::nullopt);
+    REQUIRE(keeper.wait(keeper.saveIfMissing("nearly empty"), std::chrono::seconds(5)));
+    CHECK(bytesOf(file) == "nearly empty");
+    write(file, "the real show");
+    REQUIRE(keeper.wait(keeper.saveIfMissing("nearly empty"), std::chrono::seconds(5)));
+    const std::optional<Keeper::Result> out = keeper.result();
+    REQUIRE(out);
+    CHECK(out->ok);
+    CHECK(out->aside.empty());
+    CHECK(bytesOf(file) == "the real show");
+    CHECK(filesIn(dir).size() == 1);
+    // And a save that is asked for puts it aside, as nothing is known of it.
+    REQUIRE_FALSE(saved(keeper, "typed since").aside.empty());
+}
+
 TEST_CASE("a file takt4 did not read is put aside by the save that replaces it",
           "[settings][keeper]") {
     const TempDir dir;
@@ -197,6 +218,22 @@ TEST_CASE("a save that fails says why, and the file stands", "[settings][keeper]
     keeper.setWriter({});
     CHECK(saved(keeper, "more").ok);
     CHECK(bytesOf(file) == "more");
+    // **Over somebody else's, theirs is put back where it was**: moved aside for nothing, it left
+    // no settings at all, and the next start was an empty show.
+    write(file, "the other computer's show");
+    keeper.setWriter([](std::string_view, const std::filesystem::path&) { return false; });
+    const Keeper::Result over = saved(keeper, "even more");
+    CHECK_FALSE(over.ok);
+    CHECK(over.aside.empty());
+    CHECK(bytesOf(file) == "the other computer's show");
+    CHECK(filesIn(dir).size() == 1);
+    // Still theirs, so it is kept beside the save that does come out.
+    keeper.setWriter({});
+    const Keeper::Result then = saved(keeper, "even more");
+    CHECK(then.ok);
+    REQUIRE_FALSE(then.aside.empty());
+    CHECK(bytesOf(then.aside) == "the other computer's show");
+    CHECK(bytesOf(file) == "even more");
     // A folder in its place is not written over, nor moved.
     std::filesystem::remove(file);
     std::filesystem::create_directory(file);
@@ -266,3 +303,20 @@ TEST_CASE("a start waits a moment for a settings file another program has open, 
     SKIP("a file another program has open is read all the same here");
 #endif
 }
+
+#if defined(_WIN32)
+TEST_CASE("a file on a share that is not there could not be read, and is no fresh start",
+          "[settings][keeper]") {
+    // The two were told apart by the standard library's "not found", which it says of both: a
+    // server switched off read as no settings yet.
+    std::string problem;
+    CHECK_FALSE(takt4::io::readFile(R"(\\127.0.0.1\takt4-no-such-share\settings.json)", problem));
+    INFO(problem);
+    CHECK_FALSE(problem.empty());
+    const TempDir dir;
+    CHECK_FALSE(takt4::io::readFile(dir.path() / "none.json", problem));
+    CHECK(problem.empty());
+    CHECK_FALSE(takt4::io::readFile(dir.path() / "no folder" / "none.json", problem));
+    CHECK(problem.empty());
+}
+#endif

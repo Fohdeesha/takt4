@@ -119,6 +119,9 @@ Replaced replaceProfile(std::vector<FixtureProfile>& library, std::size_t index,
         const std::vector<ProfileChannel>& then = was->parts[static_cast<std::size_t>(part - 1)];
         const std::vector<ProfileChannel>& now = mode->parts[static_cast<std::size_t>(part - 1)];
         if (then.size() != as.channels.size()) {
+            // But not without a word: a channel added or taken out by hand went, and every level
+            // and role set beside it.
+            out.lost.push_back(fixture.name);
             continue;
         }
         bool lost = false;

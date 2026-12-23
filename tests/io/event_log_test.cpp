@@ -4,13 +4,17 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 using takt4::io::EventLog;
+using takt4::io::EventLogWriter;
 using takt4::test::TempDir;
 
 namespace {
@@ -81,4 +85,52 @@ TEST_CASE("the event log is kept to a size, the latest of it always there", "[io
     }
     CHECK(next < 900);
     CHECK(kept.find("line " + std::to_string(next - 1) + ".") == std::string::npos);
+}
+
+TEST_CASE("a log whose folder does not answer holds nobody who writes to it", "[io]") {
+    // Written by the window's own thread, a line said while a share was away held PANIC with it.
+    using namespace std::chrono_literals;
+    const TempDir dir;
+    const std::filesystem::path file = dir.path() / "takt4-events.txt";
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<int> tried{0};
+    {
+        EventLogWriter log;
+        log.write(true, "nobody asked for this");
+        log.keepIn(file);
+        log.write(true, "nor this");
+        log.setOn(true);
+        log.setWriter([released, &tried](bool, std::string_view) {
+            ++tried;
+            released.wait();
+            return false;
+        });
+        const auto began = std::chrono::steady_clock::now();
+        for (int i = 0; i < 1500; ++i) {
+            log.write(false, "line " + std::to_string(i));
+        }
+        CHECK_FALSE(log.wait(20ms));
+        CHECK(std::chrono::steady_clock::now() - began < 500ms);
+        CHECK_FALSE(log.failed()); // nothing has come out either way
+        log.setWriter({});
+        release.set_value();
+        REQUIRE(log.wait(5s));
+        CHECK(tried == 1);
+        CHECK(log.failed()); // the first
+        CHECK_FALSE(log.failed());
+        log.write(false, "and on it goes");
+    }
+    // What could wait was kept, in order, what could not is counted, and the last line is there
+    // though the log went straight after it.
+    const std::string text = textOf(file);
+    CHECK(text.find("nobody asked") == std::string::npos);
+    CHECK(text.find("nor this") == std::string::npos);
+    CHECK(text.find("  line 0\n") == std::string::npos);
+    CHECK(text.find("  line 1\n") < text.find("  line 2\n"));
+    CHECK(text.find("  line 999\n") != std::string::npos);
+    CHECK(text.find(" lines were not kept") > text.find("  line 999\n"));
+    CHECK(text.find(" lines were not kept") < text.find("  and on it goes\n"));
+    CHECK(text.find("  line 1400\n") == std::string::npos);
+    CHECK(text.find("  and on it goes\n") != std::string::npos);
 }

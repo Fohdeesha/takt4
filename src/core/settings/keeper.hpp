@@ -51,6 +51,10 @@ public:
 
     /// Has `text` written, in place of any still waiting. A ticket for `wait`.
     std::uint64_t save(std::string text);
+    /// The same, **unless there is a file there by now**, which is then left as it is: what the way
+    /// out writes when nothing has been changed since a start that found none. One that was only
+    /// late — a share that came up after takt4 — holds the show, and this an empty one.
+    std::uint64_t saveIfMissing(std::string text);
     /// A save handed over has not come out yet.
     bool busy() const;
     /// Whether the save of `ticket`, or a later one, has come out within `limit`.
@@ -65,6 +69,7 @@ public:
 private:
     struct State;
     static void loop(const std::shared_ptr<State>& state);
+    std::uint64_t hand(std::string text, bool onlyIfMissing);
 
     std::filesystem::path file_;
     std::shared_ptr<State> state_;

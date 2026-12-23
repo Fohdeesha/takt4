@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <utility>
 
 namespace takt4::ui {
 
@@ -99,8 +100,11 @@ audio::InputWatchdog::Reading InputSession::watch(double now) {
 }
 
 void InputSession::hold(const std::string& why, double now) {
-    held_ = true;
     askedAt_ = now;
+    if (std::exchange(held_, true)) {
+        return; // said, with what it asked the first time: a clock that wanders is a new "why"
+                // at every look
+    }
     host_->inputTrouble(name() + " keeps asking to be reopened, so it is left as it is. Check its "
                                  "clock and sample rate.",
                         why + ": reopened " + std::to_string(kMostRestarts) +
@@ -157,6 +161,7 @@ void InputSession::pollRestart(double now) {
         resyncs_ = 0;
         watchdog_.reset(rate, now);
         (void)audio::takeAsioDriverEvents();
+        host_->inputTrouble({}, {}); // that it was being left as it is, when it had been
         host_->inputOpened();
         // News and not trouble: it is fixed, and asks for nothing.
         host_->inputSays(why + "; reopened at " + whole(rate) + " Hz.\n" + host_->latencyFigures());
@@ -295,6 +300,14 @@ void InputSession::pollLost(double now) {
             return;
         }
         if (now < nextTry_) {
+            return;
+        }
+        if (stream != nullptr && input_ && input_->device.isLoopback && !stream->counters().ended) {
+            // **A loopback that is open and sends nothing is one with nothing playing**, which is
+            // where it is waited for: closed and opened again for as long as nothing played, it
+            // said "no audio" and could miss the first beats of what did.
+            enter(Phase::Running, now);
+            host_->inputTrouble({}, {});
             return;
         }
         // Open, and nothing came: that was a try. Closed again for the next.

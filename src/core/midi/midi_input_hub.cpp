@@ -32,6 +32,8 @@ struct MidiInputHub::Port {
     /// A device was opened for it — false only for a test's (`attachWithoutPort`), which has
     /// nothing to open again.
     bool wasOpened = false;
+    /// Why it would not open again, as last reported (`Recheck::refused`): empty since it did.
+    std::string refusal;
 };
 
 namespace {
@@ -365,8 +367,16 @@ MidiInputHub::Recheck MidiInputHub::recheck(const std::vector<std::string>& list
             errors->raise();
             in->ignoreTypes(/*sysex=*/true, /*time=*/false, /*sense=*/true);
         } catch (const RtMidiError& error) {
-            // Listed, and would not open: another program took it while it was out.
-            result.refused.push_back(found.name + ": " + error.getMessage());
+            // Listed, and would not open: another program took it while it was out. Told once, and
+            // again only for another reason: it is tried at every look, every few seconds.
+            const std::string why = error.getMessage();
+            const std::lock_guard<std::mutex> lock(mutex_);
+            const auto still = std::find_if(ports_.begin(), ports_.end(), [&](const auto& port) {
+                return port.get() == found.port;
+            });
+            if (still != ports_.end() && std::exchange(found.port->refusal, why) != why) {
+                result.refused.push_back(found.name + ": " + why);
+            }
             continue;
         }
         bool installed = false;
@@ -379,6 +389,7 @@ MidiInputHub::Recheck MidiInputHub::recheck(const std::vector<std::string>& list
                 found.port->errors = std::move(errors);
                 found.port->in = std::move(in);
                 found.port->lost = false;
+                found.port->refusal.clear();
                 found.port->name = name;
                 // Last, as `listen` does: a message arriving now waits for the lock.
                 found.port->in->setCallback(&MidiInputHub::received, found.port);

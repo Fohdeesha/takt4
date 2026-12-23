@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,6 +43,22 @@ std::string presetNameProblem(std::string_view name);
 /// ignoring the case of A to Z. Names that could not have been saved (`presetNameProblem`) are
 /// left out, and so is everything that is not a file. Empty for a folder that is not there.
 std::vector<std::string> listPresets(const std::filesystem::path& folder);
+
+/// **The same, asked for and not waited for**: what the presets window looks at every couple of
+/// seconds while it is open. The folder may be on a share, and one that has gone away held the
+/// window's thread — PANIC with it — at every look, for as long as Windows waits for a server.
+class PresetLook {
+public:
+    PresetLook();
+    /// Has `folder` listed, on a thread of its own. Nothing while the last look has not come back.
+    void ask(std::filesystem::path folder);
+    /// What the last look found, once.
+    std::optional<std::vector<std::string>> take();
+
+private:
+    struct State;
+    std::shared_ptr<State> state_;
+};
 
 /// The one of `names` that `name` asks for: the one spelled the same, or else the one spelled the
 /// same ignoring the case of A to Z, when only one is. Nothing otherwise.

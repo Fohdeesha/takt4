@@ -14,6 +14,7 @@
 #include "core/output/output_runner.hpp"
 #include "core/remote/remote.hpp"
 #include "core/settings/keeper.hpp"
+#include "core/settings/presets.hpp"
 #include "core/settings/settings.hpp"
 #include "core/timing/external_beats.hpp"
 #include "core/timing/grid_source.hpp"
@@ -192,7 +193,7 @@ public:
     /// Where what the window says is kept while it is ticked (`setEventLog`).
     void keepEventLogIn(const std::filesystem::path& file);
     void setEventLog(bool on);
-    const io::EventLog& eventLog() const noexcept { return eventLog_; }
+    io::EventLogWriter& eventLog() noexcept { return eventLog_; }
     /// A restart's reopen is with the driver.
     bool restarting() const noexcept { return session_.phase() == InputSession::Phase::Restarting; }
 
@@ -889,6 +890,9 @@ private:
     /// own thread. False, with the status line saying why, when it could not be — no MIDI port
     /// picked, or one that would not open.
     bool startFollowing();
+    /// Why it could not, on the status line: once, where takt4 is trying by itself
+    /// (`startWhenFound_`), until there is another reason.
+    void sayCannotFollow(const std::string& why);
     /// STOP of the same.
     void stopFollowing() noexcept;
     /// The source's readings, its strip and its note: each round, running or not.
@@ -985,6 +989,20 @@ private:
     /// And it looks because the audio did not start: what comes of it is said when it does.
     bool lookForAudio_ = false;
     bool startAfterLook_ = false;
+    /// START, for whatever waited for the look now over: the press, when there was one, and never
+    /// anything that is running already or follows a source. A START and STOP are one button, and
+    /// this one pressed STOP on a show that had been started on the CDJs meanwhile.
+    void startAfterLook(bool wanted);
+    /// **A START nobody pressed, waiting for its driver** (`lookForMissingInput`): opened without
+    /// holding this thread, which a driver can do for ten seconds, every half a minute.
+    bool quietStart_ = false;
+    void beginQuietStart();
+    void pollQuietStart(double now);
+    /// Why the last START by itself came to nothing, so that the next that does for the same reason
+    /// says nothing: a night of them was a night of the same line in the log.
+    std::string startRefusal_;
+    /// The run has its input: everything after the open, whoever asked for it.
+    void runBegan(const std::string& importSaid);
     double nextLookAt_ = -1.0; ///< negative before the first is due
     bool startListening_ = false;
     bool startWhenFound_ = false;
@@ -1250,8 +1268,9 @@ private:
     /// twice a second, and said once rather than on every attempt.
     double autosaveFailedAt_ = -1.0;
     settings::Keeper keeper_;
-    /// When the save under way was handed over; negative with none.
+    /// When the save under way was handed over; negative with none. And which it is.
     double savingSince_ = -1.0;
+    std::uint64_t savingTicket_ = 0;
     /// There was no settings file when the autosave began, so the way out writes one.
     bool nothingSavedYet_ = false;
     /// The show as it was last saved as a preset, exported, loaded or imported.
@@ -1261,9 +1280,10 @@ private:
     float peak_ = 0.0f;
     /// What the status line has to say, and what it shows now.
     StatusLine line_;
-    io::EventLog eventLog_;
+    io::EventLogWriter eventLog_;
     /// It could not be written, said once.
     bool eventLogFailed_ = false;
+    void sayEventLogTrouble();
     StatusLine::Line statusShown_;
     std::uint64_t ticks_ = 0;
     /// When `tick` last ran, on `nowSeconds()`'s clock; negative before it has.
@@ -1331,7 +1351,10 @@ private:
     /// names they show in order, the name box's text, and the preset whose × was pressed once —
     /// by name, as a preset copied in meanwhile moves the rows. Listed again every couple of
     /// seconds while it is open, for files the operator puts in the folder themselves.
-    void publishPresets();
+    /// With the folder as `names` has it, or listed here and now: only for what somebody has just
+    /// pressed, never for what the window does by itself.
+    void publishPresets(std::optional<std::vector<std::string>> names = std::nullopt);
+    settings::PresetLook presetLook_;
     /// What the last button in it did, as the status line says it, in the window itself.
     void presetsSay();
     /// The preset the show was last loaded from or saved as, the show as it was then, and whether

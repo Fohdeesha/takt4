@@ -6,10 +6,13 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 using takt4::settings::findPreset;
@@ -192,4 +195,30 @@ TEST_CASE("deleting a preset deletes its file and no other", "[settings]") {
     CHECK_FALSE(problem.empty());
     CHECK(std::filesystem::exists(temp.path() / "settings.json"));
     CHECK(listPresets(folder) == std::vector<std::string>{"keep"});
+}
+
+TEST_CASE("the presets asked for and not waited for are the ones listed", "[settings][presets]") {
+    const takt4::test::TempDir dir;
+    takt4::settings::PresetLook look;
+    CHECK_FALSE(look.take());
+    const auto found = [&look] {
+        std::optional<std::vector<std::string>> names;
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!names && std::chrono::steady_clock::now() < until) {
+            names = look.take();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        REQUIRE(names);
+        return *names;
+    };
+    look.ask(dir.path());
+    CHECK(found().empty());
+    CHECK_FALSE(look.take()); // once
+    std::ofstream(dir.path() / "Friday.json") << "{}";
+    look.ask(dir.path());
+    look.ask(dir.path()); // one at a time
+    CHECK(found() == std::vector<std::string>{"Friday"});
+    look.ask(dir.path() / "no such folder");
+    CHECK(found().empty());
+    look.ask(dir.path()); // and gone while it looks
 }

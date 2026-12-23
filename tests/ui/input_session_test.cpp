@@ -66,6 +66,7 @@ struct Desk final : InputSession::Host {
     std::string missing;
     int looked = 0;
     int opened = 0;
+    int troubles = 0;
     int letGo = 0;
     std::vector<std::pair<bool, std::string>> answers;
 
@@ -76,6 +77,7 @@ struct Desk final : InputSession::Host {
     void meterSays(const std::string& word) override { meter = word; }
     void inputSays(const std::string& text) override { said.push_back(text); }
     void inputTrouble(const std::string& now, const std::string& why) override {
+        ++troubles;
         trouble = now;
         reason = why;
     }
@@ -234,6 +236,18 @@ TEST_CASE("an input left as it is after too many reopens is taken up again once 
         rig.session.supervise(healthy(), {}, 105.0 + InputSession::kHoldSeconds + 100.0);
         CHECK(rig.session.held());
         CHECK(rig.desk.letGo == opens);
+    }
+    SECTION("one that goes on, its clock a little different every time, is said once") {
+        // Its rate is in the reason, so each look at a clock that wanders was another line in the
+        // log, all night.
+        const std::string why = rig.desk.reason;
+        const int told = rig.desk.troubles;
+        for (int i = 0; i < 20; ++i) {
+            rig.session.supervise(movedTo(48000.0 + i), {}, 106.0 + i);
+        }
+        CHECK(rig.session.held());
+        CHECK(rig.desk.troubles == told);
+        CHECK(rig.desk.reason == why);
     }
     SECTION("a clock that has moved is measured, not said, and is acted on") {
         // Once a minute at the most: it was reopened a moment ago.

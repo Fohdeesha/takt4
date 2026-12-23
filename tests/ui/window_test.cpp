@@ -10,12 +10,14 @@
 #include "core/engine/live_tracker.hpp"
 #include "core/fixtures/fixture_library.hpp"
 #include "core/fixtures/import.hpp"
+#include "core/io/atomic_file.hpp"
 #include "core/io/utf8.hpp"
 #include "core/io/wav_file.hpp"
 #include "core/output/osc_message.hpp"
 #include "core/output/output_target.hpp"
 #include "core/remote/remote.hpp"
 #include "core/sandbox.hpp"
+#include "core/settings/presets.hpp"
 #include "core/settings/settings.hpp"
 #include "core/tracking/tempo_tracker.hpp"
 #include "core/trigger/generator.hpp"
@@ -192,6 +194,15 @@ void oneInput(LiveTracker& tracker) {
 void rescanned(WindowController& controller) {
     waitUntil(controller, [&] { return !controller.rescanning(); });
     REQUIRE_FALSE(controller.rescanning());
+}
+
+/// A few redraws, for whatever something set going to have gone.
+void severalRedraws(WindowController& controller) {
+    for (int i = 0; i < 60; ++i) {
+        controller.tick();
+        slint::platform::update_timers_and_animations();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
 }
 
 /// A restart's reopen, asked after as the redraws ask after it, until it has come out — it is
@@ -4410,6 +4421,26 @@ TEST_CASE("an outage that looks for the devices again finds its interface there 
         CHECK(status.find("Cannot open MOTU Pro Audio") != std::string::npos);
     }
 
+    SECTION("missed by one look and found by the next, it is here again") {
+        // It went on being "not here" for as long as takt4 ran, with its name in the box: a START
+        // from a show controller was refused.
+        const std::vector<InputDevice> all = machine;
+        machine.pop_back();
+        tries(1);
+        REQUIRE(controller.deviceIndex() == -1);
+        REQUIRE(controller.inputMissing());
+        machine = all;
+        tries(2);
+        CHECK(selected() == "MOTU Pro Audio");
+        CHECK_FALSE(controller.inputMissing());
+        controller.toggleRun();
+        CHECK(std::string(controller.window().get_status()).find("is not here") ==
+              std::string::npos);
+        controller.toggleRun();
+        CHECK(std::string(controller.window().get_status()).find("Cannot open MOTU Pro Audio") ==
+              0);
+    }
+
     SECTION("an interface that is not there is not replaced by another") {
         machine = {device("USB Mic", 0, "MME", 1), device("Realtek Mic", 1, "MME", 2),
                    device("Speakers (loopback)", 2, "Windows WASAPI", 2)};
@@ -5142,6 +5173,47 @@ TEST_CASE("a loopback with nothing playing on it is waited for with the stream l
     CHECK(tracker.running());
     CHECK_FALSE(controller.window().get_input_lost());
     controller.toggleRun();
+}
+
+TEST_CASE("a loopback opened again with nothing playing on it is left open", "[ui][hardware]") {
+    // Its output unplugged and plugged back in between two songs: open, and silent because nothing
+    // played, it was closed and opened again at every try, "no audio" in red, and what played next
+    // could begin in one of the gaps.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const std::optional<InputDevice> quiet = idleLoopback(tracker);
+    if (!quiet) {
+        SKIP("something is playing on every loopback on this machine");
+    }
+    INFO(quiet->name);
+    std::atomic<int> opens{0};
+    tracker.setAudioJobHook(
+        [&opens](const char* what) { opens += std::string_view(what) == "open" ? 1 : 0; });
+    WindowController controller(tracker);
+    double now = 100.0;
+    controller.beginOutageOn({*quiet, takt4::audio::ChannelSelection::single(0)}, now);
+    const auto supervised = [&](double at) {
+        controller.superviseInput({}, {}, at);
+        REQUIRE(waitFor([&] {
+            controller.superviseInput({}, {}, at);
+            return !controller.outageAsking();
+        }));
+    };
+    for (int step = 0; step < 8 && controller.window().get_input_lost(); ++step) {
+        now += 1.1;
+        supervised(now);
+    }
+    CHECK_FALSE(controller.window().get_input_lost());
+    const int opened = opens;
+    CHECK(opened >= 1);
+    for (int step = 0; step < 6; ++step) {
+        now += 31.0;
+        supervised(now);
+    }
+    CHECK(opens == opened);
+    CHECK(tracker.running());
+    CHECK_FALSE(controller.window().get_input_lost());
+    controller.toggleRun();
+    tracker.setAudioJobHook({});
 }
 
 TEST_CASE("an input that opens again and sends nothing is not back", "[ui][hardware]") {
@@ -14700,6 +14772,86 @@ TEST_CASE("an interface switched on after takt4 is said to be missing, and found
         waitUntil(controller, [&] { return status().find("Cannot open") == 0; });
         CHECK(status().find("Cannot open Webcam Mic") == 0);
     }
+    SECTION("START and then RESCAN pressed while takt4 looks: the START is carried out, once") {
+        // Told it would be, it was forgotten, and carried out by the next look that finished.
+        controller.lookForMissingInput(81.0);
+        REQUIRE(controller.rescanning());
+        controller.toggleRun();
+        window.invoke_rescan_clicked();
+        rescanned(controller);
+        waitUntil(controller, [&] { return status().find("Cannot open") == 0; });
+        CHECK(status().find("Cannot open Webcam Mic") == 0);
+        waitUntil(controller, [&] { return !window.get_run_busy(); });
+        controller.showNotice("quiet");
+        controller.lookForMissingInput(112.0);
+        rescanned(controller);
+        severalRedraws(controller);
+        CHECK(status().find("Cannot open") == std::string::npos);
+    }
+    SECTION("a source followed since is not stopped by what the look finds") {
+        controller.lookForMissingInput(81.0);
+        REQUIRE(controller.rescanning());
+        controller.toggleRun(); // waiting for the look
+        takt4::testing::FakeGridSource source([&controller] { return linkNow(controller); }, 120.0,
+                                              static_cast<double>(linkNow(controller)));
+        controller.followForTests(&source);
+        window.invoke_timing_picked(1);
+        controller.toggleRun();
+        REQUIRE(controller.followed().running());
+        machine = {webcam, motuAt(1)};
+        rescanned(controller);
+        severalRedraws(controller);
+        CHECK(controller.followed().running());
+        controller.toggleRun();
+        controller.followForTests(nullptr);
+    }
+    SECTION("mono ticked while takt4 looks is how it is listened to when it is found") {
+        const auto showsMotu = [&] {
+            // The missing one's own entry, last in the list, picked again.
+            window.invoke_device_picked(0);
+            window.invoke_device_picked(static_cast<int>(controller.devices().size()));
+        };
+        showsMotu();
+        REQUIRE(window.get_input_missing());
+        controller.lookForMissingInput(200.0);
+        controller.lookForMissingInput(240.0);
+        REQUIRE(controller.rescanning());
+        const bool mono = !controller.currentSettings().machine.mono;
+        window.invoke_input_mono_toggled(mono);
+        machine = {webcam, motuAt(1)};
+        rescanned(controller);
+        CHECK(controller.deviceIndex() == 1);
+        CHECK(controller.currentSettings().machine.mono == mono);
+        CHECK(window.get_input_mono() == mono);
+    }
+    SECTION("one picked by hand and missed by a look is still the one wanted") {
+        // Whatever else there was took its place, was saved, and was what the next START opened.
+        InputDevice other = webcam;
+        other.name = "Line In";
+        machine = {webcam, other};
+        controller.rescanDevices();
+        rescanned(controller);
+        window.invoke_device_picked(1);
+        REQUIRE(controller.currentSettings().machine.deviceName == "Line In");
+        const bool none = GENERATE(false, true);
+        INFO((none ? "nothing there at all" : "the webcam alone there"));
+        machine.clear();
+        if (!none) {
+            machine.push_back(webcam);
+        }
+        controller.rescanDevices();
+        rescanned(controller);
+        CHECK(controller.currentSettings().machine.deviceName == "Line In");
+        CHECK(controller.inputMissing());
+        CHECK(window.get_input_missing());
+        controller.toggleRun();
+        CHECK(status().find("Cannot open") == std::string::npos);
+        machine = {other, webcam};
+        controller.rescanDevices();
+        rescanned(controller);
+        CHECK(controller.deviceIndex() == 0);
+        CHECK_FALSE(controller.inputMissing());
+    }
     SECTION("a list the operator has open is not replaced under them") {
         (void)takt4::tests::render(window, 1000, 934);
         window.window().dispatch_window_active_changed_event(true);
@@ -14814,6 +14966,50 @@ TEST_CASE("takt4 asked to press START when it opens does, on the input saved and
         CHECK(controller.window().get_run_busy()); // pressed again
         settled(controller);
     }
+    SECTION("the input is there and its driver slow to say no: nobody waits for it, and it is said "
+            "once") {
+        // Every half a minute the open was made on the window's own thread, which a driver can hold
+        // for ten seconds; and each time the same line went in the log.
+        machine = {motuAt(0)};
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        MainWindow& window = controller.window();
+        controller.startAtLaunch();
+        waitUntil(controller, [&] { return status(controller).find("Cannot open") == 0; });
+        waitUntil(controller, [&] { return !window.get_run_busy(); });
+        controller.showNotice("quiet");
+        std::atomic<int> opens{0};
+        tracker.setAudioJobHook([&opens](const char* what) {
+            if (std::string_view(what) == "open") {
+                ++opens;
+                std::this_thread::sleep_for(std::chrono::milliseconds(400));
+            }
+        });
+        for (int i = 0; i < 3; ++i) {
+            const double at = 100.0 + 100.0 * i;
+            const auto asked = std::chrono::steady_clock::now();
+            controller.lookForMissingInput(at);
+            controller.lookForMissingInput(at + 40.0);
+            CHECK(std::chrono::steady_clock::now() - asked < std::chrono::milliseconds(200));
+            CHECK(window.get_run_busy());
+            CHECK(std::string(window.get_run_busy_text()).find("OPENING") == 0);
+            waitUntil(controller, [&] { return !window.get_run_busy(); });
+            REQUIRE_FALSE(window.get_run_busy());
+            CHECK(controller.startWaiting());
+        }
+        CHECK(opens == 3);
+        CHECK(status(controller) == "quiet"); // the same reason, said before
+        SECTION("another input picked while it opens: it is not started") {
+            controller.lookForMissingInput(500.0);
+            controller.lookForMissingInput(540.0);
+            REQUIRE(window.get_run_busy());
+            window.invoke_device_picked(0);
+            CHECK_FALSE(controller.startWaiting());
+            waitUntil(controller, [&] { return !window.get_run_busy(); });
+            CHECK_FALSE(controller.wantsRunning());
+        }
+        tracker.setAudioJobHook({});
+    }
     SECTION("the input is not there: waited for, and started when it is") {
         const auto made = std::make_unique<WindowController>(tracker, saved);
         WindowController& controller = *made;
@@ -14859,6 +15055,43 @@ TEST_CASE("takt4 asked to press START when it opens does, on the input saved and
         settled(controller);
         CHECK_FALSE(controller.startWaiting());
         CHECK(status(controller) == "press Start to listen to Webcam Mic.");
+    }
+    SECTION("a MIDI clock whose device is switched on after the PC is waited for") {
+        saved.machine.timingSource = "midi-clock";
+        saved.machine.midiClockInPort = "Mixer";
+        const auto made = std::make_unique<WindowController>(tracker, saved);
+        WindowController& controller = *made;
+        WindowController::MidiPorts ports;
+        controller.setMidiPortLister([&ports] { return ports; });
+        controller.setControlRetrySeconds(0.05);
+        controller.startAtLaunch();
+        waitUntil(controller, [&] { return status(controller).find("Cannot follow") == 0; });
+        INFO(status(controller));
+        CHECK(status(controller).find("takt4 goes on trying") != std::string::npos);
+        CHECK(controller.startWaiting());
+        settled(controller);
+        CHECK_FALSE(controller.followed().running());
+        takt4::testing::FakeGridSource source([&controller] { return linkNow(controller); }, 120.0,
+                                              static_cast<double>(linkNow(controller)));
+        controller.followForTests(&source);
+        settled(controller);
+        CHECK_FALSE(controller.followed().running()); // its device is not on the list yet
+        ports.inputs = {"Mixer"};
+        SECTION("and followed once it is") {
+            waitUntil(controller, [&] { return controller.followed().running(); });
+            CHECK(controller.followed().running());
+            CHECK_FALSE(controller.startWaiting());
+            controller.toggleRun();
+            settled(controller);
+            CHECK_FALSE(controller.followed().running()); // STOP is STOP
+        }
+        SECTION("unless something else has been picked") {
+            controller.window().invoke_timing_picked(0);
+            CHECK_FALSE(controller.startWaiting());
+            settled(controller);
+            CHECK_FALSE(controller.followed().running());
+        }
+        controller.followForTests(nullptr);
     }
     SECTION("a source followed is followed") {
         saved.machine.timingSource = "link";
@@ -15075,6 +15308,9 @@ TEST_CASE("the event log is kept from the tick, beside the settings, and opened 
         out << in.rdbuf();
         return out.str();
     };
+    const auto written = [](WindowController& controller) {
+        REQUIRE(controller.eventLog().wait(std::chrono::seconds(5)));
+    };
     takt4::settings::Settings out;
     {
         WindowController controller(tracker);
@@ -15092,6 +15328,7 @@ TEST_CASE("the event log is kept from the tick, beside the settings, and opened 
             return !controller.outageAsking();
         }));
         controller.toggleRun();
+        written(controller);
         const std::string text = kept();
         INFO(text);
         // The outage as it went, each line with its time: how it began, the try, why, and the end.
@@ -15127,13 +15364,51 @@ TEST_CASE("the event log is kept from the tick, beside the settings, and opened 
         CHECK(controller.window().get_event_log());
         const std::size_t before = kept().size();
         controller.keepEventLogIn(file);
+        written(controller);
         CHECK(kept().substr(before).find(" opened.") != std::string::npos);
         controller.window().invoke_event_log_toggled(false);
+        written(controller);
         const std::size_t end = kept().size();
         controller.window().invoke_save_now();
+        written(controller);
         CHECK(kept().size() == end);
         CHECK_FALSE(controller.currentSettings().machine.eventLog);
     }
+}
+
+TEST_CASE("an event log whose folder does not answer holds neither the window nor PANIC", "[ui]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
+    const takt4::test::TempDir dir;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    WindowController controller(tracker);
+    controller.keepEventLogIn(dir.path() / "takt4-events.txt");
+    controller.eventLog().setWriter([released](bool, std::string_view) {
+        released.wait();
+        return false;
+    });
+    controller.window().invoke_event_log_toggled(true);
+    CHECK(std::string(controller.window().get_status()).find("its folder is not answering yet") !=
+          std::string::npos);
+    const auto began = std::chrono::steady_clock::now();
+    for (int i = 0; i < 20; ++i) {
+        controller.showNotice("line " + std::to_string(i));
+        controller.window().invoke_save_now();
+        controller.tick();
+    }
+    controller.window().invoke_panic_clicked();
+    CHECK(panickedNow(controller));
+    CHECK(std::chrono::steady_clock::now() - began < std::chrono::seconds(2));
+    controller.releasePanic();
+    // And said, once it is known that nothing is being kept.
+    release.set_value();
+    waitUntil(controller, [&] {
+        return std::string(controller.window().get_status()).find("is not being kept") !=
+               std::string::npos;
+    });
+    CHECK(std::string(controller.window().get_status()).find("is not being kept") !=
+          std::string::npos);
 }
 
 TEST_CASE("the status line opens the whole of what it says and what it said before, by a click",
@@ -15310,6 +15585,90 @@ TEST_CASE("a takt4 left idle does not write its old show over one edited elsewhe
     }
 }
 
+TEST_CASE("a settings file that turns up after the start is put aside, not taken for this one's",
+          "[ui][settings]") {
+    // Not there when the settings were read — a share a moment late — it was read again as the
+    // autosave began, taken for this window's own, and saved over with an empty show.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const takt4::test::TempDir dir;
+    const std::filesystem::path file = dir.path() / "settings.json";
+    WindowController controller(tracker);
+    {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << "the real show";
+    }
+    controller.enableAutosave(file, 0.0); // told nothing of what is in it
+    controller.setPhraseBars(3);
+    savedByItself(controller);
+    CHECK(takt4::settings::load(file).preset.phraseBars == 3);
+    int aside = 0;
+    for (const auto& entry : std::filesystem::directory_iterator(dir.path())) {
+        if (entry.path().filename().string().find(".other-") != std::string::npos) {
+            std::ifstream in(entry.path(), std::ios::binary);
+            CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "the real show");
+            ++aside;
+        }
+    }
+    CHECK(aside == 1);
+}
+
+TEST_CASE("changes that could not be kept are kept again once they are taken back",
+          "[ui][settings]") {
+    // Taken back, the show was as the file had it: nothing to write, so nothing ever said that it
+    // was being kept again.
+    LiveTracker tracker(kWeights, kStateSpace);
+    const takt4::test::TempDir dir;
+    const std::filesystem::path file = dir.path() / "settings.json";
+    WindowController controller(tracker);
+    REQUIRE(takt4::settings::save(controller.currentSettings(), file));
+    controller.enableAutosave(file, 0.0);
+    const int bars = static_cast<int>(controller.currentSettings().preset.phraseBars);
+    std::atomic<bool> full{true};
+    controller.keeper().setWriter(
+        [&full](std::string_view text, const std::filesystem::path& path) {
+            return !full && takt4::settings::saveText(text, path);
+        });
+    controller.setPhraseBars(bars + 1);
+    waitUntil(controller, [&] { return controller.window().get_not_saved(); });
+    REQUIRE(controller.window().get_not_saved());
+    controller.setPhraseBars(bars);
+    full = false;
+    // It is tried again every ten seconds.
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (controller.window().get_not_saved() && std::chrono::steady_clock::now() < until) {
+        controller.tick();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK_FALSE(controller.window().get_not_saved());
+    CHECK(std::string(controller.window().get_status()).find("not being kept") ==
+          std::string::npos);
+}
+
+TEST_CASE("a SAVE still waiting for its folder is waited for on the way out", "[ui][settings]") {
+    // Over a file held from the autosave — a newer takt4's — nothing is written unasked, and the
+    // way out took the SAVE that had been pressed for something nobody had asked for.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const std::filesystem::path file = takt4::settings::settingsFile();
+    std::filesystem::remove_all(file);
+    controller.holdAutosave(file, 0.0);
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    controller.keeper().setWriter(
+        [released](std::string_view text, const std::filesystem::path& path) {
+            released.wait();
+            return takt4::settings::saveText(text, path);
+        });
+    CHECK(controller.saveOnExit(std::chrono::milliseconds(10))); // nothing asked for, nothing owed
+    controller.setPhraseBars(3);
+    REQUIRE_FALSE(controller.saveNow());
+    CHECK_FALSE(controller.saveOnExit(std::chrono::milliseconds(50))); // and it is known not to be
+    release.set_value();
+    CHECK(controller.saveOnExit(std::chrono::seconds(5)));
+    CHECK(takt4::settings::load(file).preset.phraseBars == 3);
+    std::filesystem::remove_all(file);
+}
+
 TEST_CASE("a settings folder that does not answer holds neither the window nor PANIC",
           "[ui][settings]") {
     LiveTracker tracker(kWeights, kStateSpace);
@@ -15459,6 +15818,45 @@ TEST_CASE("a show saved nowhere else is replaced by a second press, not the firs
         presets.invoke_load_clicked(rowOfPreset("Empty"));
         CHECK(rules() == 0);
     }
+    SECTION("its preset deleted, it is saved nowhere") {
+        REQUIRE(controller.savePreset("Seven"));
+        REQUIRE(controller.deletePreset("Seven"));
+        presets.invoke_load_clicked(rowOfPreset("Empty"));
+        CHECK(rules() == 1);
+        CHECK(armed("Empty"));
+    }
+    SECTION("saved, and then something typed and not finished: that is asked about too") {
+        REQUIRE(controller.savePreset("Seven"));
+        controller.window().invoke_output_name_edited(0, "typed just now");
+        presets.invoke_load_clicked(rowOfPreset("Empty"));
+        CHECK(rules() == 1);
+        CHECK(armed("Empty"));
+        longEnough();
+        presets.invoke_load_clicked(rowOfPreset("Empty")); // and a second press is still a second
+        CHECK(rules() == 0);
+    }
+    SECTION("the file its preset was kept in written another way, as an older takt4 does") {
+        REQUIRE(controller.savePreset("Seven"));
+        const takt4::settings::Settings kept = controller.currentSettings();
+        const std::filesystem::path file = takt4::settings::presetFile(dir.path(), "Seven");
+        std::string problem;
+        const std::optional<std::string> text = takt4::io::readFile(file, problem);
+        REQUIRE(text);
+        {
+            std::ofstream out(file, std::ios::binary | std::ios::trunc);
+            out << *text << "\n\n";
+        }
+        const auto next = std::make_unique<WindowController>(tracker, kept);
+        next->usePresetsFolder(dir.path());
+        next->openPresets();
+        const auto rows = next->presetsWindow()->get_presets();
+        for (std::size_t i = 0; i < rows->row_count(); ++i) {
+            if (std::string(rows->row_data(i)->name) == "Empty") {
+                next->presetsWindow()->invoke_load_clicked(static_cast<int>(i));
+            }
+        }
+        CHECK(next->currentSettings().preset.rules.empty());
+    }
     SECTION("IMPORT asks the same, before its dialog") {
         controller.window().invoke_import_settings(); // the button; no dialog is opened by this
         CHECK(controller.window().get_import_armed());
@@ -15482,4 +15880,30 @@ TEST_CASE("a show saved nowhere else is replaced by a second press, not the firs
         }
         CHECK(next->currentSettings().preset.rules.empty());
     }
+}
+
+TEST_CASE("a preset put in the folder, or taken out of it, while the presets window is open is on "
+          "its list a moment later",
+          "[ui][settings][presets]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    const takt4::test::TempDir dir;
+    controller.usePresetsFolder(dir.path());
+    REQUIRE(controller.savePreset("One"));
+    controller.openPresets();
+    const auto names = [&controller] {
+        std::vector<std::string> out;
+        const auto rows = controller.presetsWindow()->get_presets();
+        for (std::size_t i = 0; i < rows->row_count(); ++i) {
+            out.emplace_back(rows->row_data(i)->name);
+        }
+        return out;
+    };
+    REQUIRE(names() == std::vector<std::string>{"One"});
+    std::filesystem::copy_file(dir.path() / "One.json", dir.path() / "Two.json");
+    waitUntil(controller, [&] { return names().size() == 2; });
+    CHECK(names() == std::vector<std::string>{"One", "Two"});
+    std::filesystem::remove(dir.path() / "One.json");
+    waitUntil(controller, [&] { return names().size() == 1; });
+    CHECK(names() == std::vector<std::string>{"Two"});
 }

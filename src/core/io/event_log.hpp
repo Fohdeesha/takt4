@@ -3,8 +3,11 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <thread>
 
 namespace takt4::io {
 
@@ -47,6 +50,50 @@ private:
     std::uintmax_t most_;
     std::filesystem::path file_;
     bool on_ = false;
+};
+
+/// **The log, written from a thread of its own.** It is beside the settings, which may be on a
+/// share: written by the window's thread, a line said while its server was away held that thread —
+/// PANIC, Escape, the input's supervision — for as long as Windows waits for one. A line is handed
+/// over with the time it was said, and `write` never waits for a disk.
+///
+/// The lines wait while a share does not answer, up to `kMostWaiting` of them; past that the newest
+/// are dropped, and how many is said in the log once it is written again.
+class EventLogWriter {
+public:
+    static constexpr std::size_t kMostWaiting = 1000;
+
+    explicit EventLogWriter(std::uintmax_t most = EventLog::kMostBytes);
+    /// Waits a moment for what is still to be written. A thread a dead share is holding is left to
+    /// it.
+    ~EventLogWriter();
+    EventLogWriter(const EventLogWriter&) = delete;
+    EventLogWriter& operator=(const EventLogWriter&) = delete;
+
+    void keepIn(std::filesystem::path file) { file_ = std::move(file); }
+    const std::filesystem::path& file() const noexcept { return file_; }
+    void setOn(bool on) noexcept { on_ = on; }
+    bool on() const noexcept { return on_; }
+
+    /// Hands a line over, as `EventLog::write` writes it. Nothing while off, or with no file.
+    void write(bool warning, std::string_view text,
+               std::chrono::system_clock::time_point at = std::chrono::system_clock::now());
+    /// Whether everything handed over has been written, or failed to be, within `limit`.
+    bool wait(std::chrono::milliseconds limit);
+    /// Whether a line could not be written since this was last asked.
+    bool failed();
+
+    /// For the tests: what writes a line, in place of the file — a share that does not answer.
+    void setWriter(std::function<bool(bool, std::string_view)> writer);
+
+private:
+    struct State;
+    static void loop(const std::shared_ptr<State>& state);
+
+    std::filesystem::path file_;
+    bool on_ = false;
+    std::shared_ptr<State> state_;
+    std::thread thread_;
 };
 
 } // namespace takt4::io
