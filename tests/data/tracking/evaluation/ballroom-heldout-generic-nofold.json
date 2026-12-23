@@ -14,18 +14,18 @@
   "octave_fold": "off",
   "per_group": {
     "ChaChaCha": {
-      "Downbeat F-measure": 0.9786840534666621,
-      "F-measure": 0.9773228015967063,
+      "Downbeat F-measure": 0.9823100570926658,
+      "F-measure": 0.9790709173284067,
       "files": 11
     },
     "Jive": {
-      "Downbeat F-measure": 0.9666362585902816,
-      "F-measure": 0.9669678915008673,
+      "Downbeat F-measure": 0.9419449005655903,
+      "F-measure": 0.9689099903768824,
       "files": 3
     },
     "Quickstep": {
-      "Downbeat F-measure": 0.9706152126545687,
-      "F-measure": 0.9640848909359858,
+      "Downbeat F-measure": 0.9634557054950614,
+      "F-measure": 0.9665921545060261,
       "files": 13
     },
     "Rumba-American": {
@@ -35,32 +35,32 @@
     },
     "Rumba-International": {
       "Downbeat F-measure": 0.9090909090909092,
-      "F-measure": 0.9553656220322886,
+      "F-measure": 0.9663546330212996,
       "files": 2
     },
     "Rumba-Misc": {
-      "Downbeat F-measure": 0.8941798941798941,
-      "F-measure": 0.9357830609425223,
+      "Downbeat F-measure": 0.9265873015873015,
+      "F-measure": 0.9477572347762787,
       "files": 3
     },
     "Samba": {
-      "Downbeat F-measure": 0.9198865316877739,
-      "F-measure": 0.9486832266084889,
+      "Downbeat F-measure": 0.9354637770786839,
+      "F-measure": 0.9563186306490238,
       "files": 14
     },
     "Tango": {
-      "Downbeat F-measure": 0.9540229885057472,
-      "F-measure": 0.9703106777147451,
+      "Downbeat F-measure": 0.9632822477650064,
+      "F-measure": 0.9666368607488934,
       "files": 8
     },
     "VienneseWaltz": {
-      "Downbeat F-measure": 0.975867269984917,
-      "F-measure": 0.9741636672895276,
+      "Downbeat F-measure": 0.9805806938159879,
+      "F-measure": 0.9772665643716388,
       "files": 4
     },
     "Waltz": {
-      "Downbeat F-measure": 0.7843177112742331,
-      "F-measure": 0.8524173318305508,
+      "Downbeat F-measure": 0.8494707843990141,
+      "F-measure": 0.8759560413281151,
       "files": 11
     }
   },
@@ -69,58 +69,58 @@
   "summary": {
     "Any Metric Level Continuous": {
       "files": 70,
-      "mean": 0.8951316434597749,
-      "median": 0.9336996336996337
+      "mean": 0.8751088051769169,
+      "median": 0.9420840787119857
     },
     "Any Metric Level Total": {
       "files": 70,
-      "mean": 0.9215784527399433,
-      "median": 0.9336996336996337
+      "mean": 0.9257022934165199,
+      "median": 0.9437410982750435
     },
     "Cemgil": {
       "files": 70,
-      "mean": 0.8810597440836486,
-      "median": 0.9173329029790648
+      "mean": 0.8877496165794619,
+      "median": 0.9189338881857603
     },
     "Cemgil Best Metric Level": {
       "files": 70,
-      "mean": 0.8810597440836486,
-      "median": 0.9173329029790648
+      "mean": 0.8877496165794619,
+      "median": 0.9189338881857603
     },
     "Correct Metric Level Continuous": {
       "files": 70,
-      "mean": 0.8951316434597749,
-      "median": 0.9336996336996337
+      "mean": 0.8751088051769169,
+      "median": 0.9420840787119857
     },
     "Correct Metric Level Total": {
       "files": 70,
-      "mean": 0.9215784527399433,
-      "median": 0.9336996336996337
+      "mean": 0.9257022934165199,
+      "median": 0.9437410982750435
     },
     "Downbeat F-measure": {
       "files": 70,
-      "mean": 0.9248911221633248,
-      "median": 0.9622507122507122
+      "mean": 0.9391433165091001,
+      "median": 0.9655172413793104
     },
     "F-measure": {
       "files": 70,
-      "mean": 0.9455479352469841,
-      "median": 0.9655172413793104
+      "mean": 0.9521821217213968,
+      "median": 0.9679474008629546
     },
     "Goto": {
       "files": 70,
-      "mean": 0.8714285714285714,
+      "mean": 0.8285714285714286,
       "median": 1.0
     },
     "Information gain": {
       "files": 70,
-      "mean": 0.611938224829482,
-      "median": 0.644322468571751
+      "mean": 0.6193215148103374,
+      "median": 0.647809674882212
     },
     "P-score": {
       "files": 70,
-      "mean": 0.9358694803087942,
-      "median": 0.936698717948718
+      "mean": 0.942758884465424,
+      "median": 0.9488214753382802
     },
     "Tempo accuracy 1": {
       "files": 70,

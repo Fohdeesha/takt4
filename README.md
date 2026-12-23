@@ -254,9 +254,9 @@ Multiple training sets, bolstered on off-kilter electronic music that trackers u
 
 | tested on | beat | downbeat |
 |---|---|---|
-| 23 handpicked difficult electronic tracks vs Beat This! | 0.84 (0.92 where two references agree) | 0.66 |
+| 23 handpicked difficult electronic tracks vs Beat This! | 0.86 (0.93 where two references agree) | 0.68 |
 | GiantSteps, 664 Beatport previews | tempo within 4% on 86% | |
-| Ballroom, 698 clips, counted in 3 and 4 | 0.95 | 0.93 |
+| Ballroom, 698 clips, counted in 3 and 4 | 0.96 | 0.94 |
 
 ## Building it from source
 
