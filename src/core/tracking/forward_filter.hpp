@@ -22,7 +22,7 @@ namespace takt4::tracking {
 /// relative posterior mass is the model comparison between them. The observation model is
 /// madmom's `RNNDownBeatTrackingObservationModel`: the first 1/λ_obs of every beat reads
 /// the network's beat probability, the first 1/λ_obs of the bar's first beat its downbeat
-/// probability, and everything else what is left over, spread over λ_obs − 1 parts.
+/// probability, and everything else what is left over, over `Options::nonBeatDivisor`.
 ///
 /// `process` is one step of the forward algorithm — a sparse transition, a multiply by the
 /// observation densities, a normalisation — over about 39 k states at the default 100 fps
@@ -55,11 +55,11 @@ namespace takt4::tracking {
 ///   * **Nothing is evidence until a beat has been heard.** Before the first beat of a run,
 ///     and again after `silence`, the posterior is left as it is and the frame reports no
 ///     tempo and no agreement. A flat activation is not "no beat" to madmom's observation
-///     model: any constant level other than exactly 1/λ_obs favours the tempo whose beat
-///     zone, rounded to whole frames, is the largest share of its interval — 3 of 33 frames,
-///     181.8 BPM. Digital silence, which the network reads as P(beat) 0.21 and P(downbeat)
-///     0.25, was decoded as evidence for it: locked in 3.5 s at a confidence of 0.95, with no
-///     beat ever called (2026-10-03). The particle filter's information gate never let that
+///     model: any constant level but the one the network means "don't know" by favours the
+///     tempo whose beat zone, rounded to whole frames, is the largest share of its interval — 3
+///     of 33 frames, 181.8 BPM. Digital silence, which the network reads as P(beat) 0.21 and
+///     P(downbeat) 0.25, was decoded as evidence for it: locked in 3.5 s at a confidence of 0.95,
+///     with no beat ever called (2026-10-03). The particle filter's information gate never let that
 ///     happen there. What counts as heard is coasting's test: a peak, not a level.
 ///
 /// Where the beats are read off the posterior is `Options::emission`, and it is the part
@@ -122,6 +122,26 @@ public:
         /// How many parts a beat is split into, the first of which is the beat state;
         /// madmom's default.
         std::uint32_t observationLambda = 16;
+        /// What P(neither) is divided by to score a state outside the beat zone, and what
+        /// P(downbeat) is multiplied by to score one in the bar's first.
+        ///
+        /// madmom's rule for the first is λ_obs − 1, the share of a bar with no beat in it, for a
+        /// network whose softmax is a plain probability. **This one's is not**: it was trained with
+        /// a beat weighted 60, a downbeat 200 and everything else 1, so the rarity of beats is
+        /// already out of what it says, and a frame it knows nothing about reads 0.35, 0.44 and
+        /// 0.21. Divided by 15 as well, any activation over 0.06 was evidence for a beat, and
+        /// noise, off-beats and busy music all pulled the tempo up.
+        ///
+        /// So the two are the ones that make "don't know" count for nothing, from the training
+        /// loss's weights w and the shares π of the frames in each class (2.7 % beats, 1.0 %
+        /// downbeats): (w_n π_n) / (w_b π_b) and (w_b π_b) / (w_d π_d). `assets/weights`' JSON
+        /// carries them with the weights they belong to.
+        ///
+        /// Measured on the 23 tracks of the electronic harness, against 15 and 1: beat F 0.843 to
+        /// 0.860, seconds locked at a wrong tempo 665 to 566. A plateau, not a lucky value: 0.25 to
+        /// 1 are all within 0.006 of the best.
+        double nonBeatDivisor = 0.59;
+        double downbeatScale = 0.81;
         /// Per-frame weight on a tempo outside the operator's window. 0.97 is what the
         /// prototype used: over a hundred frames an octave outside is down twenty times.
         double windowPenalty = 0.97;

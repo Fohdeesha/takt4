@@ -1,7 +1,8 @@
 # frame downbeat — the shipped chain's beats over tests/data/features/in-yer-face.wav
 5 0
-77 0
-141 0
+43 1
+89 0
+137 0
 185 1
 235 0
 281 0

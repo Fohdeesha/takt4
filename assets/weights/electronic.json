@@ -61,11 +61,26 @@
         "best-e76.pt"
       ],
       "verified": "recomputed on 2026-09-24 from the checkpoints in the run: every parameter within 2.4e-7 of soup-48-80.pt (float32 rounding); no other combination of the run's checkpoints came as close"
-    }
+    },
+    "class_weights": [
+      60,
+      200,
+      1
+    ],
+    "class_shares": [
+      0.027,
+      0.01,
+      0.963
+    ],
+    "class_shares_note": "beat, downbeat, neither: the share of the training mix's frames in each, from a sample of its crops"
   },
   "replaces": {
     "source": "build/training/runs/electronic-library-v2/best-e76.pt",
     "sha256": "c4cc143a56cbb6baebeee43d8dbf917c9551acee4ec6e377d0839dfa3680b104",
     "why": "checkpoint average of the same run; measured better on the operator's library and on GiantSteps, level on Ballroom beat F"
+  },
+  "decoder": {
+    "non_beat_divisor": 0.59,
+    "downbeat_scale": 0.81
   }
 }

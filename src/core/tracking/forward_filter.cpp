@@ -43,6 +43,10 @@ ForwardFilter::ForwardFilter(Options options) : options_(options) {
         throw std::invalid_argument(
             "ForwardFilter: a beat has to be split into at least two parts");
     }
+    if (!(options_.nonBeatDivisor > 0.0) || !(options_.downbeatScale > 0.0) ||
+        !std::isfinite(options_.nonBeatDivisor) || !std::isfinite(options_.downbeatScale)) {
+        throw std::invalid_argument("ForwardFilter: the scales of the densities are positive");
+    }
     if (!(options_.windowPenalty > 0.0) || !(options_.windowPenalty <= 1.0) ||
         !(options_.holdPenalty > 0.0) || !(options_.holdPenalty <= 1.0)) {
         throw std::invalid_argument("ForwardFilter: a penalty is a weight in (0, 1]");
@@ -438,10 +442,9 @@ TrackedFrame ForwardFilter::process(float beatActivation, float downbeatActivati
         down *= kActivationCeiling / both;
     }
     const double density[3] = {
-        std::max((1.0 - beat - down) / static_cast<double>(options_.observationLambda - 1),
-                 kDensityFloor),
+        std::max((1.0 - beat - down) / options_.nonBeatDivisor, kDensityFloor),
         std::max(beat, kDensityFloor),
-        std::max(down, kDensityFloor),
+        std::max(down * options_.downbeatScale, kDensityFloor),
     };
     // A beat heard is the activation up at the threshold *and* well clear of the lowest it has
     // been over half a slow beat — the top of a peak, not a plateau. See Options::coastContrast.

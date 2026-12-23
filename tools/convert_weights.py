@@ -99,12 +99,27 @@ def sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
+def decoder_numbers(class_weights, class_shares):
+    """The two numbers the decoder scores this network's activations with
+    (`ForwardFilter::Options::nonBeatDivisor` and `downbeatScale`), from the loss's class weights
+    and the shares of the training frames in each class, both as [beat, downbeat, neither].
+
+    A softmax trained under those weights reads w * pi, normalised, for a frame it knows nothing
+    about. The two make that count for nothing: P(neither) / divisor == P(beat) ==
+    P(downbeat) * scale there."""
+    beat, down, neither = (w * share for w, share in zip(class_weights, class_shares))
+    return {"non_beat_divisor": round(neither / beat, 2), "downbeat_scale": round(beat / down, 2)}
+
+
 def convert(source, out_dir, name=None, use_case=None, training=None):
     """Write <name>.bin and <name>.json. Without `name` the source must be one of the
     three published sets; with it, any BeatNet+ branch state_dict — a fine-tune from
     tools/train/finetune.py — and `training` (a dict, typically the run's provenance) is
     recorded in the JSON beside the upstream fields, which still name the architecture
-    and the weights it started from."""
+    and the weights it started from. With `class_weights` and `class_shares` in it, the numbers the
+    decoder has to be given for these weights are worked out and written too: a retrain under other
+    weights brings its own, and `ForwardFilter::Options` follows the set that ships
+    (forward_filter_test.cpp)."""
     if name is None:
         name, use_case = WEIGHT_SETS[source.name]
     state = load_state_dict(source)
@@ -129,6 +144,8 @@ def convert(source, out_dir, name=None, use_case=None, training=None):
     }
     if training is not None:
         info["training"] = training
+        if "class_weights" in training and "class_shares" in training:
+            info["decoder"] = decoder_numbers(training["class_weights"], training["class_shares"])
     (out_dir / f"{name}.json").write_text(json.dumps(info, indent=2) + "\n",
                                           encoding="utf-8", newline="\n")
     print(f"{source.name} -> {bin_path.name}  {len(data)} bytes, {TOTAL_PARAMS} parameters "
