@@ -8,18 +8,22 @@ where each already is:
 
 - the C and C++ libraries takt4 builds: their licence files in third_party/ and in the build
   tree's FetchContent checkouts;
-- the Rust crates inside Slint: every crate Slint links for Windows with the features takt4
-  builds it with and no others (`cargo tree --no-default-features`, as the build runs cargo),
-  and the licence files each published crate carries;
+- the Rust crates inside Slint: every crate Slint links on any platform takt4 is released for,
+  with the features takt4 builds it with there and no others (`cargo tree
+  --no-default-features`, as the build runs cargo), which platforms each is in, and the licence
+  files each published crate carries. The one file goes with every download;
 - Skia, which arrives prebuilt with no notices, the libraries compiled into it, Eigen, which
   arrives without its COPYING, and Rust's standard library, which is linked into Slint's
   static library: tools/licenses/, fetched at pinned revisions by tools/licenses/fetch.py.
 
-The file is committed at the repository root, embedded in takt4.exe for the About box, and
+The file is committed at the repository root, embedded in takt4 for the About box, and
 attached to every release. Run this after any dependency moves, from a configured and built
 full tree:
 
     python tools/third_party_notices.py [--build build/windows-msvc]
+
+With `--check` nothing is written, and the committed file is read instead: a crate one of the
+platforms links that it does not name, with that platform, fails.
 """
 
 import argparse
@@ -35,9 +39,19 @@ ROOT = Path(__file__).resolve().parent.parent
 LICENSES = ROOT / "tools" / "licenses"
 
 # The features takt4's Slint build asks cargo for (Slint's api/cpp CMakeLists with the
-# settings in cmake/deps.cmake). Checked against the build tree's own cargo command below.
-SLINT_FEATURES = "backend-winit,renderer-skia,renderer-skia-opengl,renderer-software,accessibility,testing,std"
-TARGET = "x86_64-pc-windows-msvc"
+# settings in cmake/deps.cmake): OpenGL is asked for on Windows alone. Windows' are checked
+# against the build tree's own cargo command below.
+SLINT_FEATURES = "backend-winit,renderer-skia,renderer-software,accessibility,testing,std"
+WINDOWS_FEATURES = "backend-winit,renderer-skia,renderer-skia-opengl,renderer-software,accessibility,testing,std"
+
+# Every platform takt4 is released for: the name it goes by here, and cargo's for it. The Mac
+# download holds both kinds of Mac.
+PLATFORMS = [
+    ("Windows", "x86_64-pc-windows-msvc", WINDOWS_FEATURES),
+    ("Linux", "x86_64-unknown-linux-gnu", SLINT_FEATURES),
+    ("macOS", "x86_64-apple-darwin", SLINT_FEATURES),
+    ("macOS", "aarch64-apple-darwin", SLINT_FEATURES),
+]
 
 LICENSE_FILE = re.compile(r"(?i)^(licen[cs]e|copying|notice|unlicense|copyright)([-._].*)?$")
 
@@ -114,6 +128,10 @@ def components(build):
         component("libpng, in Skia", "http://www.libpng.org", "libpng-2.0", "", [skia / "libpng-LICENSE.txt"]),
         component("SPIRV-Cross, in Skia", "https://github.com/KhronosGroup/SPIRV-Cross", "Apache-2.0", "",
                   [skia / "spirv-cross-LICENSE.txt"]),
+        # Its symbols (vmaCreateAllocator) are in the Linux archive and in neither of the others.
+        component("Vulkan Memory Allocator, in Skia on Linux",
+                  "https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator", "MIT", "",
+                  [skia / "vulkanmemoryallocator-LICENSE.txt"]),
         component("Wuffs, in Skia", "https://github.com/google/wuffs", "Apache-2.0 OR MIT", "",
                   [skia / "wuffs-LICENSE.txt"]),
         component("zlib, in Skia", "https://zlib.net", "Zlib", "", [skia / "zlib-LICENSE.txt"]),
@@ -136,28 +154,46 @@ def rust_version():
     return match.group(1)
 
 
-def crates(build):
-    """(name, version, licence, repository, [(file name, text)]) for every crate Slint links."""
+def slint_manifest(build):
     manifest = build / "_deps/slint-src/api/cpp/Cargo.toml"
     if not manifest.is_file():
         raise SystemExit(f"{manifest} not found: configure and build a full tree first")
-    tree = subprocess.run(
-        ["cargo", "tree", "--offline", "-e", "normal", "--target", TARGET, "--no-default-features",
-         "--features", SLINT_FEATURES, "-p", "slint-cpp", "--prefix", "none", "-f", "{p}",
-         "--manifest-path", str(manifest)],
-        check=True, capture_output=True, text=True, encoding="utf-8").stdout
-    wanted = set()
-    for line in tree.splitlines():
-        match = re.match(r"(\S+) v(\S+)", line.strip())
-        if match:
-            wanted.add((match.group(1), match.group(2)))
+    return manifest
+
+
+def linked(manifest):
+    """{(crate, version): [the platforms it is linked on, in PLATFORMS' order]}."""
+    found = {}
+    for platform, target, features in PLATFORMS:
+        tree = subprocess.run(
+            ["cargo", "tree", "--offline", "-e", "normal", "--target", target, "--no-default-features",
+             "--features", features, "-p", "slint-cpp", "--prefix", "none", "-f", "{p}",
+             "--manifest-path", str(manifest)],
+            check=True, capture_output=True, text=True, encoding="utf-8").stdout
+        wanted = {match.groups() for line in tree.splitlines()
+                  if (match := re.match(r"(\S+) v(\S+)", line.strip()))}
+        if not wanted:
+            raise SystemExit(f"cargo tree lists nothing for {target}")
+        for crate in wanted:
+            on = found.setdefault(crate, [])
+            if platform not in on:
+                on.append(platform)
+    return found
+
+
+def crates(build):
+    """(name, version, licence, repository, [platform], [(file name, text)]) for every crate Slint
+    links on any of the platforms."""
+    manifest = slint_manifest(build)
+    wanted = linked(manifest)
+    # Of every platform at once: the licences and files of a crate are the same on all of them.
     meta = json.loads(subprocess.run(
-        ["cargo", "metadata", "--offline", "--format-version", "1", "--filter-platform", TARGET,
-         "--manifest-path", str(manifest)],
+        ["cargo", "metadata", "--offline", "--format-version", "1", "--manifest-path", str(manifest)],
         check=True, capture_output=True, text=True, encoding="utf-8").stdout)
     found = []
     for package in meta["packages"]:
-        if (package["name"], package["version"]) not in wanted:
+        on = wanted.get((package["name"], package["version"]))
+        if on is None:
             continue
         directory = Path(package["manifest_path"]).parent
         texts = []
@@ -169,11 +205,21 @@ def crates(build):
             if path.is_file() and all(name != path.name for name, _ in texts):
                 texts.append((path.name, path.read_text(encoding="utf-8", errors="replace")))
         found.append((package["name"], package["version"], package.get("license") or "see its files",
-                      package.get("repository") or "", texts))
-    missing = wanted - {(n, v) for n, v, *_ in found}
+                      package.get("repository") or "", on, texts))
+    missing = set(wanted) - {(n, v) for n, v, *_ in found}
     if missing:
         raise SystemExit(f"cargo metadata lacks {sorted(missing)[:5]}")
     return sorted(found)
+
+
+def unlisted(wanted, notices):
+    """What the notices leave out: "crate version (platform)" for each platform's crates that they
+    do not name as that platform's."""
+    named = {}
+    for match in re.finditer(r"^  (\S+) (\S+) \[([^\]]+)\] \u2014 ", notices, re.MULTILINE):
+        named[(match.group(1), match.group(2))] = match.group(3).split(", ")
+    return sorted(f"{name} {version} ({platform})" for (name, version), on in wanted.items()
+                  for platform in on if platform not in named.get((name, version), []))
 
 
 def check_features(build):
@@ -181,8 +227,8 @@ def check_features(build):
     for project in (build / "_deps/slint-build").glob("_cargo-build_slint_cpp.vcxproj"):
         text = project.read_text(encoding="utf-8", errors="replace")
         match = re.search(r"--features=([\w,-]+)", text)
-        if match and match.group(1) != SLINT_FEATURES:
-            raise SystemExit(f"the build asks cargo for {match.group(1)}, this lists {SLINT_FEATURES}")
+        if match and match.group(1) != WINDOWS_FEATURES:
+            raise SystemExit(f"the build asks cargo for {match.group(1)}, this lists {WINDOWS_FEATURES}")
         # Without it cargo tree also lists Slint's default features' crates — femtovg and four
         # more that are never built.
         if match and "--no-default-features" not in text:
@@ -198,18 +244,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--build", type=Path, default=ROOT / "build" / "windows-msvc")
     parser.add_argument("--out", type=Path, default=ROOT / "THIRD-PARTY-NOTICES.txt")
+    parser.add_argument("--check", action="store_true", help="only see that --out names every crate")
     args = parser.parse_args()
     check_features(args.build)
+    if args.check:
+        wanted = linked(slint_manifest(args.build))
+        left_out = unlisted(wanted, args.out.read_text(encoding="utf-8"))
+        for one in left_out:
+            print(f"not in {args.out.name}: {one}")
+        print(f"{len(wanted)} crates, {len(left_out)} not listed")
+        return 1 if left_out else 0
 
     parts = [
         "takt4 — third-party notices\n\n",
         "takt4 is free software under the GNU General Public License version 3; its text is\n"
         "LICENSE, beside this file in the source and in every release. You are entitled to\n"
         "takt4's complete source code under that licence.\n\n",
-        "This file lists the software built into takt4.exe and takt4-cli.exe that is not\n"
-        "takt4's own, with the licence each is used under and that licence's text. It is\n"
-        "written by tools/third_party_notices.py; do not edit it by hand.\n\n",
-        "ASIO is a trademark and software of Steinberg Media Technologies GmbH.\n",
+        "This file lists the software built into takt4 and takt4-cli, on Windows, Linux and\n"
+        "macOS, that is not takt4's own, with the licence each is used under and that\n"
+        "licence's text. It is written by tools/third_party_notices.py; do not edit it by\n"
+        "hand.\n\n",
+        "ASIO is a trademark and software of Steinberg Media Technologies GmbH. It is in the\n"
+        "Windows version only.\n",
     ]
 
     listed = components(args.build)
@@ -233,13 +289,13 @@ def main():
 
     # The crates: each licence text once, followed by every crate it came with.
     parts.append(rule(f"Rust crates inside Slint ({len(rust)})"))
-    parts.append("Each crate Slint links for Windows, with the licence its Cargo.toml states and the\n"
-                 "licence files it is published with. Identical files are printed once, after the list\n"
-                 "of crates they came with.\n\n")
+    parts.append("Each crate Slint links, with the platforms it is linked on, the licence its Cargo.toml\n"
+                 "states and the licence files it is published with. Identical files are printed once,\n"
+                 "after the list of crates they came with.\n\n")
     by_text = {}
-    for name, version, licence, repository, texts in rust:
+    for name, version, licence, repository, on, texts in rust:
         where = f" ({repository})" if repository else ""
-        parts.append(f"  {name} {version} — {licence}{where}\n")
+        parts.append(f"  {name} {version} [{', '.join(on)}] — {licence}{where}\n")
         if not texts:
             parts.append("      (no licence file in the published crate; the standard text of its licence\n"
                          "       is among those below)\n")
@@ -252,6 +308,9 @@ def main():
         parts.append(rule(f"{entry['name']} — for {crates_list}"[:600]))
         parts.append(entry["text"] + "\n")
 
+    left_out = unlisted(linked(slint_manifest(args.build)), "".join(parts))
+    if left_out:
+        raise SystemExit(f"left out: {left_out[:5]}")
     args.out.write_text("".join(parts), encoding="utf-8", newline="\n")
     print(f"{args.out}: {len(listed)} libraries, {len(rust)} crates, {len(by_text)} distinct crate licence files, "
           f"{args.out.stat().st_size // 1024} KB")

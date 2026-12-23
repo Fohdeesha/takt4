@@ -5,10 +5,11 @@ Three kinds of thing are built into takt4 without their licences arriving with t
 
 - Skia, which rust-skia ships to Slint as a prebuilt archive with no notices in it, and the
   libraries Skia compiles into that archive for the features Slint asks for (skia-bindings'
-  build_support/skia/config.rs, with Slint 1.18's features d3d, gl, jpeg, pdf — textlayout,
-  which brought HarfBuzz and ICU, is no longer among them): expat, libjpeg-turbo, libpng,
-  SPIRV-Cross, Wuffs and zlib. Each is fetched from the revision rust-skia's Skia fork pins
-  in its DEPS file, at the tag skia-bindings records (`[package.metadata] skia`).
+  build_support/skia/config.rs, with Slint 1.18's features gl, jpeg, pdf, and d3d on Windows,
+  metal on macOS, vulkan on Linux — textlayout, which brought HarfBuzz and ICU, is no longer
+  among them): expat, libjpeg-turbo, libpng, SPIRV-Cross, Vulkan Memory Allocator (Linux),
+  Wuffs and zlib. Each is fetched from the revision rust-skia's Skia fork pins in its DEPS
+  file, at the tag skia-bindings records (`[package.metadata] skia`).
 - Eigen, which RTNeural vendors as headers only, without its COPYING files: MPL-2.0.
 - Rust's standard library, which is compiled into Slint's static library and so into
   takt4.exe: its two licence files, from rust-lang/rust at the version rust-toolchain.toml
@@ -46,6 +47,7 @@ SKIA_BUNDLED = {
     "libjpeg-turbo": ["LICENSE.md", "README.ijg"],
     "libpng": ["LICENSE"],
     "spirv-cross": ["LICENSE"],
+    "vulkanmemoryallocator": ["LICENSE.txt"],
     "wuffs": ["LICENSE"],
     "zlib": ["LICENSE"],
 }

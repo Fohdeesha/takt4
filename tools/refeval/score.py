@@ -17,6 +17,12 @@ triple.
 
 `--json FILE` writes everything the table shows, per track and summarised, which is what
 gate.py compares against its committed baseline.
+
+**takt4's own systems have to come from one build.** Each file's build is on record
+(`run_takt4.py`), so it is printed under the table, and two builds in one table end the run with
+status 1: a checkpoint run on 0.9.1 was set beside the shipped weights run on 1.9.5, and the
+difference was three months of the tracker's changes as much as the weights. `--mixed-builds`
+says the builds are what is being compared.
 """
 import argparse
 import json
@@ -25,7 +31,7 @@ import sys
 import mir_eval
 import numpy as np
 
-from common import HARD_EIGHT, REFS, beats_path, load_beats, stems, system_dir
+from common import HARD_EIGHT, REFS, beats_path, load_beats, load_provenance, stems, system_dir
 
 METRICS = ("F", "CMLt", "AMLt", "dF", "a1", "a2")
 
@@ -166,6 +172,37 @@ def print_summary(scored, min_agree, exclude=(), label=None):
     return summary
 
 
+def builds_of(scored):
+    """Which build wrote the files of each of takt4's systems: {spec: {sha256: version}}, with
+    `None` for a file nobody recorded the build of. Another decoder's systems are left out."""
+    found = {}
+    for spec in scored["systems"]:
+        directory, _, tag = spec.partition(":")
+        if directory != "takt4":
+            continue
+        record = load_provenance(tag)
+        builds = found.setdefault(spec, {})
+        for stem, row in scored["tracks"].items():
+            if spec in row["systems"]:
+                made = record.get(stem)
+                if made is None:
+                    builds[None] = "no record"
+                else:
+                    builds[made["sha256"]] = made["version"] or made["cli"]
+    return found
+
+
+def report_builds(scored):
+    """Says which build each system came from. True when it was one for all of them."""
+    found = builds_of(scored)
+    every = {}
+    for spec, builds in found.items():
+        for digest, version in builds.items():
+            print(f"{spec:<24} by {version}" + (f" ({digest[:12]})" if digest else ""))
+            every[digest] = version
+    return len(every) <= 1
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--ref", default="ref_beatthis")
@@ -176,6 +213,8 @@ def main(argv):
                     help="only count tracks where the two references agree at least this well")
     ap.add_argument("--quiet", action="store_true", help="summary only")
     ap.add_argument("--json", default=None, help="write per-track scores and summaries here")
+    ap.add_argument("--mixed-builds", action="store_true",
+                    help="the systems are meant to come from different builds of takt4")
     a = ap.parse_args(argv)
 
     scored = score_systems(a.systems, a.ref, a.ref2, a.tracks)
@@ -185,6 +224,7 @@ def main(argv):
         print(f"reference agreement ({a.ref} vs {a.ref2}) beat F: mean {np.mean(agree):.3f}, "
               f"min {np.min(agree):.3f}, tracks below 0.8: {sum(x < 0.8 for x in agree)}")
     print_summary(scored, a.min_agree)
+    one_build = report_builds(scored)
     if a.json:
         scored["summary_all"] = summarise(scored)
         scored["summary_agreed"] = summarise(scored, 0.8)
@@ -194,7 +234,12 @@ def main(argv):
             json.dump(scored, f, indent=2, sort_keys=True)
             f.write("\n")
         print(f"wrote {a.json}")
+    if not one_build and not a.mixed_builds:
+        print("!! these were written by more than one build of takt4, so the difference between them "
+              "is not the weights' alone: run them all with one (--mixed-builds if that is the point)")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

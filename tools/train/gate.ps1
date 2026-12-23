@@ -19,6 +19,9 @@
 # made from -Checkpoint, stops the script before anything is measured: it used to carry on, and
 # the three gates scored whatever .bin of that name an earlier conversion had left. A gate that
 # fails to run is reported, the others still run, and the script ends with exit status 1.
+#
+# Gate (ii) runs the shipped weights too, on the same CLI and under tags of their own: the table had
+# the candidate beside whatever files `takt4:nofold` last held, written by another build of takt4.
 param(
     [Parameter(Mandatory)][string]$Checkpoint,
     [Parameter(Mandatory)][string]$Name,
@@ -75,18 +78,22 @@ Check "gate (i), Ballroom held out"
 & $P tools/evaluate.py references/ballroom-audio --annotations references/ballroom-annotations --weights $bin --jobs $Jobs --report "$W/ballroom-$Name.json" --cli $env:TAKT4_CLI --cli-args "--meters 3,4"
 Check "gate (i), all of Ballroom"
 "== $(Get-Date -Format s) gate (ii): the harness, window off and on, bars of four (the shipped default)"
+& $P tools/refeval/run_takt4.py nofold --tag "shipped-nofold" --jobs $Jobs
+Check "gate (ii), the shipped weights with the window off"
+& $P tools/refeval/run_takt4.py fold70 --tag "shipped-fold70" --jobs $Jobs
+Check "gate (ii), the shipped weights with the window on"
 & $P tools/refeval/run_takt4.py nofold --extra "--weights $bin" --tag "$Name-nofold" --jobs $Jobs
 Check "gate (ii), the harness with the window off"
 & $P tools/refeval/run_takt4.py fold70 --extra "--weights $bin" --tag "$Name-fold70" --jobs $Jobs
 Check "gate (ii), the harness with the window on"
 "-- all 23:"
-& $P tools/refeval/score.py --ref ref_beatthis --quiet takt4:nofold "takt4:$Name-nofold" takt4:fold70 "takt4:$Name-fold70"
+& $P tools/refeval/score.py --ref ref_beatthis --quiet takt4:shipped-nofold "takt4:$Name-nofold" takt4:shipped-fold70 "takt4:$Name-fold70"
 Check "gate (ii), scoring all 23"
 "-- agreed 15:"
-& $P tools/refeval/score.py --ref ref_beatthis --quiet --min-agree 0.8 takt4:nofold "takt4:$Name-nofold" takt4:fold70 "takt4:$Name-fold70"
+& $P tools/refeval/score.py --ref ref_beatthis --quiet --min-agree 0.8 takt4:shipped-nofold "takt4:$Name-nofold" takt4:shipped-fold70 "takt4:$Name-fold70"
 Check "gate (ii), scoring the agreed 15"
 "-- full table, window off:"
-& $P tools/refeval/score.py --ref ref_beatthis takt4:nofold "takt4:$Name-nofold" --json "$W/refeval-$Name.json"
+& $P tools/refeval/score.py --ref ref_beatthis takt4:shipped-nofold "takt4:$Name-nofold" --json "$W/refeval-$Name.json"
 Check "gate (ii), the full table"
 "== $(Get-Date -Format s) gate (iii): GiantSteps tempo (generic: acc1 0.768, acc2 0.851)"
 & $P tools/train/giantsteps_eval.py $bin --jobs $Jobs
