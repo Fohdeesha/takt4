@@ -256,17 +256,19 @@ TEST_CASE("a name is looked up again while its address goes on being used, and a
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
     REQUIRE(local.address().has_value());
-    REQUIRE(local.lookUps() == 1);
+    // Once, or more on a machine that took longer over this than the twentieth of a second.
+    const std::uint64_t first = local.lookUps();
+    REQUIRE(first >= 1);
 
     // Asked again, and again, in the background — with the address it has answered every time
     // meanwhile, so nothing goes unsent while the name is being asked.
     bool gap = false;
     const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (local.lookUps() < 3 && std::chrono::steady_clock::now() < until) {
+    while (local.lookUps() < first + 2 && std::chrono::steady_clock::now() < until) {
         gap = gap || !local.address().has_value();
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
-    CHECK(local.lookUps() >= 3);
+    CHECK(local.lookUps() >= first + 2);
     CHECK_FALSE(gap);
 
     takt4::net::AsyncAddress literal("127.0.0.1", 9000, 0.0);
