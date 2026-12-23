@@ -518,6 +518,14 @@ private:
     /// than the operator's choice: a DMX level is a byte, a pan is a percentage. Nothing for an
     /// OSC segment or a MIDI value. What a slot switched to shuffle seeds its range from.
     std::optional<std::pair<int, int>> slotRange(int slot);
+    /// The same of a slot of `role` in a message of `kind`: a controller's value is 0 to 127.
+    static std::optional<std::pair<int, int>> naturalRange(trigger::Message::Kind kind,
+                                                           trigger::SlotRole role) noexcept;
+    /// A range nobody has set — a new generator's 1 to 8, or `was`, the whole range of the kind of
+    /// message it was in — put at `natural`. And one too wide for a shuffle to hold narrowed to the
+    /// middle of it. In whichever order the kind of message and the shuffle were picked.
+    static void fitRange(trigger::Generator::Config& config, std::pair<int, int> natural,
+                         const std::optional<std::pair<int, int>>& was);
     /// Why slot `slot` cannot send `number`: past what it carries, or not a whole number. What it
     /// sent instead was the nearest it could, with the box still showing what was typed.
     std::optional<std::string> outOfRange(int slot, double number) const;
@@ -606,6 +614,10 @@ private:
     /// The rule picking "MIDI note" gave a release, by id: taken off again, untouched, when it is
     /// switched to something that is not held.
     std::string releaseGivenTo_;
+    /// The rule whose number was taken as chosen because "live value" was picked for it: not one
+    /// any more once something else is, or stepping through the kinds armed a rule on a number
+    /// nobody had chosen.
+    std::string numberByLive_;
     /// The live values' lists, one for each set of them a slot can be offered.
     std::map<std::vector<trigger::LiveSource>,
              std::shared_ptr<slint::VectorModel<slint::SharedString>>>

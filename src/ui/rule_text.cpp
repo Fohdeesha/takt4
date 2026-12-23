@@ -670,9 +670,14 @@ std::string describeThen(const Rule::Config& rule) {
     // **A note is held until something lets go of it**, and a rule with no release never does.
     const bool held =
         rule.sendKind == trigger::Message::Kind::MidiNote &&
-        std::none_of(rule.followUps.begin(), rule.followUps.end(), [](const trigger::FollowUp& f) {
-            return !f.kind || *f.kind == trigger::Message::Kind::MidiNoteOff;
-        });
+        std::none_of(rule.followUps.begin(), rule.followUps.end(),
+                     [&rule](const trigger::FollowUp& f) {
+                         // A release of what was fired — or a note off of the number the rule
+                         // sends, and not of some other note, which leaves this one on.
+                         return !f.kind || (*f.kind == trigger::Message::Kind::MidiNoteOff &&
+                                            rule.number.kind == trigger::GeneratorKind::Fixed &&
+                                            f.number == rule.number.fixed.asInt());
+                     });
     if (rule.followUps.empty()) {
         return held ? "nothing — the note stays on until stop: + adds a release"
                     : "nothing — this trigger sends once and is done";

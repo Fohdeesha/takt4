@@ -2,6 +2,8 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <chrono>
+
 using takt4::ui::Armed;
 
 TEST_CASE("a press that has to be meant is meant by a second one, in time and not at once",
@@ -18,6 +20,12 @@ TEST_CASE("a press that has to be meant is meant by a second one, in time and no
     CHECK_FALSE(armed.press("load A", 20.1));
     CHECK(armed.is("load A"));
     CHECK(armed.press("load A", 22.0));
+    // And so is the third of a hand that clicks three times: it was a press of its own.
+    const double quick = std::chrono::duration<double>(takt4::ui::DeleteGuard::interval()).count();
+    CHECK_FALSE(armed.press("load A", 24.0));
+    CHECK_FALSE(armed.press("load A", 24.0 + 0.6 * quick));
+    CHECK_FALSE(armed.press("load A", 24.0 + 1.2 * quick));
+    CHECK(armed.press("load A", 24.0 + 2.5 * quick));
 
     // On another thing it is that one's first.
     CHECK_FALSE(armed.press("load A", 30.0));

@@ -252,6 +252,30 @@ TEST_CASE("rule presets: the picker follows the address", "[ui][trigger]") {
     CHECK(rule_presets::rigPresetRules(rule_presets::kRigPresets.size() + 1).empty());
 }
 
+TEST_CASE("a note let go of by a note off of another number is said to stay on", "[ui][trigger]") {
+    // Any note off at all was taken for this note's.
+    Rule::Config rule;
+    rule.sendKind = Message::Kind::MidiNote;
+    rule.number.kind = takt4::trigger::GeneratorKind::Fixed;
+    rule.number.fixed = takt4::trigger::Value::ofInt(60);
+    takt4::trigger::FollowUp off;
+    off.kind = Message::Kind::MidiNoteOff;
+    off.number = 60;
+    rule.followUps = {off};
+    const auto stays = [&rule] {
+        return rule_text::describeThen(rule).find("stays on until stop") != std::string::npos;
+    };
+    CHECK_FALSE(stays());
+    rule.followUps[0].number = 61;
+    CHECK(stays());
+    // Nor is one note off every note of a shuffle; a release of what was fired is.
+    rule.followUps[0].number = 60;
+    rule.number.kind = takt4::trigger::GeneratorKind::Shuffle;
+    CHECK(stays());
+    rule.followUps[0].kind.reset();
+    CHECK_FALSE(stays());
+}
+
 TEST_CASE("a folded section of the editor reads what it holds in one line", "[ui][trigger]") {
     // Each of A to D folds, and folded it still reports, in the words the open section would be
     // read as.

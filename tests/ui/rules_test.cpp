@@ -3457,6 +3457,34 @@ TEST_CASE("a lighting rule's release says what it does to the light", "[ui][trig
     }
 }
 
+TEST_CASE("a halving the count typed since has no room for is forgotten", "[ui][trigger]") {
+    // Every 8 halved three times is every one. Typed down to every 2 it was still an eighth of
+    // that, shown as every one, and two presses of ×2 did nothing at all.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.setAddress("/go");
+    editor.pickTrigger(indexOf(Trigger::Bar));
+    editor.setEvery(8);
+    auto& window = editor.window();
+    const auto rate = [&window] { return std::string(window.get_rule_rate()); };
+    const std::string written = rate();
+    for (int i = 0; i < 3; ++i) {
+        editor.nudgeRate(0.5);
+    }
+    REQUIRE(rate() != written);
+    SECTION("no room for it") {
+        editor.setEvery(2);
+        CHECK(rate() == written); // as it is with no rate at all
+        editor.nudgeRate(2.0);
+        CHECK(rate() == "now every 4 bars");
+    }
+    SECTION("room for it still") {
+        editor.setEvery(16);
+        CHECK(rate() == "now every 2 bars");
+    }
+}
+
 TEST_CASE("the rate buttons are greyed out on a trigger with no count", "[ui][trigger]") {
     // ÷2 and ×2 multiply how many beats or bars a rule counts; a downbeat, a lock change or a
     // manual press has no count, so pressing them changed a number nothing read. Driven by real
@@ -6871,6 +6899,56 @@ TEST_CASE("a kind, a trigger or an effect just picked starts on something that w
             }
         }
     }
+    SECTION("and in the other order: the shuffle first, then what it is sent as") {
+        // Fitted only when it was picked last: a shuffle turned into a controller's drew 1 to 8.
+        const auto ranged = [&](Message::Kind kind, std::size_t slot, int low, int high) {
+            window.invoke_send_picked(sendIndexOf(kind));
+            const auto row = *window.get_slots()->row_data(slot);
+            INFO(takt4::trigger::labelOf(kind) << ": " << row.low << " to " << row.high);
+            CHECK(row.low == low);
+            CHECK(row.high == high);
+        };
+        fresh(Message::Kind::Osc);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Shuffle));
+        ranged(Message::Kind::MidiCc, 1, 0, 127);
+        ranged(Message::Kind::MidiNote, 1, 1, 127);
+        ranged(Message::Kind::MidiPitchBend, 0, 6144, 10239);
+        ranged(Message::Kind::MidiCc, 1, 0, 127);
+        // One somebody has set is theirs.
+        window.invoke_slot_range_edited(1, "20 - 40");
+        ranged(Message::Kind::MidiNote, 1, 20, 40);
+    }
+    SECTION("a bend's whole range is narrowed to what a shuffle holds, whoever set it") {
+        fresh(Message::Kind::MidiPitchBend);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Random));
+        window.invoke_slot_range_edited(0, "0 - 16000");
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Shuffle));
+        CHECK(rule().value.high - rule().value.low == 4095);
+        CHECK(rule().value.low > 5000);
+    }
+    SECTION("ticking list on a range too long to list gives its ends, and never nothing") {
+        fresh(Message::Kind::MidiCc);
+        window.invoke_slot_kind_picked(1, kindIndexOf(GeneratorKind::Shuffle));
+        editor.setSlotPool(1, true);
+        REQUIRE(rule().value.values.size() == 2);
+        CHECK(rule().value.values[0].asInt() == 0);
+        CHECK(rule().value.values[1].asInt() == 127);
+    }
+    SECTION("stepping through live value does not choose a number") {
+        fresh(Message::Kind::MidiCc);
+        REQUIRE_FALSE(rule().numberChosen);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Live));
+        CHECK(rule().numberChosen); // its source's
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Live));
+        CHECK(rule().numberChosen);
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Fixed));
+        CHECK_FALSE(rule().numberChosen);
+        // One that was chosen stays so.
+        window.invoke_slot_fixed_edited(0, "21");
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Live));
+        window.invoke_slot_kind_picked(0, kindIndexOf(GeneratorKind::Fixed));
+        CHECK(rule().numberChosen);
+    }
     SECTION("weights start from what the slot had") {
         const auto weights = [&window](std::size_t slot) {
             return std::string(window.get_slots()->row_data(slot)->weights);
@@ -6913,6 +6991,9 @@ TEST_CASE("a kind, a trigger or an effect just picked starts on something that w
         CHECK(rule().followUps[0].unit == DelayUnit::Beats);
         CHECK(rule().followUps[0].delayBeats == 1.0);
         window.invoke_send_picked(sendIndexOf(Message::Kind::MidiCc)); // tried, and another
+        CHECK(rule().followUps.empty());
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiNote));
+        window.invoke_send_picked(sendIndexOf(Message::Kind::MidiPitchBend)); // whose rest is 8192
         CHECK(rule().followUps.empty());
         window.invoke_send_picked(sendIndexOf(Message::Kind::MidiNote));
         window.invoke_follow_delay_edited(0, "2"); // touched, so it is the operator's

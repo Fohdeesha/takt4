@@ -713,6 +713,7 @@ void RulesController::choseSlot(int slot) noexcept {
     const auto index = static_cast<std::size_t>(slot);
     if (index < layout.size() && layout[index].role == trigger::SlotRole::Number) {
         rule->numberChosen = true;
+        numberByLive_.clear();
     }
 }
 
@@ -1313,6 +1314,13 @@ void RulesController::setEvery(int every) {
     typed(TypedIn::Rule, 0, kEveryBox);
     if (Rule::Config* rule = current()) {
         rule->every = static_cast<std::uint32_t>(std::max(1, every));
+        // **A ÷2 the new count has no room for goes**: "every 8" halved three times is every one,
+        // and typed down to "every 2" it was still an eighth of that — every one, shown as nothing,
+        // and the next two presses of ×2 did nothing either.
+        if (static_cast<double>(rule->every) * rateOf(*rule) < 1.0) {
+            rateSeen_[rule->id] = 1.0;
+            runner_.post(output::OutputCommand::ruleRate(rule->id, 1.0, /*relative=*/false));
+        }
         commit();
         // Back into the box: a `Count` never writes its own value, so it shows what this says
         // it is — the std `SpinBox` it replaced set itself and so needed nothing here.
@@ -1660,6 +1668,11 @@ void RulesController::pickSend(int index) {
             }
         }
     }
+    // The same of a range, which was fitted only when it was picked after the kind of message: a
+    // shuffle turned into a controller's went on drawing 1 to 8.
+    if (const auto natural = naturalRange(rule->sendKind, trigger::SlotRole::Value)) {
+        fitRange(rule->value, *natural, naturalRange(was, trigger::SlotRole::Value));
+    }
     // A follow-up left on the far side of the OSC/MIDI divide would be **silently dropped** at
     // fire time (`trigger::followUpFits`) — a clip pressed and never released, which is the
     // worst failure this editor has. Turned into releases instead, which is what an operator
@@ -1671,6 +1684,20 @@ void RulesController::pickSend(int index) {
         if (owed.kind && !trigger::followUpFits(*owed.kind, rule->sendKind)) {
             owed.kind.reset();
             ++stranded;
+        }
+    }
+    // The release a new note was given, taken off again if it was never touched, by a switch to
+    // something that is not held — before a release is put at the new kind's rest, below, or one
+    // switched to pitch bend was no longer known for what it was.
+    const auto given = [](const trigger::FollowUp& owed) {
+        return !owed.kind && !owed.dmx && owed.value == trigger::Value::ofInt(0) &&
+               owed.unit == trigger::DelayUnit::Beats && owed.delayBeats == 1.0;
+    };
+    const bool note = rule->sendKind == trigger::Message::Kind::MidiNote;
+    if (!note && releaseGivenTo_ == rule->id) {
+        releaseGivenTo_.clear();
+        if (rule->followUps.size() == 1 && given(rule->followUps.front())) {
+            rule->followUps.clear();
         }
     }
     // **And a release still at another kind's rest is at this kind's.** Pitch bend rests at 8192
@@ -1691,13 +1718,7 @@ void RulesController::pickSend(int index) {
         }
     }
     // **A new note is let go of a beat later.** With no release it stays on until STOP, one more
-    // with every fire, and nothing said so. Taken off again, if it was never touched, by a switch
-    // to something that is not held.
-    const auto given = [](const trigger::FollowUp& owed) {
-        return !owed.kind && !owed.dmx && owed.value == trigger::Value::ofInt(0) &&
-               owed.unit == trigger::DelayUnit::Beats && owed.delayBeats == 1.0;
-    };
-    const bool note = rule->sendKind == trigger::Message::Kind::MidiNote;
+    // with every fire, and nothing said so.
     if (note && was != rule->sendKind && rule->followUps.empty()) {
         trigger::FollowUp release;
         release.value = trigger::Value::ofInt(0);
@@ -1705,11 +1726,6 @@ void RulesController::pickSend(int index) {
         release.delayBeats = 1.0;
         rule->followUps.push_back(release);
         releaseGivenTo_ = rule->id;
-    } else if (!note && releaseGivenTo_ == rule->id) {
-        releaseGivenTo_.clear();
-        if (rule->followUps.size() == 1 && given(rule->followUps.front())) {
-            rule->followUps.clear();
-        }
     }
     commit();
     publishSelected();

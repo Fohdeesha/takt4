@@ -23,6 +23,7 @@ public:
     bool press(std::string what, double now) {
         if (what_ == what && now < until_) {
             if (now - at_ < std::chrono::duration<double>(DeleteGuard::interval()).count()) {
+                at_ = now; // and a third click as quick is the same press still
                 return false;
             }
             clear();

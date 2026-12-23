@@ -424,6 +424,7 @@ component ChoiceField inherits Rectangle {
     mouse-cursor: pointer;
     clicked => {
       sink.take();
+      Hands.touched();
       list.show();
     }
   }
@@ -655,6 +656,7 @@ component PresetMenu inherits Rectangle {
     mouse-cursor: pointer;
     clicked => {
       sink.take();
+      Hands.touched();
       list.show();
     }
   }

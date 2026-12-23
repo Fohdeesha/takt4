@@ -27,8 +27,9 @@
 #include "ui/keys.hpp"
 #include "ui/model_watch.hpp"
 #include "ui/nothing_real.hpp"
-#include "ui/shot.hpp"
 #include "ui/rules_controller.hpp"
+#include "ui/shot.hpp"
+#include "ui/window_state.hpp"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -37,13 +38,13 @@
 
 #include <algorithm>
 #include <array>
-#include <functional>
-#include <map>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
+#include <map>
 #include <memory>
 #include <set>
 #include <string>
@@ -3083,4 +3084,58 @@ TEST_CASE("the patch editor says what its numbers are: the universe, and a mode'
           "A universe is a number from 0 to 32767, or net:sub-net:universe past the first 256, "
           "like 1:0:4.");
     CHECK(patch.fixtures()[1].universe == 0);
+}
+
+TEST_CASE("a press on a sheet's own empty space lets go of a channel's delete, and of what it says",
+          "[ui][dmx]") {
+    // It finished what was being typed, and was not counted as something else touched: the × stayed
+    // armed under "Press × again". And once it was let go of, the line still said so.
+    Rig rig;
+    FixturesController patch(rig.runner, {});
+    patch.add();
+    auto& window = patch.window();
+    const auto drawn = [&window] {
+        return takt4::tests::render(window, static_cast<int>(takt4::ui::kFixturesWindowWidth),
+                                    static_cast<int>(takt4::ui::kFixturesWindowHeight));
+    };
+    (void)drawn();
+    window.window().dispatch_window_active_changed_event(true);
+    const auto armed = [&window] {
+        for (std::size_t i = 0; i < window.get_channels()->row_count(); ++i) {
+            if (window.get_channels()->row_data(i)->armed) {
+                return true;
+            }
+        }
+        return false;
+    };
+    const auto said = [&window] { return std::string(window.get_status()); };
+    // Every empty place right of the list, found by its colour: a sheet's own among them.
+    const takt4::tests::Shot shot = drawn();
+    constexpr int kSide = 14;
+    std::vector<slint::LogicalPosition> places;
+    for (int top = 60; top + kSide < shot.height - 40; top += 36) {
+        for (int left = shot.width * 2 / 5; left + kSide < shot.width - 30; left += 90) {
+            bool empty = true;
+            for (int dy = 0; dy < kSide && empty; ++dy) {
+                for (int dx = 0; dx < kSide && empty; ++dx) {
+                    empty = shot.is(left + dx, top + dy, 0x1b, 0x1b, 0x1a);
+                }
+            }
+            if (empty) {
+                places.push_back(slint::LogicalPosition(
+                    {static_cast<float>(left + kSide / 2), static_cast<float>(top + kSide / 2)}));
+            }
+        }
+    }
+    REQUIRE(places.size() > 5);
+    for (const slint::LogicalPosition& place : places) {
+        INFO("clicked at " << place.x << ", " << place.y);
+        window.invoke_channel_removed(0);
+        REQUIRE(armed());
+        REQUIRE(said().find("again to delete channel") != std::string::npos);
+        clickAt(window.window(), place.x, place.y);
+        CHECK_FALSE(armed());
+        CHECK(said().empty());
+        std::this_thread::sleep_for(takt4::ui::DeleteGuard::interval() / 4);
+    }
 }

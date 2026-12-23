@@ -192,6 +192,13 @@ void RulesController::pickSlotKind(int slot, int kind) {
     }
     const GeneratorKind before = config->kind;
     config->kind = picked;
+    if (before == GeneratorKind::Live && picked != GeneratorKind::Live) {
+        if (Rule::Config* const was = current(); was != nullptr && was->id == numberByLive_ &&
+                                                 slotRoleOf(slot) == trigger::SlotRole::Number) {
+            was->numberChosen = false;
+            numberByLive_.clear();
+        }
+    }
     // **One clip, picked: the first of the range**, not the zero a fixed generator holds by
     // default — which is clip 0-0, a clip nobody chose. One already inside the range is kept.
     if (slotIsClip(slot) && picked == GeneratorKind::Fixed) {
@@ -216,21 +223,8 @@ void RulesController::pickSlotKind(int slot, int kind) {
     // the same nonsense: a level shuffled over 1 to 8 is a lamp between 0.4 % and 3 % of full,
     // and a pan over 1 to 8 is the extreme edge of the head's own window. Only when the range
     // is still the untouched 1-8 — a range the operator has narrowed on purpose is theirs.
-    if (const auto natural = slotRange(slot);
-        natural &&
-        (trigger::takesPool(config->kind) || config->kind == GeneratorKind::Ramp ||
-         config->kind == GeneratorKind::Weighted) &&
-        config->low == 1 && config->high == 8) {
-        config->low = natural->first;
-        config->high = natural->second;
-        // A shuffle holds a bag of every value, and a bend has more than it can: the ones around
-        // its rest, rather than the first 4096, which are all of it bent nearly right down.
-        if (config->kind == GeneratorKind::Shuffle &&
-            config->high - config->low >= Generator::kMaxRangeSize) {
-            const std::int32_t middle = (config->low + config->high + 1) / 2;
-            config->low = middle - Generator::kMaxRangeSize / 2;
-            config->high = config->low + Generator::kMaxRangeSize - 1;
-        }
+    if (const auto natural = slotRange(slot)) {
+        fitRange(*config, *natural, std::nullopt);
     }
     // **And weights start from what the slot had.** With nothing in it a weighted draw sends 0 —
     // clip 0, a dark lamp, a note off — under a box whose example read as something typed. A number
@@ -289,7 +283,13 @@ void RulesController::pickSlotKind(int slot, int kind) {
     // 100 before a range was typed — a number nobody chose, going out through another door. The
     // number is chosen when its numbers are entered; a live value's are its source's.
     if (picked == GeneratorKind::Live) {
+        const bool byLive =
+            rule != nullptr && role == trigger::SlotRole::Number &&
+            (before == GeneratorKind::Live ? numberByLive_ == rule->id : !rule->numberChosen);
         choseSlot(slot);
+        if (byLive) {
+            numberByLive_ = rule->id;
+        }
     }
     commit();
     publishSelected();
@@ -313,6 +313,10 @@ void RulesController::setSlotPool(int slot, bool list) {
             for (std::int32_t value = config->low; value <= config->high; ++value) {
                 config->values.push_back(trigger::Value::ofInt(value));
             }
+        } else {
+            // Too many to list: its two ends, which are what the box shows how to write.
+            config->values = {trigger::Value::ofInt(config->low),
+                              trigger::Value::ofInt(config->high)};
         }
     }
     // Nor is the tick a number: a list seeded from the default range is not one anybody chose.
@@ -708,12 +712,45 @@ std::optional<std::pair<int, int>> RulesController::slotRange(int slot) {
     if (index >= layout.size()) {
         return std::nullopt;
     }
+    return naturalRange(rule->sendKind, layout[index].role);
+}
+
+std::optional<std::pair<int, int>> RulesController::naturalRange(trigger::Message::Kind kind,
+                                                                 trigger::SlotRole role) noexcept {
     // None for a palette, which is a list of colors, nor for a clip, whose range is the operator's.
-    const std::optional<int> most = trigger::slotCeiling(rule->sendKind, layout[index].role);
-    if (!most || layout[index].role == trigger::SlotRole::Number) {
+    const std::optional<int> most = trigger::slotCeiling(kind, role);
+    if (!most || role == trigger::SlotRole::Number) {
         return std::nullopt;
     }
-    return std::pair{rule->sendKind == trigger::Message::Kind::MidiNote ? 1 : 0, *most};
+    return std::pair{kind == trigger::Message::Kind::MidiNote ? 1 : 0, *most};
+}
+
+void RulesController::fitRange(Generator::Config& config, std::pair<int, int> natural,
+                               const std::optional<std::pair<int, int>>& was) {
+    if (!trigger::takesPool(config.kind) && config.kind != GeneratorKind::Ramp &&
+        config.kind != GeneratorKind::Weighted) {
+        return;
+    }
+    // A shuffle holds a bag of every value, and a bend has more than it can: the ones around
+    // its rest, rather than the first 4096, which are all of it bent nearly right down.
+    const auto held = [](std::pair<int, int> range) {
+        if (std::int64_t{range.second} - range.first < Generator::kMaxRangeSize) {
+            return range;
+        }
+        const auto middle =
+            static_cast<std::int32_t>((std::int64_t{range.first} + range.second + 1) / 2);
+        const std::int32_t low = middle - Generator::kMaxRangeSize / 2;
+        return std::pair{low, low + Generator::kMaxRangeSize - 1};
+    };
+    std::pair<int, int> range{config.low, config.high};
+    if (range == std::pair{1, 8} || (was && (range == *was || range == held(*was)))) {
+        range = natural;
+    }
+    if (config.kind == GeneratorKind::Shuffle) {
+        range = held(range);
+    }
+    config.low = range.first;
+    config.high = range.second;
 }
 
 trigger::Generator::Config* RulesController::paletteConfig() noexcept {

@@ -1121,10 +1121,18 @@ void FixturesController::addChannel() {
     commit();
 }
 
+namespace {
+constexpr std::string_view kPressAgain = "Press \xC3\x97 again to delete channel ";
+} // namespace
+
 void FixturesController::disarmChannel() {
     if (channelArmed_.any()) {
         channelArmed_.clear();
         publishChannels();
+        // And the line that says what the next press does, which it no longer does.
+        if (std::string(window_->get_status()).starts_with(kPressAgain)) {
+            setStatus({}, false);
+        }
     }
 }
 
@@ -1143,7 +1151,7 @@ void FixturesController::pressChannelMark(int index) {
     publishChannels();
     const std::size_t number = std::size_t{fixture->address} + static_cast<std::size_t>(index);
     const bool last = static_cast<std::size_t>(index) + 1 == fixture->channels.size();
-    setStatus("Press \xC3\x97 again to delete channel " + std::to_string(number) +
+    setStatus(std::string(kPressAgain) + std::to_string(number) +
                   (last ? "." : ": the channels after it move down one."),
               true);
 }
@@ -1647,8 +1655,8 @@ void FixturesController::answerReplace() {
     // What was set by hand: kept, or gone with a channel the new file has not got.
     if (!replaced.lost.empty()) {
         said = "Check " + listed(replaced.lost) +
-               ": a parked level or a role you set was on a channel the new file does not have in "
-               "that place. " +
+               ": a level, a role or a channel you set by hand is not in the new file in that "
+               "place. " +
                said;
     } else if (replaced.kept > 0) {
         said += ", with " + counted(replaced.kept, "level or role", "levels and roles") +

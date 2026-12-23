@@ -4,7 +4,7 @@
 // sheet that folds under its lettered heading. Moved here unchanged from rules_window.slint, where
 // they were measured off the locked rule editor.
 
-import { Btn, FoldArrow, Tick, Wf } from "weltformat.slint";
+import { Btn, FoldArrow, Hands, Tick, Wf } from "weltformat.slint";
 import { FocusSink } from "theme.slint";
 
 // --- the vocabulary of the editors ------------------------------------------------------------
@@ -216,11 +216,13 @@ export component Section inherits Rectangle {
 
   // **A click on the sheet's own empty space finishes what was being typed** (`FocusSink`): it is
   // inside the editor's scroller, whose flickable is between it and the window's background.
-  // First, so it is behind everything the sheet holds.
+  // First, so it is behind everything the sheet holds. And lets go of a press waiting for its
+  // second (`Hands`), as anything else touched does.
   sink := FocusSink { }
   TouchArea {
     clicked => {
       sink.take();
+      Hands.touched();
     }
   }
 
