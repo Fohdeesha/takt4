@@ -80,6 +80,21 @@ SessionEnd g_sessionEnd = nullptr;
 void* g_sessionEndUser = nullptr;
 bool g_sessionEnded = false;
 
+/// See `whenSystemSleeps`: the same, and which way it was last told, since every window is.
+SystemSleep g_systemSleep = nullptr;
+void* g_systemSleepUser = nullptr;
+bool g_systemAsleep = false;
+
+void tellSystemSleep(bool asleep) {
+    if (g_systemSleep != nullptr && g_systemAsleep != asleep) {
+        g_systemAsleep = asleep;
+        g_systemSleep(asleep, g_systemSleepUser);
+    }
+}
+
+/// See `keepAwake`.
+bool g_keptAwake = false;
+
 /// Every top-level window belonging to *this thread*, which is the UI thread and the only one
 /// that has any. Collected first rather than acted on inside the callback: subclassing while
 /// enumerating is asking for trouble, and the list is two or three long.
@@ -166,6 +181,13 @@ LRESULT CALLBACK dragPumpProc(HWND window, UINT message, WPARAM wparam, LPARAM l
             g_sessionEnd(g_sessionEndUser);
         }
         break;
+    case WM_POWERBROADCAST:
+        if (wparam == PBT_APMSUSPEND) {
+            tellSystemSleep(true);
+        } else if (wparam == PBT_APMRESUMEAUTOMATIC || wparam == PBT_APMRESUMESUSPEND) {
+            tellSystemSleep(false);
+        }
+        break;
     case WM_NCDESTROY:
         // Put back before the window goes, and the property with it — a procedure pointing
         // into this module must not outlive the window it was installed on.
@@ -246,6 +268,22 @@ void whenSessionEnds(SessionEnd hook, void* user) {
     g_sessionEnd = hook;
     g_sessionEndUser = user;
     g_sessionEnded = false;
+}
+
+void whenSystemSleeps(SystemSleep hook, void* user) {
+    g_systemSleep = hook;
+    g_systemSleepUser = user;
+    g_systemAsleep = false;
+}
+
+void keepAwake(bool on) noexcept {
+    g_keptAwake = on;
+    (void)SetThreadExecutionState(on ? ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED
+                                     : ES_CONTINUOUS);
+}
+
+bool keptAwake() noexcept {
+    return g_keptAwake;
 }
 
 void keepPaintingWhileDragged(DragPump pump, void* user) {
@@ -440,6 +478,22 @@ std::uintptr_t pumpThroughModalLoops(DragPump, void*, unsigned) {
 void stopPumping(std::uintptr_t) {}
 
 void whenSessionEnds(SessionEnd, void*) {}
+
+void whenSystemSleeps(SystemSleep, void*) {}
+
+#if !defined(__APPLE__) // native_window_mac.mm
+namespace {
+bool g_keptAwake = false; // asked for, and nothing on Linux to ask
+} // namespace
+
+void keepAwake(bool on) noexcept {
+    g_keptAwake = on;
+}
+
+bool keptAwake() noexcept {
+    return g_keptAwake;
+}
+#endif
 
 void reportFatal(std::string_view message) {
     std::cerr << "takt4: " << message << '\n';

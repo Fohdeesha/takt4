@@ -185,6 +185,56 @@ TEST_CASE("the end of the Windows session is passed on once, from whichever wind
     DestroyWindow(second);
 }
 
+TEST_CASE("the PC going to sleep and waking are each passed on once, from whichever window hears",
+          "[ui]") {
+    WNDCLASSW kind{};
+    kind.lpfnWndProc = DefWindowProcW;
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"takt4.test.sleep";
+    (void)RegisterClassW(&kind);
+    const auto make = [&] {
+        return CreateWindowExW(0, kind.lpszClassName, L"sleep test", WS_OVERLAPPEDWINDOW, 0, 0, 100,
+                               100, nullptr, nullptr, kind.hInstance, nullptr);
+    };
+    const HWND first = make();
+    const HWND second = make();
+    REQUIRE(first != nullptr);
+    REQUIRE(second != nullptr);
+    takt4::ui::keepPaintingWhileDragged(nullptr, nullptr);
+    std::vector<bool> heard;
+    takt4::ui::whenSystemSleeps(
+        [](bool asleep, void* user) { static_cast<std::vector<bool>*>(user)->push_back(asleep); },
+        &heard);
+    const auto tellBoth = [&](WPARAM what) {
+        SendMessageW(first, WM_POWERBROADCAST, what, 0);
+        SendMessageW(second, WM_POWERBROADCAST, what, 0);
+    };
+    tellBoth(PBT_APMPOWERSTATUSCHANGE); // a laptop unplugged: not a sleep
+    CHECK(heard.empty());
+    tellBoth(PBT_APMSUSPEND);
+    CHECK(heard == std::vector<bool>{true});
+    tellBoth(PBT_APMRESUMEAUTOMATIC);
+    tellBoth(PBT_APMRESUMESUSPEND); // and again, when somebody touches it
+    CHECK(heard == std::vector<bool>{true, false});
+    tellBoth(PBT_APMSUSPEND);
+    CHECK(heard == std::vector<bool>{true, false, true});
+
+    takt4::ui::whenSystemSleeps(nullptr, nullptr);
+    DestroyWindow(first);
+    DestroyWindow(second);
+}
+
+TEST_CASE("Windows is asked to stay awake, screen and all, and let go of", "[ui]") {
+    // What the call before asked for is what this one answers with.
+    takt4::ui::keepAwake(true);
+    CHECK(takt4::ui::keptAwake());
+    CHECK(SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED) ==
+          (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED));
+    takt4::ui::keepAwake(false);
+    CHECK_FALSE(takt4::ui::keptAwake());
+    CHECK(SetThreadExecutionState(ES_CONTINUOUS) == ES_CONTINUOUS);
+}
+
 TEST_CASE("a file dialog that could not do what was asked says so, and a cancel says nothing",
           "[ui]") {
     // Windows' dialogs come back with nothing for a cancel and for a failure alike, and every

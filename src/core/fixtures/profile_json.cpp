@@ -24,8 +24,11 @@ json modeToJson(const ProfileMode& mode) {
         for (const ProfileChannel& channel : part) {
             json one = json::array({std::string(dmx::nameOf(channel.role)), channel.label,
                                     static_cast<unsigned int>(channel.parked)});
-            if (!channel.note.empty()) {
+            if (!channel.note.empty() || channel.closed != 0) {
                 one.push_back(channel.note);
+            }
+            if (channel.closed != 0) {
+                one.push_back(static_cast<unsigned int>(channel.closed));
             }
             channels.push_back(std::move(one));
         }
@@ -91,6 +94,9 @@ ProfileChannel channelFromJson(const json& value) {
     }
     if (value.size() > 3 && value[3].is_string()) {
         channel.note = value[3].get<std::string>();
+    }
+    if (value.size() > 4 && value[4].is_number()) {
+        channel.closed = static_cast<std::uint8_t>(std::clamp(value[4].get<double>(), 0.0, 255.0));
     }
     return channel;
 }

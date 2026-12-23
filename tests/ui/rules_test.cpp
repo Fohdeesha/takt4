@@ -1287,6 +1287,68 @@ TEST_CASE("the editor's PANIC holds through a double click and answers Escape", 
     CHECK(editor.rules().front().name.find('q') != std::string::npos);
 }
 
+TEST_CASE("Escape and M still work in the rule editor when what was clicked is scrolled away",
+          "[ui][control]") {
+    // Three notches of the wheel were enough at 600 tall: both keys went dead until a click.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    editor.add();
+    editor.setAddress("/go");
+    for (int k = 0; k < 12 && editor.rules()[0].trigger != Trigger::Bar; ++k) {
+        editor.pickTrigger(k);
+    }
+    editor.show();
+    auto& window = editor.window();
+    auto& slintWindow = window.window();
+    slintWindow.dispatch_scale_factor_change_event(1.0f);
+    slintWindow.dispatch_resize_event(
+        slint::LogicalSize({takt4::ui::kRulesWindowWidth, takt4::ui::kRulesWindowHeight}));
+    slintWindow.dispatch_window_active_changed_event(true);
+    const auto settle = [] { slint::platform::update_timers_and_animations(); };
+    const auto click = [&](float x, float y) {
+        const slint::LogicalPosition at({x, y});
+        slintWindow.dispatch_pointer_move_event(at);
+        slintWindow.dispatch_pointer_press_event(at, slint::PointerEventButton::Left);
+        slintWindow.dispatch_pointer_release_event(at, slint::PointerEventButton::Left);
+        settle();
+    };
+    const auto press = [&](const std::string& key) {
+        slintWindow.dispatch_key_press_event(slint::SharedString(key));
+        slintWindow.dispatch_key_release_event(slint::SharedString(key));
+        settle();
+    };
+    // The x2 button on the trigger's sheet, near the top of what scrolls, found by what it does.
+    bool hit = false;
+    for (float y = 112.0f; y < 170.0f && !hit; y += 6.0f) {
+        for (float x = 600.0f; x < 1000.0f && !hit; x += 8.0f) {
+            click(x, y);
+            hit = std::string(window.get_rule_rate()) == "2\xC3\x97 faster" &&
+                  editor.rules().front().trigger == Trigger::Bar;
+        }
+    }
+    REQUIRE(hit);
+    slintWindow.dispatch_resize_event(slint::LogicalSize({takt4::ui::kRulesWindowWidth, 600.0f}));
+    settle();
+    const slint::LogicalPosition over({700.0f, 400.0f});
+    for (int i = 0; i < 8; ++i) {
+        slintWindow.dispatch_pointer_move_event(over);
+        slintWindow.dispatch_pointer_scroll_event(over, 0.0f, -60.0f);
+        for (int k = 0; k < 4; ++k) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            settle();
+        }
+    }
+    int fired = 0;
+    window.on_manual_fired([&fired] { ++fired; });
+    press("m");
+    CHECK(fired == 1);
+    press(std::string(1, '\x1b'));
+    CHECK(rig.runner.panicked());
+    editor.releasePanic();
+    press(std::string(1, '\x1b'));
+    CHECK(rig.runner.panicked());
+}
+
 TEST_CASE("the M key fires the manual rules from the editor too, and is a letter in a box",
           "[ui][trigger]") {
     // The trigger list offers "manual (M key)", and M only worked on the main window: a manual

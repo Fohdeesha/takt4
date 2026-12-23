@@ -526,10 +526,12 @@ TEST_CASE("a re-patch re-parks what changed and releases what is gone", "[dmx][e
     }
 
     SECTION("a channel that keeps its meaning keeps its level") {
-        engine.setPatch({rgb("par", 1)});
+        Fixture par = rgb("par", 1);
+        par.id = "f-1"; // the same fixture by its id, which a rename does not move
+        engine.setPatch({par});
         engine.start(0b1, level(Role::Red, 200), 0.0);
-        Fixture renamed = rgb("wash", 1);
-        engine.setPatch({renamed});
+        par.name = "wash";
+        engine.setPatch({par});
         CHECK(at(engine, 0, 1) == 200);
     }
 
@@ -681,7 +683,7 @@ TEST_CASE("an LED par keeps its color apart from its brightness", "[dmx][engine]
 
     SECTION("a Stop's blackout leaves it neutral, so a color rule alone lights it again") {
         engine.tick(3.0);
-        engine.blackout(3.0);
+        engine.blackout();
         CHECK(at(engine, 0, 1) == 0);
         engine.start(0b1, red, 4.0);
         CHECK(at(engine, 0, 1) == 255);
@@ -885,7 +887,7 @@ TEST_CASE("a fixture with a role on several channels drives every one of them", 
         CHECK(at(engine, 0, 1) == 128);
         CHECK(at(engine, 0, 4) == 128);
 
-        engine.blackout(2.0);
+        engine.blackout();
         engine.tick(2.0);
         for (int channel = 1; channel <= 6; ++channel) {
             INFO("channel " << channel);
@@ -931,7 +933,7 @@ TEST_CASE("a blackout reaches every fixture, past the 64 a rule can name", "[dmx
     REQUIRE(at(engine, 0, last) == 255);
     REQUIRE(at(engine, 0, last + 1) == 255);
 
-    engine.blackout(1.0);
+    engine.blackout();
     CHECK(at(engine, 0, 1) == 0);
     CHECK(at(engine, 0, last) == 0);
     CHECK(at(engine, 0, last + 1) == 0);
@@ -958,7 +960,7 @@ TEST_CASE("PANIC and Stop let a channel test go, back to the level it found", "[
     SECTION("Stop puts back a channel the blackout does not reach") {
         engine.holdChannel(0, 7, 180, 3.0, 1.0); // on no fixture, so no blackout reaches it
         REQUIRE(at(engine, 0, 7) == 180);
-        engine.blackout(2.0);
+        engine.blackout();
         CHECK(at(engine, 0, 7) == 0); // where it was before the test
         CHECK(at(engine, 0, 1) == 0); // and the fixture went dark
         engine.tick(10.0);
@@ -1354,7 +1356,7 @@ TEST_CASE("a fade on the dimmer of a dark par with none starts from dark", "[dmx
 
     SECTION("and so it does after a STOP") {
         fadeIn(0.0);
-        engine.blackout(2.0);
+        engine.blackout();
         REQUIRE(brightest(engine) == 0);
         fadeIn(3.0);
     }

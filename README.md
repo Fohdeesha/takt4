@@ -17,7 +17,7 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 
 ## Quick start
 
-1. Pick your device and input channels at the top (a stereo pair; tick **mono** if you have one input). Click **start**
+1. Pick your device and input channels at the top (a stereo pair; tick **mono** if you have one input). Click **start**. The computer and its screen stay awake until **stop** (Windows and macOS)
 2. Give it a few bars. It says **locked** when it's sure, and nothing goes out to the rig until then. Until it hears a beat it says **no beat**, so an intro, a pad, a crowd or someone talking doesn't set anything off. A busy track can keep it there a few seconds longer: **tap** or **downbeat** tells it there is a beat
 3. Under **outputs**, tick **Link**, or click **add output** and pick its **protocol**: OSC, MIDI, MIDI clock or Art-Net (DMX)
 4. (optional) In the **triggers** row, click **add a rule**. Pick a ready-made set from **select a preset**, or build your own.
@@ -90,9 +90,10 @@ Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have
 
 - Every effect ends with its duration, so nothing is left strobing etc
 - Colors come from a palette (the picker lights the real lamps as you drag)
-- A moving head's **how far it moves** keeps random positions and paths inside the range you set
+- A moving head's **how far it moves** keeps every effect inside the range you set. Only a channel's **test** goes past it
 - A fixture with several heads moves them all. In a rule, tick which **heads** move, and slide **spread** to stagger them; a second rule can move the others
-- **panic** freezes the lights where they are; **stop** and quitting black them out
+- **panic** freezes the lights where they are, and so does a crash; **stop** and quitting black them out
+- A fixture with a shutter and no dimmer is imported with the shutter closed. **stop**, a blackout, **panic** and a crash all close it
 - Muting, switching off or deleting a rule puts the channels it drove back to their parked levels: levels, colors and positions fade back over half a second, the rest switch at once. Channels another rule has driven since stay where it put them
 - Every universe goes to every node 44 times a second, whether anything changed or not
 
@@ -103,7 +104,7 @@ Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have
 3. **add** patches a Liberation zone per laser, adds an Art-Net output to Liberation, switches Link on and adds a trigger per laser: every beat, 2 beats, bar and 2 bars to start. Tick **also move each laser** for a circle, figure 8, sweep or random spots, as far as you set from the center
 4. In Liberation, do what the prompt lists: DMX Input on with Art-Net, one Extended 32ch profile per laser at the addresses it shows, tempo source set to Ableton Link
 
-- A clip arms its zone and sets its intensity. **stop**, quitting, **panic** and **no signal** (the input silent for 4 s) disarm every laser. So does muting or switching off its rule. Muting a laser's movement brings it back to the center. Unticking or deleting an Art-Net output sends it zeros for 3 s, so its lights go dark and its lasers disarm
+- A clip arms its zone and sets its intensity. **stop**, quitting, **panic**, a crash and **no signal** (the input silent for 4 s) disarm every laser. So does muting or switching off its rule. Muting a laser's movement brings it back to the center. Unticking or deleting an Art-Net output sends it zeros for 3 s, so its lights go dark and its lasers disarm
 - Nothing fires until takt4 has a lock
 
 ## OSC

@@ -618,6 +618,15 @@ json documentOf(const Settings& settings) {
             {"parked", std::move(parked)},
             {"enabled", fixture.enabled},
         };
+        // What shuts a shutter, only where the fixture's file gave a level other than 0.
+        if (std::any_of(fixture.closed.begin(), fixture.closed.end(),
+                        [](std::uint8_t level) { return level != 0; })) {
+            json closed = json::array();
+            for (const std::uint8_t level : fixture.closed) {
+                closed.push_back(static_cast<unsigned int>(level));
+            }
+            one["closed"] = std::move(closed);
+        }
         if (!fixture.group.empty()) {
             one["group"] = fixture.group;
         }
@@ -917,14 +926,19 @@ Settings fromDocument(const json& document) {
                             dmx::roleOf(role.get<std::string>()).value_or(dmx::Role::Unused));
                     }
                 }
-                if (one.contains("parked") && one.at("parked").is_array()) {
-                    for (const json& level : one.at("parked")) {
+                const auto readLevels = [&one](const char* key, std::vector<std::uint8_t>& into) {
+                    if (!one.contains(key) || !one.at(key).is_array()) {
+                        return;
+                    }
+                    for (const json& level : one.at(key)) {
                         if (level.is_number()) {
-                            fixture.parked.push_back(
+                            into.push_back(
                                 static_cast<std::uint8_t>(std::clamp(level.get<int>(), 0, 255)));
                         }
                     }
-                }
+                };
+                readLevels("parked", fixture.parked);
+                readLevels("closed", fixture.closed);
                 read(one, "panMin", fixture.panMin);
                 read(one, "panMax", fixture.panMax);
                 read(one, "tiltMin", fixture.tiltMin);

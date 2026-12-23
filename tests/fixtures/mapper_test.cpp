@@ -33,6 +33,20 @@ DefChannel channel(Kind kind, std::uint8_t byte = 0, std::uint8_t bytes = 1) {
     return out;
 }
 
+/// One mode of the given parts, mapped.
+takt4::fixtures::ProfileMode mappedMode(std::vector<std::vector<DefChannel>> parts) {
+    Definition definition;
+    definition.format = "ofl";
+    definition.key = "KEY";
+    DefMode mode;
+    mode.name = "m";
+    mode.parts = std::move(parts);
+    definition.modes.push_back(std::move(mode));
+    const FixtureProfile profile = mapDefinition(definition);
+    REQUIRE(profile.modes.size() == 1);
+    return profile.modes[0];
+}
+
 /// One mode of the given channels, mapped.
 std::vector<ProfileChannel> mapped(std::vector<DefChannel> channels) {
     Definition definition;
@@ -102,6 +116,7 @@ TEST_CASE("a mapped channel is parked by takt4's rule, whatever the file default
     // 2: a shutter with an open value — parked open.
     channels.push_back(channel(Kind::Shutter));
     channels.back().openValue = 32;
+    channels.back().closedValue = 4;
     channels.back().defaultValue = 0;
     // 3: a shutter with none — its default, and a note.
     channels.push_back(channel(Kind::Shutter));
@@ -134,7 +149,8 @@ TEST_CASE("a mapped channel is parked by takt4's rule, whatever the file default
     const std::vector<ProfileChannel> out = mapped(channels);
     CHECK(out[0].parked == 0);
     CHECK(out[1].parked == 0);
-    CHECK(out[2].parked == 32);
+    CHECK(out[2].parked == 32); // open, under the dimmer
+    CHECK(out[2].closed == 0);  // and nothing said of how it shuts, which nothing reads
     CHECK(out[2].note.empty());
     CHECK(out[3].parked == 7);
     CHECK_THAT(out[3].note, ContainsSubstring("doesn't say which value opens the shutter"));
@@ -154,6 +170,57 @@ TEST_CASE("a mapped channel is parked by takt4's rule, whatever the file default
     CHECK(out[11].role == Role::Unused);
     CHECK(out[12].parked == 0);
     CHECK(out[13].parked == 128);
+}
+
+TEST_CASE("a mode nothing but its shutter keeps dark is parked with it shut",
+          "[fixtures][mapper]") {
+    // ADJ's Galaxian 3D, a laser: two shutters and no dimmer. Parked open like every other shutter,
+    // both beams were on from the moment it was imported.
+    DefChannel shutter = channel(Kind::Shutter);
+    shutter.openValue = 8;
+    shutter.closedValue = 3;
+
+    SECTION("a laser: each shutter shut, and the sheet says how it opens") {
+        const auto mode = mappedMode({{channel(Kind::Other), shutter, shutter}});
+        for (const std::size_t i : {std::size_t{1}, std::size_t{2}}) {
+            CHECK(mode.parts[0][i].role == Role::Strobe);
+            CHECK(mode.parts[0][i].parked == 3);
+            CHECK(mode.parts[0][i].closed == 3);
+            CHECK_THAT(mode.parts[0][i].note, ContainsSubstring("open is 8"));
+        }
+        REQUIRE(mode.notes.size() == 1);
+        CHECK_THAT(mode.notes[0], ContainsSubstring("a rule on strobe opens it"));
+    }
+    SECTION("a CMY head with no dimmer: its flags are filters, and keep nothing dark") {
+        const auto mode = mappedMode({{shutter, channel(Kind::CyanSub)}});
+        CHECK(mode.parts[0][0].parked == 3);
+    }
+    SECTION("the file names no closed value: parked open, and the sheet says it may be lit") {
+        shutter.closedValue.reset();
+        const auto mode = mappedMode({{shutter}});
+        CHECK(mode.parts[0][0].parked == 8);
+        CHECK(mode.parts[0][0].closed == 0);
+        REQUIRE(mode.notes.size() == 1);
+        CHECK_THAT(mode.notes[0], ContainsSubstring("may be lit whenever takt4 runs"));
+    }
+    SECTION("a dimmer or a colour anywhere in the mode, its other start address included") {
+        for (const Kind kind : {Kind::Dimmer, Kind::Red, Kind::Amber, Kind::OtherEmitter}) {
+            CHECK(mappedMode({{shutter, channel(kind)}}).parts[0][0].parked == 8);
+            const auto pair = mappedMode({{shutter}, {channel(kind)}});
+            CHECK(pair.parts[0][0].parked == 8);
+            CHECK(pair.notes.empty());
+        }
+    }
+    SECTION("a 16-bit shutter, both bytes") {
+        DefChannel coarse = channel(Kind::Shutter, 0, 2);
+        coarse.openValue = 0x4000;
+        coarse.closedValue = 0x0210;
+        DefChannel fine = coarse;
+        fine.byte = 1;
+        const auto mode = mappedMode({{coarse, fine}});
+        CHECK(mode.parts[0][0].parked == 0x02);
+        CHECK(mode.parts[0][1].parked == 0x10);
+    }
 }
 
 TEST_CASE("a mode whose two start addresses take more than a universe is refused, saying why",

@@ -147,6 +147,12 @@ void TriggerEngine::dropLighting(const std::function<bool(std::string_view)>& st
     });
 }
 
+bool TriggerEngine::owesLighting(std::string_view ruleId) const noexcept {
+    return std::any_of(pending_.begin(), pending_.end(), [ruleId](const Pending& waiting) {
+        return waiting.ruleId == ruleId && isDmx(waiting.message.kind);
+    });
+}
+
 void TriggerEngine::narrowLighting(std::string_view ruleId, const dmx::FixtureSet& dropped) {
     for (Pending& waiting : pending_) {
         if (waiting.ruleId != ruleId) {

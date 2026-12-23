@@ -448,8 +448,9 @@ public:
     /// millisecond apart, so reaching this is a control surface flooding the port; the presses it
     /// sends past it are refused and counted, and nothing that changes the rig's set-up is.
     static constexpr std::size_t kMaxPendingCommands = 1024;
-    /// How many dark frames quitting sends each node, a frame period apart.
-    static constexpr int kQuitFrames = 3;
+    /// How many frames the last look is sent to each node in — quitting's dark one, a crash's held
+    /// one — a frame period apart.
+    static constexpr int kLastFrames = 3;
 
     /// Seconds since this runner was **constructed**, on the steady clock the transports are
     /// driven from — and the clock `trigger::Context::now` is, so the rules' cooldowns and
@@ -674,6 +675,20 @@ public:
         post(OutputCommand::ruleRate(std::string(id), factor, relative));
     }
     void fireManual() override { post(OutputCommand::manual()); }
+    /// **takt4 is crashing**: tells the output thread to let go of the rig as PANIC does — the
+    /// lights held as they are, the lasers disarmed — and to send that at once, before the process
+    /// is ended. A crash used to say nothing to anybody: a laser went on playing its last clip and
+    /// a note stayed on until somebody opened takt4 again.
+    ///
+    /// Two atomics, and nothing that allocates or waits, so it can be called from a thread that has
+    /// just fallen over. `crashHandled` says when it has been done — at once when no output thread
+    /// is running — and never, when it is the output thread that crashed: the caller gives it a
+    /// moment and no more (`ui::CrashReport::letGoFirst`).
+    void crashing() noexcept { crashing_.store(true, std::memory_order_release); }
+    bool crashHandled() const noexcept {
+        return !running() || crashHandled_.load(std::memory_order_acquire);
+    }
+
     /// `/ctl/bar <n>`: see `barsCounted`.
     void setBar(std::int64_t bar) override { post(OutputCommand::bar(bar)); }
 
@@ -848,14 +863,56 @@ private:
     /// to parked: what it still owes there dropped, its channels there faded back, the rest left
     /// to it (`RuleSink::letGoOfFixtures`).
     void letGoOfFixtures(std::string_view ruleId, const dmx::FixtureSet& dropped, double now);
+    /// `ruleId` has just been tested: remembers its lights, for `letGoOfTested`.
+    void noteTested(std::string_view ruleId);
+    /// **What a TEST lit for a rule that is not sending, back to parked** `kTestedLightSeconds`
+    /// after it has finished — or every such rule's now, with `all`. A rule switched off, muted
+    /// or tested with takt4 stopped is never fired again by anything, so the lamp its TEST lit
+    /// stayed lit: deleting the rule did nothing, and with takt4 stopped there is no STOP to press.
+    /// A rule that has begun sending since has its lights back in its own hands.
+    void letGoOfTested(double now, bool all);
+    /// How long a tested look is left up once it has finished: as long as a channel's TEST in the
+    /// patch editor.
+    static constexpr double kTestedLightSeconds = 3.0;
     /// Every zone has just been disarmed by the engine — PANIC, Stop, quit, no signal.
     void forgetZones() noexcept { heldZones_.clear(); }
+    /// Why the whole rig is being let go of.
+    enum class LettingGo {
+        Stop,
+        Quit,
+        Panic,
+        Crash,
+    };
+    /// **The whole rig let go of**, for good or until the next START — the one place that says in
+    /// what order. Nothing still waiting is fired, everything owed or held on is released and sent
+    /// now, and then the lights: STOP and quit take them to dark, PANIC and a crash hold them where
+    /// they are with the lasers off. `letGoOfTheRig` is the other one: the input gone quiet, which
+    /// keeps the outputs live and the lamps as they are.
+    ///
+    /// It was written out three times, about ten steps each, and a fourth copy was the next thing
+    /// anybody would have added.
+    void letGo(LettingGo why, double now);
+    /// The frame as it stands to every node `kLastFrames` times, a frame period apart — for a look
+    /// no round will follow. UDP keeps no promise, and one frame lost on the way left a node on the
+    /// look before it after takt4 had gone.
+    void sendLastFrames();
+    /// `crashing` seen: the rig let go of and that look sent, by the output thread, which then
+    /// ends. See `crashing`.
+    void letGoForCrash() noexcept;
     /// **The input gone quiet or gone altogether**: the lasers
     /// disarmed, every note and clip a rule holds let go, every fire still waiting for its rule's
     /// delay dropped, nothing predicted from the last beats heard, and Link put under the first
     /// locked beat when the music is back. Nothing fires until the next lock, so a laser zone would
     /// otherwise hold its last clip through the silence — a beam nobody is driving.
     void letGoOfTheRig(double now);
+
+    /// A rule tested, and when what the TEST set going had all been played; negative until then.
+    /// See `letGoOfTested`.
+    struct TestedLights {
+        std::string ruleId;
+        double restedAt = -1.0;
+    };
+    std::vector<TestedLights> tested_;
 
     /// Where the beats come from: the tracker, or a grid followed from elsewhere — whichever the
     /// window's `engine::BeatSourceSwitch` has selected.
@@ -873,6 +930,14 @@ private:
     /// and no onset. False until told, so a runner nobody tells — the console's, the tests' —
     /// fires what it hears. The output thread's own.
     bool quiet_ = false;
+    /// The run whose input has been closed under it (`OutputCommand::inputLost`), or none: nothing
+    /// more it calls is fired. An input being reopened goes on calling beats until its stream has
+    /// stopped, which waits on the driver — and one of them put back on the laser just let go of.
+    std::uint64_t overRun_ = kNoRun;
+    static constexpr std::uint64_t kNoRun = ~std::uint64_t{0};
+    /// `crashing` and `crashHandled`.
+    std::atomic<bool> crashing_{false};
+    std::atomic<bool> crashHandled_{false};
     /// The onset count last seen from the source. The output thread has no frames of its
     /// own, so a count that moved is how it learns one happened.
     std::uint64_t onsetsSeen_ = 0;

@@ -9,7 +9,8 @@
 namespace takt4::fixtures {
 
 /// The preset's library as JSON text — an array of entries, each channel a short array
-/// `[role, label, parked]` with its note as a fourth element when it has one:
+/// `[role, label, parked]` with its note as a fourth element when it has one, and the level that
+/// shuts it as a fifth where that is not 0 (`ProfileChannel::closed`):
 ///
 ///     {"id": "p-1a2b3c4d", "format": "gdtf", "key": "773EA46D-…", "manufacturer": "…",
 ///      "model": "…", "revision": "…", "file": "…", "digest": "9f2c4e0a1b7d3365", "notes": [],

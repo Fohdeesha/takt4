@@ -192,6 +192,11 @@ struct Fixture {
     /// operator loses an evening.
     std::vector<std::uint8_t> parked;
 
+    /// The level that shuts each shutter channel, from the definition an import read — 0 on most
+    /// fixtures and not on all of them. Parallel to `channels` like `parked`, and 0 where it has
+    /// nothing to say. Read for a fixture only its shutter darkens (`shutterOnly`).
+    std::vector<std::uint8_t> closed;
+
     /// What each channel is called — "prism 1", "Red 3", "shutter 1 · Beam 2" — beside the role
     /// the patch editor shows, which on most channels of a real fixture is `Unused` and so says
     /// nothing about what the channel *is*. Filled by an import from the fixture's definition;
@@ -289,6 +294,14 @@ inline constexpr std::array<Role, 6> kEmitters{Role::Red,   Role::Green, Role::B
 /// Whether the fixture emits light on any channel but a dimmer — the LED par's shape, where
 /// brightness *is* color and there is no master intensity at all.
 bool emits(const Fixture& fixture) noexcept;
+
+/// **Whether nothing but its shutter darkens the fixture**: a shutter, and neither a dimmer nor a
+/// colour of its own to take to nothing — some lasers, and a few old heads. Parked open as every
+/// other shutter is, such a fixture was lit from the moment it was patched, and STOP left it lit.
+/// So its shutter is what a blackout, STOP and PANIC close (`Fixture::closed`).
+inline bool shutterOnly(const Fixture& fixture) noexcept {
+    return has(fixture, Role::Strobe) && !has(fixture, Role::Dimmer) && !emits(fixture);
+}
 
 /// Whether an effect aimed at `role` reaches this fixture.
 ///

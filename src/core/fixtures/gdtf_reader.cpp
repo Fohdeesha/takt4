@@ -293,6 +293,7 @@ struct ChannelInfo {
     std::optional<std::uint64_t> defaultValue;
     std::uint64_t fallback = 0;
     std::optional<std::uint64_t> openValue;
+    std::optional<std::uint64_t> closedValue;
     bool shared = false;
     std::string sharedWith;
     std::string program;
@@ -696,6 +697,7 @@ private:
                 channel.defaultValue = info.defaultValue;
                 channel.fallbackValue = info.fallback;
                 channel.openValue = info.openValue;
+                channel.closedValue = info.closedValue;
                 channel.shared = info.shared;
                 channel.sharedWith = info.sharedWith;
                 channel.ordinal = info.ordinal;
@@ -821,6 +823,7 @@ private:
         }
         if (info.kind == Kind::Shutter) {
             info.openValue = openValueOf(functions, info.defaultValue, bytes, channel);
+            info.closedValue = closedValueOf(functions, bytes, channel);
         }
         return infos_.emplace(key, std::move(info)).first->second;
     }
@@ -943,6 +946,43 @@ private:
             }
             if (landsIn != nullptr && gdtf::isNoFeature(landsIn->attribute)) {
                 return defaultValue;
+            }
+        }
+        return std::nullopt;
+    }
+
+    /// The value that shuts it, looked for as the open one is: a channel set named closed in a
+    /// Shutter function; a Shutter function named so; one whose physical range is 0 to 0.
+    std::optional<std::uint64_t> closedValueOf(const std::vector<Function>& functions,
+                                               unsigned bytes, xml_node channel) {
+        for (const Function& function : functions) {
+            if (!gdtf::isShutterAttribute(function.attribute)) {
+                continue;
+            }
+            for (xml_node set : function.node.children("ChannelSet")) {
+                if (text::hasWordClosed(valueOf(set, "Name"))) {
+                    return hasAttribute(set, "DMXFrom")
+                               ? value(valueOf(set, "DMXFrom"), bytes, channel).value_or(0)
+                               : 0;
+                }
+            }
+        }
+        for (const Function& function : functions) {
+            if (gdtf::isShutterAttribute(function.attribute) &&
+                text::hasWordClosed(function.name)) {
+                return function.from;
+            }
+        }
+        for (const Function& function : functions) {
+            if (!gdtf::isShutterAttribute(function.attribute) ||
+                !hasAttribute(function.node, "PhysicalFrom") ||
+                !hasAttribute(function.node, "PhysicalTo")) {
+                continue;
+            }
+            const auto from = text::parseNumber(valueOf(function.node, "PhysicalFrom"));
+            const auto to = text::parseNumber(valueOf(function.node, "PhysicalTo"));
+            if (from && to && *from == 0.0 && *to == 0.0) {
+                return function.from;
             }
         }
         return std::nullopt;

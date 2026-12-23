@@ -436,6 +436,9 @@ if(TAKT4_BUILD_UI)
       "The tag has moved, or the checkout is not what it should be: see cmake/deps.cmake.")
   endif()
 
+  # Two edits of our own, against the commit just checked.
+  include("${CMAKE_CURRENT_LIST_DIR}/slint_patch.cmake")
+
   if(NOT TARGET slint_cpp-static)
     message(FATAL_ERROR "Slint did not produce slint_cpp-static; a static build was expected")
   endif()

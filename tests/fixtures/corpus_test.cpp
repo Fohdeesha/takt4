@@ -167,6 +167,47 @@ TEST_CASE("every example definition imports, and every mode is as long as its na
     CHECK(stated > 0);
 }
 
+TEST_CASE("no example is parked lit by a shutter that could have been parked shut",
+          "[fixtures][corpus]") {
+    const fs::path laser =
+        examples() / "openfixturelibrary examples" / "american-dj" / "galaxian-3d.json";
+    if (!fs::exists(laser)) {
+        SKIP("references/fixture-defs is not on this machine");
+    }
+    // The one that showed it: closed at 0 to 7 and open from 8, and parked at 8.
+    const auto profile = takt4::fixtures::mapDefinition(read(laser));
+    std::size_t shutters = 0;
+    for (const auto& channel : profile.modes.at(0).parts.at(0)) {
+        if (channel.role == takt4::dmx::Role::Strobe) {
+            ++shutters;
+            CHECK(channel.parked == 0);
+        }
+    }
+    CHECK(shutters == 2);
+
+    // And every mode of every file with neither a dimmer nor a colour: shut, or said.
+    std::size_t shut = 0;
+    std::size_t said = 0;
+    for (const fs::path& file : filesIn(examples() / "openfixturelibrary examples", ".json")) {
+        const auto definition = takt4::fixtures::mapDefinition(read(file));
+        for (const auto& mode : definition.modes) {
+            for (const auto& note : mode.notes) {
+                if (note.find("parked with its shutter closed") != std::string::npos) {
+                    ++shut;
+                    UNSCOPED_INFO("shut: " << file.filename().string() << " \"" << mode.name
+                                           << "\"");
+                } else if (note.find("may be lit whenever") != std::string::npos) {
+                    ++said;
+                    UNSCOPED_INFO("may be lit: " << file.filename().string() << " \"" << mode.name
+                                                 << "\"");
+                }
+            }
+        }
+    }
+    CHECK(shut > 0);
+    CHECK(shut + said < 40); // rare: a rule that caught ordinary heads would show here
+}
+
 // What the import makes of the examples, in numbers, for a person to check against the code
 // that makes them. Hidden: run it by name.
 TEST_CASE("fixture corpus report", "[.][corpus-report]") {

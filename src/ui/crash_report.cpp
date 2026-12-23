@@ -69,6 +69,9 @@ std::atomic<bool> g_crashing{false};
 /// The thread writing the report. If *it* fails, nothing more can be done and the process is
 /// ended at once rather than left waiting on itself.
 std::atomic<DWORD> g_reporter{0};
+/// See `CrashReport::letGoFirst`. The user first, so a hook seen always has its own.
+std::atomic<void*> g_letGoUser{nullptr};
+std::atomic<CrashReport::LetGo> g_letGo{nullptr};
 
 struct Job {
     EXCEPTION_POINTERS* info = nullptr;
@@ -149,6 +152,18 @@ DWORD WINAPI writeAndTell(void* parameter) {
         for (;;) {
             Sleep(INFINITE); // the first failure is being reported; it ends the process
         }
+    }
+    // The rig before the report: writing the dump holds every other thread still while it goes.
+    // `g_reporter` is not this thread yet, so a hook that fell over itself would be waited on for
+    // good — claimed for the length of it.
+    if (const CrashReport::LetGo letGo = g_letGo.load(std::memory_order_acquire)) {
+        g_reporter.store(GetCurrentThreadId());
+        const ULONGLONG asked = GetTickCount64();
+        while (!letGo(g_letGoUser.load(std::memory_order_relaxed)) &&
+               GetTickCount64() - asked < CrashReport::kLetGoLimitMs) {
+            Sleep(2);
+        }
+        g_reporter.store(0);
     }
     if (g_log != INVALID_HANDLE_VALUE) {
         std::fflush(stderr);
@@ -291,6 +306,13 @@ void CrashReport::install(const std::filesystem::path& directory, std::string_vi
     // No "abort() has been called" box of the runtime's own, and no Windows Error Reporting
     // pass after this one: the handler has said everything, and one dialog is enough.
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
+}
+
+void CrashReport::letGoFirst(LetGo hook, void* user) noexcept {
+    if (hook != nullptr) {
+        g_letGoUser.store(user, std::memory_order_relaxed);
+    }
+    g_letGo.store(hook, std::memory_order_release);
 }
 
 bool CrashReport::tellAfterCrash() {
@@ -446,6 +468,7 @@ void CrashReport::crashOnPurpose(const std::string& how) {
 namespace takt4::ui {
 
 void CrashReport::install(const std::filesystem::path&, std::string_view) {}
+void CrashReport::letGoFirst(LetGo, void*) noexcept {}
 bool CrashReport::tellAfterCrash() {
     return false;
 }

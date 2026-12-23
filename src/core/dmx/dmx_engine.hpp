@@ -5,6 +5,7 @@
 #include "core/dmx/fixture.hpp"
 
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -53,10 +54,12 @@ public:
     /// Replaces the patch.
     ///
     /// **Levels survive it where they still mean the same thing.** A channel that is patched
-    /// before and after — same position in its fixture, same role, same parked level — keeps the
-    /// byte it had, which is what lets an operator add a fixture or rename one during a set
+    /// before and after — same fixture, same position in it, same role, same parked level — keeps
+    /// the byte it had, which is what lets an operator add a fixture or rename one during a set
     /// without the rig blinking: re-patching is an edit to the map, not an instruction to reset
-    /// the lights.
+    /// the lights. The same *fixture* and not only the same place: another show's par at the same
+    /// address kept the last show's level, half way through being handed back, with nothing left to
+    /// finish it.
     ///
     /// Everything else is put right. A channel newly patched, or whose role or parked level
     /// changed — a head re-moded from 8-bit to 16-bit, a parked shutter edited — takes its
@@ -141,10 +144,14 @@ public:
     /// across a re-patch: `setPatch` lets go of it and puts the channel back first — a hold left
     /// running then was a TEST stuck on.
     ///
-    /// **Where it goes back to is where the channel was before any TEST.** A second TEST on a
-    /// channel still under one, or a flash that returns to "wherever the channel is" (IDENTIFY),
-    /// read the first test's level as where the channel was, and put *that* back: a dimmer left
-    /// at full, a laser zone left armed. Each now takes the level the first hold is keeping.
+    /// **Where it goes back to is where the channel would have come to rest without it**
+    /// (`restOf`), and the same for a flash that returns to "wherever the channel is" (IDENTIFY).
+    /// Over another TEST or IDENTIFY, that is the level the first is going to put back: read as it
+    /// stood, a second press left a dimmer at full or a laser zone armed. Over a fade — a rule's,
+    /// or a lamp being handed back — it is the end of the fade, which this has cut short.
+    ///
+    /// **It is nobody's**, and so is IDENTIFY's flash: neither takes a channel from the rule that
+    /// lit it, so muting that rule still gives the channel back.
     ///
     /// **A laser zone's arm and clip channels are held `kZoneTestSeconds` at most, and a second
     /// TEST on one never holds it past the first's end** — a TEST pressed again and again within
@@ -156,7 +163,8 @@ public:
     static constexpr double kZoneTestSeconds = 3.0;
 
     /// Stops every effect and **holds the levels where they are** — PANIC: the lights freeze
-    /// rather than going dark.
+    /// rather than going dark. A TEST, an IDENTIFY or a lamp part way through being handed back is
+    /// not part of that look, and goes to where it was going at once (`settlePassing`).
     ///
     /// The reasoning is a live-show one. takt4 may be one source among
     /// several on a rig, and a node may be merging it with a desk; a panic button that drove
@@ -174,11 +182,26 @@ public:
     /// for a patch with no laser zone. The next clip effect arms a zone again.
     void disarm(double now);
 
-    /// Every effect stopped and every light-emitting channel of every fixture taken to zero —
-    /// what the Blackout effect does, to the whole patch at once, and nothing that configures a
-    /// fixture: a shutter or a head's position stays where it is. **Stop and quit**; PANIC is
-    /// `cancelAll`, which freezes.
-    void blackout(double now);
+    /// **The shutter of every fixture that nothing else darkens** (`shutterOnly`) closed, at once —
+    /// a laser with a shutter and no dimmer, whose beam PANIC and STOP both left on. What PANIC
+    /// does to those after freezing the rest, for the reason `disarm` gives.
+    void closeShutters() noexcept;
+    /// Those shutters back where they are parked, unless a rule has driven one since — PANIC let go
+    /// of. One parked open has no rule that would open it again.
+    void parkShutters() noexcept;
+
+    /// Every effect stopped and every light-emitting channel of every fixture taken to zero, with
+    /// every laser zone disarmed and every shutter that is a fixture's only way to go dark closed —
+    /// the whole patch at once, and nothing that configures a fixture: any other shutter, or a
+    /// head's position, stays where it is. **Stop and quit**; PANIC is `cancelAll`, which freezes.
+    /// Every channel it darkens is nobody's afterwards; see `parkUnowned`.
+    void blackout() noexcept;
+
+    /// **Every channel no rule holds, back where its fixture is parked** — what START does, after a
+    /// STOP darkened the rig (`blackout`). A par parked white, so that a dimmer rule alone lights
+    /// it, came back from a STOP with no colour, and that rule lit nothing until takt4 was opened
+    /// again. A channel an effect is moving is left to it.
+    void parkUnowned() noexcept;
 
     /// Every level back to its fixture's parked value, and every effect stopped. **Only the
     /// tests call it**, to start a case from the rig as patched: a preset load goes through
@@ -206,6 +229,8 @@ public:
 
     /// Effects currently animating.
     std::size_t running() const noexcept { return running_.size(); }
+    /// Whether any of them is `owner`'s.
+    bool animating(std::string_view owner) const noexcept;
     /// Effects started since construction.
     std::uint64_t started() const noexcept { return started_; }
     /// Effects that reached no channel — aimed at fixtures that have not got them, or at no
@@ -293,13 +318,22 @@ private:
         std::vector<Move> moves;
         /// Who started it: an index into `owners_`, 0 for nobody. See `start`.
         std::uint16_t owner = 0;
+        /// **Passing through rather than part of the look**: a TEST or an IDENTIFY, which puts back
+        /// what it found, and a lamp being handed back to parked. It takes no channel over
+        /// (`claim`), and nothing that stops the effects leaves one part way (`settlePassing`).
+        bool passing = false;
     };
 
-    /// What the patch says a channel is: its place in its fixture, its role and its parked
-    /// level. A channel whose meaning moved is re-parked by `setPatch`; one that kept it keeps
-    /// its level.
+    /// One universe's channels, a bit each.
+    using ChannelSet = std::bitset<kChannelsPerUniverse>;
+
+    /// What the patch says a channel is: which fixture it belongs to, its place in it, its role and
+    /// its parked level. A channel whose meaning moved is re-parked by `setPatch`; one that kept it
+    /// keeps its level.
     struct Meaning {
         bool covered = false;
+        /// An index into the patch it was read from — `setPatch` compares two through `mapped`.
+        std::uint16_t fixture = kNoFixture;
         std::uint16_t position = 0;
         Role role = Role::Unused;
         std::uint8_t parked = 0;
@@ -371,11 +405,24 @@ private:
     /// par animated, a TEST on its red channel showed the animation rather than the test level,
     /// and read as the wrong channel. Rewritten once the hold lets go (`tick`).
     void composeVirtuals(double now) noexcept;
+    /// The end of `track` the effect leaves it at: `from` for one that goes out and comes back.
+    static double& endOf(const Running& running, Track& track) noexcept;
+    /// The level that is: what `track` of `running` is left at when the effect ends.
+    static double finalOf(const Running& running, const Track& track) noexcept;
     /// A channel's level as it would stand **without a TEST hold on it**: the level the hold is
-    /// keeping to put back, or the channel as it is. Where "wherever the channel is" is read —
-    /// a fade's start, a flash's base, a second TEST's put-back level — so a TEST's level is
-    /// never taken for where the channel was. `fine` is read as it is (a TEST holds one byte).
+    /// keeping to put back, or the channel as it is. Where a fade starts. `fine` is read as it is
+    /// (a TEST holds one byte).
     double hereOf(std::uint32_t buffer, std::uint16_t channel, std::uint16_t fine) const noexcept;
+    /// **Where a channel comes to rest once what is moving it has finished** — a TEST let go, an
+    /// IDENTIFY decayed, a fade arrived — or where it is, when nothing is. What an effect that puts
+    /// a channel back puts back: read as it stood, the channel was left at whatever level the first
+    /// of two happened to be passing through.
+    double restOf(std::uint32_t buffer, std::uint16_t channel, std::uint16_t fine) const noexcept;
+    /// The same for one half of virtual fixture `fixture` (`Track::component`). With `passingOnly`,
+    /// only a passing effect is looked past (`Running::passing`): a rule's own fade is read where
+    /// it is.
+    double restOfVirtual(std::size_t fixture, std::uint8_t component,
+                         bool passingOnly) const noexcept;
     /// Marks the virtual fixture whose colour `channel` of `buffer` carries, if there is one, to be
     /// written again by `composeVirtuals`.
     void rewriteVirtualOn(std::uint32_t buffer, std::uint16_t channel) noexcept;
@@ -383,14 +430,27 @@ private:
     Virtual virtualFromLevels(const Fixture& fixture) const;
     /// Drops the channels `running` is about to drive from every effect already driving them.
     void preempt(const Running& running);
+    /// Calls `act(buffer, channel, fixture, position)` for the shutter channels of every fixture
+    /// nothing else darkens: `shutterOnly`, and the other half of a fixture with two start
+    /// addresses has no dimmer or colour either.
+    template <typename Act>
+    void forLoneShutters(Act&& act) noexcept;
     /// Lets go of every channel TEST hold (`holdChannel`), each channel put back where its
-    /// hold found it. A patch change, PANIC and Stop all do this first.
+    /// hold found it. A patch change does this first.
     void releaseTestHolds() noexcept;
+    /// **Every passing effect (`Running::passing`) at its end at once**: a TEST put back, an
+    /// IDENTIFY over, a lamp being handed back at its parked level. PANIC and STOP do this first:
+    /// each stops every effect where it is, and nothing would ever have moved these again.
+    void settlePassing() noexcept;
+    /// Empties `staging_` for a new effect. **Every field, in the one place**: a TEST that filled
+    /// some of them by hand kept the owner of whatever had been launched last.
+    void stage(const Payload& payload, double now, double duration, std::uint16_t owner);
     /// `start`, on the fixtures `fixtures` names — or, with `everyFixture`, on every enabled
-    /// fixture of the patch, past the `kMaxRoutableFixtures` a mask can name. `blackout`'s.
+    /// fixture of the patch, past the `kMaxRoutableFixtures` a mask can name. `disarm`'s.
     void launch(const Payload& payload, double now, const FixtureSet& fixtures, bool everyFixture,
                 std::uint16_t owner = 0);
-    /// Marks every channel and virtual part `running` drives as its owner's.
+    /// Marks every channel and virtual part `running` drives as its owner's — unless it puts back
+    /// what it found, and so takes nothing over.
     void claim(const Running& running) noexcept;
     /// `owner`'s index in `owners_`, added if it is new; 0 for empty.
     std::uint16_t ownerIndex(std::string_view owner);
@@ -398,8 +458,10 @@ private:
     /// fixture `i` whose owner `goes(owner, i)`, faded or switched back to parked.
     void handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes, double now);
     /// Re-aims every running effect at the new patch, by fixture — see `setPatch`.
-    /// `mapped[i]` is where the old patch's fixture `i` is in the new one, or `kNoFixture`.
-    void retarget(const std::vector<std::uint16_t>& mapped);
+    /// `mapped[i]` is where the old patch's fixture `i` is in the new one, or `kNoFixture`, and
+    /// `reparked` the channels of each of `buffers_` just put back to their parked level.
+    void retarget(const std::vector<std::uint16_t>& mapped,
+                  const std::vector<ChannelSet>& reparked);
 
     std::vector<Fixture> patch_;
     /// One per fixture of `patch_`; see `Virtual`.

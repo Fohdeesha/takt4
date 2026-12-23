@@ -148,8 +148,10 @@ std::string splitCamelCase(std::string_view text) {
     return out;
 }
 
-bool hasWordOpen(std::string_view text) noexcept {
-    constexpr std::string_view word = "open";
+namespace {
+
+/// Whether `word` appears in `text` as a word of its own, ignoring case.
+bool hasWord(std::string_view text, std::string_view word) noexcept {
     for (std::size_t at = 0; at + word.size() <= text.size(); ++at) {
         if (!equalsIgnoreCase(text.substr(at, word.size()), word)) {
             continue;
@@ -162,6 +164,18 @@ bool hasWordOpen(std::string_view text) noexcept {
         }
     }
     return false;
+}
+
+} // namespace
+
+bool hasWordOpen(std::string_view text) noexcept {
+    return hasWord(text, "open");
+}
+
+bool hasWordClosed(std::string_view text) noexcept {
+    return (hasWord(text, "closed") || hasWord(text, "close") || hasWord(text, "shut") ||
+            hasWord(text, "blackout")) &&
+           !hasWord(text, "open");
 }
 
 std::string join(const std::vector<std::string>& parts, std::string_view separator) {

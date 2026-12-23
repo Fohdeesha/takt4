@@ -394,6 +394,29 @@ TEST_CASE("crash report child", "[.child]") {
             std::abort();
         });
         worker.join();
+    } else if (how == "let-go" || how == "let-go-never") {
+        // The rig let go of before anything is written: `letGoFirst`'s hook asks a thread that is
+        // still running, and is asked again until that thread has finished — or, when it is the one
+        // that died, until the report gives up on it.
+        static std::atomic<bool> asked{false};
+        static std::atomic<bool> done{false};
+        const std::filesystem::path where(dir);
+        const bool answers = how == "let-go";
+        std::thread([where, answers] {
+            while (!asked) {
+                std::this_thread::sleep_for(std::chrono::milliseconds{1});
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds{70}); // three Art-Net frames
+            std::ofstream(where / "let-go.txt") << filesIn(where, L".dmp").size();
+            done = answers;
+        }).detach();
+        CrashReport::letGoFirst(
+            [](void* user) noexcept {
+                static_cast<std::atomic<bool>*>(user)->store(true);
+                return done.load();
+            },
+            &asked);
+        std::terminate();
     } else if (how == "abort-while-reporting") {
         // A second abort while the first is being reported, on another thread: it waits until
         // the dump has been begun, so it lands in the middle of the report.
@@ -497,6 +520,23 @@ TEST_CASE("a crash leaves a minidump that names what happened", "[ui][crash]") {
         // The log stays behind too — the session did not end cleanly — for the next launch
         // to find and report.
         CHECK(std::filesystem::exists(dir.path() / "takt4.log"));
+    }
+}
+
+TEST_CASE("a crash lets go of the rig before it writes a report, and is not held up by a rig that "
+          "cannot answer",
+          "[ui][crash]") {
+    for (const char* how : {"let-go", "let-go-never"}) {
+        INFO(how);
+        const takt4::test::TempDir dir;
+        const auto began = std::chrono::steady_clock::now();
+        CHECK(runChild(dir.path(), how) != 0);
+        const auto took = std::chrono::steady_clock::now() - began;
+        // Asked first: no dump had been begun when the thread that does it had finished.
+        const std::vector<unsigned char> wrote = readAll(dir.path() / "let-go.txt");
+        CHECK(std::string(wrote.begin(), wrote.end()) == "0");
+        CHECK(filesIn(dir.path(), L".dmp").size() == 1);
+        CHECK(took < std::chrono::seconds{10});
     }
 }
 

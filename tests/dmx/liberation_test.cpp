@@ -234,7 +234,7 @@ TEST_CASE("a blackout disarms a laser zone at the end of its fade", "[dmx][liber
     CHECK(zoneChannel(engine, 1, 8) == 255);
 
     SECTION("Stop's blackout, at once") {
-        engine.blackout(1.0);
+        engine.blackout();
         CHECK(zoneChannel(engine, 1, 1) == 0);
         CHECK(zoneChannel(engine, 1, 2) == 0);
         CHECK(zoneChannel(engine, 1, 4) == 0);

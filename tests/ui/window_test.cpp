@@ -4690,6 +4690,9 @@ TEST_CASE("a restart reopens the input without holding the window while the driv
          << std::chrono::duration_cast<std::chrono::milliseconds>(took).count() << " ms");
     CHECK(took < std::chrono::milliseconds{2500});
     CHECK(controller.restarting());
+    // The outputs told, once, as an outage tells them: no laser on its last clip meanwhile.
+    REQUIRE(controller.settleOutputs());
+    CHECK(controller.outputs().inputsLost() == 1);
     CHECK(std::string(controller.window().get_status()).find("reopening it") != std::string::npos);
     controller.tick(); // the window goes on
     release = true;
@@ -4902,6 +4905,10 @@ TEST_CASE("a driver that asks to be reset with the same rate is still reset", "[
     const std::string said(controller.window().get_status());
     INFO(said);
     CHECK(said.find("asked to be reset") != std::string::npos);
+    // The outputs let go of the rig before the interface is asked for again, and once more when it
+    // turns out not to be there.
+    REQUIRE(controller.settleOutputs());
+    CHECK(controller.outputs().inputsLost() == 2);
 }
 
 TEST_CASE("a driver's resyncs are counted with the input's other trouble", "[ui]") {
@@ -9969,6 +9976,94 @@ TEST_CASE("SHOW PEERS stays open while takt4 follows Link with the Link output o
     controller.pickTiming(0);
     controller.tick();
     CHECK_FALSE(controller.linkPeersShown());
+}
+
+TEST_CASE("Escape is still PANIC in the main window when what was clicked is scrolled away",
+          "[ui][control]") {
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    for (int i = 0; i < 6; ++i) {
+        controller.addTarget();
+    }
+    auto& window = controller.window().window();
+    controller.window().show();
+    window.dispatch_scale_factor_change_event(1.0f);
+    window.dispatch_resize_event(slint::LogicalSize({1000.0f, 614.0f}));
+    window.dispatch_window_active_changed_event(true);
+    // A tick near the top of what scrolls, which keeps the keyboard: "keep half/double settings",
+    // found by its effect.
+    float y = 0.0f;
+    for (float at = 150.0f; at < 480.0f && y == 0.0f; at += 3.0f) {
+        clickAt(window, 700.0f, at);
+        slint::platform::update_timers_and_animations();
+        if (controller.window().get_keep_shift()) {
+            y = at;
+        }
+    }
+    REQUIRE(y > 0.0f);
+    const slint::LogicalPosition over({500.0f, 300.0f});
+    for (int i = 0; i < 16; ++i) {
+        window.dispatch_pointer_move_event(over);
+        window.dispatch_pointer_scroll_event(over, 0.0f, -60.0f);
+        for (int k = 0; k < 4; ++k) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(15));
+            slint::platform::update_timers_and_animations();
+        }
+    }
+    const slint::SharedString escape("\x1b");
+    for (int again = 0; again < 2; ++again) {
+        INFO("press " << again + 1);
+        window.dispatch_key_press_event(escape);
+        window.dispatch_key_release_event(escape);
+        REQUIRE(controller.settleOutputs());
+        CHECK(controller.outputs().panicked());
+        controller.releasePanic();
+        REQUIRE(controller.settleOutputs());
+    }
+    // It really had gone: a click where it was no longer changes it.
+    clickAt(window, 700.0f, y);
+    slint::platform::update_timers_and_animations();
+    CHECK(controller.window().get_keep_shift());
+}
+
+TEST_CASE(
+    "from START to STOP the PC is kept awake, and put to sleep all the same it leaves the rig "
+    "dark until it wakes",
+    "[ui][follow]") {
+    // A PC nobody touched slept in the middle of a set, the lights held and the lasers armed.
+    LiveTracker tracker(kWeights, kStateSpace);
+    WindowController controller(tracker);
+    takt4::testing::FakeGridSource source([&controller] { return linkNow(controller); }, 240.0,
+                                          static_cast<double>(linkNow(controller)) + 100'000.0);
+    controller.followForTests(&source);
+    controller.pickTiming(1);
+    CHECK_FALSE(takt4::ui::keptAwake());
+    // Asleep while stopped: nothing is being driven, and nothing changes.
+    controller.systemSleeps(true);
+    controller.systemSleeps(false);
+    REQUIRE(controller.settleOutputs());
+    CHECK_FALSE(controller.outputs().tracking());
+
+    controller.toggleRun();
+    REQUIRE(controller.settleOutputs());
+    CHECK(takt4::ui::keptAwake());
+    CHECK(controller.outputs().tracking());
+
+    controller.systemSleeps(true);
+    CHECK_FALSE(controller.outputs().tracking()); // as at STOP, and by the time it has answered
+    CHECK(controller.window().get_running());     // START stays pressed
+    controller.systemSleeps(false);
+    REQUIRE(controller.settleOutputs());
+    CHECK(controller.outputs().tracking());
+
+    controller.toggleRun();
+    REQUIRE(controller.settleOutputs());
+    CHECK_FALSE(takt4::ui::keptAwake());
+    CHECK_FALSE(controller.outputs().tracking());
+    // And a STOP pressed while it slept is not undone by the waking.
+    controller.systemSleeps(false);
+    REQUIRE(controller.settleOutputs());
+    CHECK_FALSE(controller.outputs().tracking());
 }
 
 TEST_CASE("following, START runs on the source: its beats reach the plot and the outputs, tap and "

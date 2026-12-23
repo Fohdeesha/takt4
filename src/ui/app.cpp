@@ -246,6 +246,14 @@ int run() {
 #endif
         },
         &ending);
+    // The PC put to sleep, and woken: the rig dark for as long as nobody is driving it.
+    whenSystemSleeps(
+        [](bool asleep, void* user) { static_cast<WindowController*>(user)->systemSleeps(asleep); },
+        controller.get());
+    // And a crash lets go of it first: the lasers off, the lights held as PANIC holds them.
+    CrashReport::letGoFirst(
+        [](void* user) noexcept { return static_cast<WindowController*>(user)->letGoForCrash(); },
+        controller.get());
     // Half a minute up: what a session that ends from here on is not taken to have ended early.
     slint::Timer::single_shot(std::chrono::seconds(30), [] { CrashReport::markSettled(); });
     // The window this takt4 is, for a second launch to bring to the front — once it is up, which
@@ -259,6 +267,7 @@ int run() {
                      });
     controller->run();
     whenSessionEnds(nullptr, nullptr);
+    whenSystemSleeps(nullptr, nullptr);
     // Once more on the way out, for whatever changed in the last few seconds — before the audio
     // is touched: closing the interface is where a driver's rare crash on close happens, and it
     // took those seconds with it.
@@ -269,6 +278,7 @@ int run() {
     }
     // The window has gone; stop the audio before the tracker goes with it.
     tracker->stop();
+    CrashReport::letGoFirst(nullptr, nullptr); // the outputs' own way out, from here
     controller.reset();
     tracker.reset();
     // Asked once the tracker has gone, since ending PortAudio there can itself be what a driver

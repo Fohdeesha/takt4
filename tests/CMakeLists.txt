@@ -34,6 +34,7 @@ add_executable(takt4_tests
   dmx/artnet_test.cpp
   dmx/cmy_test.cpp
   dmx/dmx_engine_test.cpp
+  dmx/passing_effects_test.cpp
   dmx/dmx_rule_test.cpp
   dmx/fixture_test.cpp
   dmx/heads_test.cpp
@@ -69,6 +70,7 @@ add_executable(takt4_tests
   output/midi_clock_test.cpp
   output/midi_ports_test.cpp
   output/osc_test.cpp
+  output/letting_go_test.cpp
   output/output_runner_test.cpp
   output/routing_test.cpp
   output/rule_sink_test.cpp
@@ -271,11 +273,13 @@ catch_discover_tests(takt4_tests DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS
 if(TAKT4_BUILD_UI)
   add_executable(takt4_ui_tests
     ui/crash_report_test.cpp
+    ui/refused_frame_test.cpp
     ui/file_dialog_test.cpp
     ui/fixtures_test.cpp
     ui/import_test.cpp
     ui/main.cpp
     ui/keys.hpp
+    ui/real_window.hpp
     ui/native_window_test.cpp
     ui/model_watch.hpp
     ui/nothing_real.hpp

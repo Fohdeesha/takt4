@@ -1,0 +1,632 @@
+// Everything that lets go of the rig, or of one light of it, through the runner: a patch edited, a
+// rule tested while it is off, a rule given another channel, STOP and START, PANIC, a crash, an
+// input reopened. What each leaves lit is the question, so the levels are read and not the calls.
+
+#include "core/dmx/fixture.hpp"
+#include "core/dmx/liberation.hpp"
+#include "core/engine/beat_source.hpp"
+#include "core/output/midi_ports.hpp"
+#include "core/output/output_runner.hpp"
+#include "core/output/output_target.hpp"
+#include "core/output/transports.hpp"
+#include "core/trigger/rule.hpp"
+
+#include "support/fake_beat_source.hpp"
+#include "support/loopback_receiver.hpp"
+#include "support/osc_messages.hpp"
+
+#include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+using takt4::dmx::EffectKind;
+using takt4::dmx::Fixture;
+using takt4::dmx::Role;
+using takt4::output::OutputCommand;
+using takt4::output::OutputRunner;
+using takt4::output::OutputTarget;
+using takt4::output::Transports;
+using takt4::testing::FakeBeatSource;
+using takt4::testing::LoopbackReceiver;
+using takt4::trigger::Rule;
+
+namespace {
+
+using Bytes = std::vector<std::vector<unsigned char>>;
+
+class RecordingPort final : public takt4::output::MidiPort {
+public:
+    explicit RecordingPort(std::shared_ptr<Bytes> sent) : sent_(std::move(sent)) {}
+    std::string open(std::string_view spec) override { return std::string(spec); }
+    void close() noexcept override {}
+    void send(std::span<const unsigned char> message) override {
+        sent_->emplace_back(message.begin(), message.end());
+    }
+
+private:
+    std::shared_ptr<Bytes> sent_;
+};
+
+Fixture made(std::string id, std::size_t mode, std::uint16_t address, std::string group = {}) {
+    Fixture fixture = takt4::dmx::fixtureFromMode(id, mode, 0, address);
+    fixture.id = std::move(id);
+    fixture.group = std::move(group);
+    return fixture;
+}
+
+Fixture zone(std::string id, std::uint16_t address, std::string group = {}) {
+    Fixture fixture = takt4::dmx::liberation::zone(id, 0, address);
+    fixture.id = std::move(id);
+    fixture.group = std::move(group);
+    return fixture;
+}
+
+/// A laser with a shutter and a pattern wheel and nothing else: closed below 8, open from there.
+/// `parkedOpen` is how such a fixture was imported before its shutter was known for what it is.
+Fixture shutterLaser(std::string id, std::uint16_t address, bool parkedOpen) {
+    Fixture fixture;
+    fixture.name = id;
+    fixture.id = std::move(id);
+    fixture.address = address;
+    fixture.channels = {Role::Gobo, Role::Strobe};
+    fixture.parked = {0, static_cast<std::uint8_t>(parkedOpen ? 200 : 3)};
+    fixture.closed = {0, 3};
+    return fixture;
+}
+
+/// A manual lighting rule on `who`: a level on `role` at once.
+Rule::Config lighting(std::string id, std::vector<std::string> who, Role role, int level) {
+    Rule::Config rule;
+    rule.id = std::move(id);
+    rule.trigger = takt4::trigger::Trigger::Manual;
+    rule.sendKind = takt4::trigger::Message::Kind::Dmx;
+    rule.dmx.effect = EffectKind::Level;
+    rule.dmx.role = role;
+    rule.dmx.fixtures = std::move(who);
+    rule.dmx.level = takt4::trigger::fixedNumber(level);
+    rule.dmx.unit = takt4::trigger::DelayUnit::Milliseconds;
+    rule.dmx.durationSeconds = 0.0;
+    return rule;
+}
+
+Rule::Config onGroup(Rule::Config rule, std::string group) {
+    rule.dmx.fixtures = {std::move(group)}; // a group by its label, a fixture by its id
+    return rule;
+}
+
+Rule::Config clipOn(std::string id, std::vector<std::string> who) {
+    Rule::Config rule = lighting(std::move(id), std::move(who), Role::Dimmer, 255);
+    rule.dmx.effect = EffectKind::Clip;
+    rule.dmx.clip.kind = takt4::trigger::GeneratorKind::Fixed;
+    rule.dmx.clip.fixed = takt4::trigger::Value::ofInt(takt4::dmx::liberation::indexOf({4, 2}));
+    return rule;
+}
+
+int at(const OutputRunner& runner, int channel) {
+    return runner.inspect([channel](const auto&, const Transports& transports, const auto&) {
+        const auto levels = transports.dmx().levels(0);
+        return levels.empty() ? -1 : int{levels[static_cast<std::size_t>(channel) - 1]};
+    });
+}
+
+/// Waits up to `seconds` for channel `channel` to be at `level`.
+bool comesTo(const OutputRunner& runner, int channel, int level, double seconds) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+    while (at(runner, channel) != level) {
+        if (std::chrono::steady_clock::now() > until) {
+            return false;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    }
+    return true;
+}
+
+void rest(double seconds) {
+    std::this_thread::sleep_for(std::chrono::duration<double>(seconds));
+}
+
+/// How long a light handed back takes, and a little over.
+constexpr double kHandedBack = takt4::dmx::DmxEngine::kReleaseSeconds + 0.5;
+
+/// A beat as a tracker locked at 120 calls it: `inBar` of a bar of four, `bars` begun so far.
+takt4::engine::EngineBeat lockedBeat(std::uint32_t inBar, std::uint64_t beats, std::uint64_t bars) {
+    takt4::engine::EngineBeat called;
+    called.event.bpm = 120.0;
+    called.event.confidence = 0.9;
+    called.event.locked = true;
+    called.event.acquired = true;
+    called.event.beatsPerBar = 4;
+    called.event.beatInBar = inBar;
+    called.event.downbeat = inBar == 1;
+    called.state.bpm = 120.0;
+    called.state.confidence = 0.9;
+    called.state.locked = true;
+    called.state.acquired = true;
+    called.state.beatsPerBar = 4;
+    called.state.beatInBar = inBar;
+    called.state.beats = beats;
+    called.state.bars = bars;
+    return called;
+}
+
+/// The 512 levels of an ArtDmx packet, or nothing for any other datagram.
+std::vector<int> artDmx(const std::string& datagram) {
+    if (datagram.size() != 18 + 512 || datagram.compare(0, 8, std::string("Art-Net\0", 8)) != 0) {
+        return {};
+    }
+    std::vector<int> levels;
+    for (std::size_t i = 18; i < datagram.size(); ++i) {
+        levels.push_back(static_cast<std::uint8_t>(datagram[i]));
+    }
+    return levels;
+}
+
+} // namespace
+
+TEST_CASE("a fixture taken out of a rule's group in the patch lets go of that rule's look",
+          "[output][dmx][release]") {
+    // The rule stopped reaching it and nothing else was ever going to move it: a lamp at the rule's
+    // last level, a laser on its last clip until STOP. Re-aiming the rule itself always let go.
+    Transports::Config config;
+    config.patch = {zone("z1", 1, "lasers"), zone("z2", 33, "lasers"), made("a", 0, 100, "front"),
+                    made("b", 0, 101, "front")};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.post(OutputCommand::rules({onGroup(clipOn("clip", {}), "lasers"),
+                                      onGroup(lighting("lamp", {}, Role::Dimmer, 180), "front")}));
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 1, 255, 1.0));
+    REQUIRE(at(runner, 33) == 255);
+    REQUIRE(at(runner, 100) == 180);
+    REQUIRE(at(runner, 101) == 180);
+    REQUIRE(runner.holds().zones == 2);
+
+    std::vector<Fixture> patch = config.patch;
+    SECTION("its group changed") {
+        patch[1].group = "side";
+        patch[3].group.clear();
+    }
+    SECTION("its group changed as another fixture goes in above it") {
+        patch[1].group = "side";
+        patch[3].group = "back";
+        patch.insert(patch.begin(), made("new", 0, 200, "front"));
+    }
+    runner.post(OutputCommand::patch(patch));
+    REQUIRE(runner.sync());
+    CHECK(comesTo(runner, 33, 0, 0.5)); // a laser at once, not over the lamps' half second
+    CHECK(comesTo(runner, 101, 0, kHandedBack));
+    // And what the rules still reach is left as it was.
+    CHECK(at(runner, 1) == 255);
+    CHECK(at(runner, 100) == 180);
+    CHECK(runner.holds().zones == 1);
+    runner.stop();
+}
+
+TEST_CASE("a patch edit that leaves a rule's aim alone leaves its look", "[output][dmx][release]") {
+    Transports::Config config;
+    config.patch = {zone("z1", 1, "lasers"), made("a", 0, 100, "front")};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.post(OutputCommand::rules({onGroup(clipOn("clip", {}), "lasers"),
+                                      onGroup(lighting("lamp", {}, Role::Dimmer, 180), "front")}));
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 100, 180, 1.0));
+    std::vector<Fixture> patch = config.patch;
+    patch[0].name = "renamed";
+    patch.insert(patch.begin(), made("new", 0, 200, "front"));
+    runner.post(OutputCommand::patch(patch));
+    REQUIRE(runner.sync());
+    rest(kHandedBack);
+    CHECK(at(runner, 1) == 255);
+    CHECK(at(runner, 100) == 180);
+    CHECK(runner.holds().zones == 1);
+    runner.stop();
+}
+
+TEST_CASE("a TEST on a rule that is not sending gives its lights back", "[output][dmx][release]") {
+    // Nothing fires such a rule again, so nothing ever moved what its TEST lit: deleting the rule
+    // did not, and with takt4 stopped there is no STOP to press.
+    Transports::Config config;
+    config.patch = {made("a", 0, 1), made("par", 1, 10)}; // a dimmer, and an RGB par with none
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    Rule::Config full = lighting("full", {"a"}, Role::Dimmer, 255);
+    const double left = 3.0; // as a channel's TEST
+
+    SECTION("switched off: after its three seconds") {
+        full.enabled = false;
+        runner.setTracking(true);
+        runner.post(OutputCommand::rules({full}));
+        runner.post(OutputCommand::testRule("full"));
+        REQUIRE(runner.sync());
+        REQUIRE(comesTo(runner, 1, 255, 0.5));
+        rest(left - 0.6);
+        CHECK(at(runner, 1) == 255);
+        CHECK(comesTo(runner, 1, 0, 0.6 + kHandedBack));
+    }
+    SECTION("switched off, with a release of its own to play first") {
+        full.enabled = false;
+        takt4::trigger::FollowUp half;
+        half.value = takt4::trigger::Value::ofInt(128);
+        half.unit = takt4::trigger::DelayUnit::Milliseconds;
+        half.delaySeconds = 1.0;
+        full.followUps = {half};
+        runner.post(OutputCommand::rules({full}));
+        runner.post(OutputCommand::testRule("full"));
+        REQUIRE(runner.sync());
+        CHECK(comesTo(runner, 1, 128, 1.5));
+        rest(left - 0.6); // counted from the last of it
+        CHECK(at(runner, 1) == 128);
+        CHECK(comesTo(runner, 1, 0, 0.6 + kHandedBack));
+    }
+    SECTION("deleted, muted or switched off again before then: at once") {
+        full.enabled = false;
+        runner.post(OutputCommand::rules({full}));
+        runner.post(OutputCommand::testRule("full"));
+        REQUIRE(runner.sync());
+        REQUIRE(comesTo(runner, 1, 255, 0.5));
+        const int how = GENERATE(0, 1, 2);
+        if (how == 0) {
+            runner.post(OutputCommand::rules({}));
+        } else if (how == 1) {
+            runner.post(OutputCommand::ruleEnabled("full", false));
+        } else {
+            runner.post(OutputCommand::ruleMuted("all", true));
+        }
+        CHECK(comesTo(runner, 1, 0, kHandedBack));
+    }
+    SECTION("enabled, with takt4 stopped") {
+        runner.setTracking(false);
+        runner.post(OutputCommand::rules({full}));
+        runner.post(OutputCommand::testRule("full"));
+        REQUIRE(runner.sync());
+        REQUIRE(comesTo(runner, 1, 255, 0.5));
+        SECTION("after its three seconds") {
+            CHECK(comesTo(runner, 1, 0, left + kHandedBack));
+        }
+        SECTION("or as takt4 starts") {
+            runner.setTracking(true);
+            CHECK(comesTo(runner, 1, 0, kHandedBack));
+        }
+        SECTION("or at PANIC, which holds the rules' look and not this") {
+            runner.panic(true);
+            CHECK(comesTo(runner, 1, 0, 0.2));
+        }
+    }
+    SECTION("switched on while it is up: its own again") {
+        full.enabled = false;
+        runner.setTracking(true);
+        runner.post(OutputCommand::rules({full}));
+        runner.post(OutputCommand::testRule("full"));
+        runner.post(OutputCommand::ruleEnabled("full", true));
+        REQUIRE(runner.sync());
+        rest(left + kHandedBack);
+        CHECK(at(runner, 1) == 255);
+    }
+    SECTION("a muted flash on the dimmer of a par another rule has coloured") {
+        // The flash rests at dark, so the colour under it was gone until STOP.
+        Rule::Config red = lighting("red", {"par"}, Role::Red, 255);
+        Rule::Config flash = lighting("flash", {"par"}, Role::Dimmer, 255);
+        flash.dmx.effect = EffectKind::Flash;
+        flash.dmx.durationSeconds = 0.2;
+        flash.trigger = takt4::trigger::Trigger::Bar; // so MANUAL is the red rule's alone
+        runner.setTracking(true);
+        runner.post(OutputCommand::rules({red, flash}));
+        runner.post(OutputCommand::ruleMuted("flash", true));
+        runner.post(OutputCommand::manual());
+        REQUIRE(runner.sync());
+        REQUIRE(comesTo(runner, 10, 255, 0.5));
+        runner.post(OutputCommand::testRule("flash"));
+        REQUIRE(comesTo(runner, 10, 0, 1.0));
+        CHECK(comesTo(runner, 10, 255, left + kHandedBack));
+        CHECK(at(runner, 11) == 0);
+    }
+    runner.stop();
+}
+
+TEST_CASE("a rule set to drive something else lets go of what it drove", "[output][dmx][release]") {
+    // The channel it had was still its own, so nothing gave it back, and STOP leaves a strobe, a
+    // wheel or a head where it is.
+    Transports::Config config;
+    config.patch = {made("head", 6, 1)}; // 16-bit head: dimmer 6, strobe 7 parked open, red 8
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config rule = lighting("rule", {"head"}, Role::Strobe, 90);
+    runner.post(OutputCommand::rules({rule}));
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 7, 90, 0.5));
+
+    SECTION("its channel") {
+        rule.dmx.role = Role::Dimmer;
+        runner.post(OutputCommand::rules({rule}));
+        CHECK(comesTo(runner, 7, 255, kHandedBack));
+    }
+    SECTION("its effect") {
+        rule.dmx.effect = EffectKind::Color;
+        runner.post(OutputCommand::rules({rule}));
+        CHECK(comesTo(runner, 7, 255, kHandedBack));
+    }
+    SECTION("its level alone: the same channel is still its own") {
+        rule.dmx.level = takt4::trigger::fixedNumber(120);
+        rule.dmx.curve = takt4::dmx::Curve::Linear;
+        runner.post(OutputCommand::rules({rule}));
+        REQUIRE(runner.sync());
+        rest(kHandedBack);
+        CHECK(at(runner, 7) == 90);
+    }
+    SECTION("a channel its effect does not read") {
+        rule.dmx.effect = EffectKind::Color;
+        runner.post(OutputCommand::rules({rule}));
+        runner.post(OutputCommand::manual());
+        REQUIRE(comesTo(runner, 11, 255, kHandedBack)); // white, on the head's white LED
+        rule.dmx.role = Role::Gobo;
+        runner.post(OutputCommand::rules({rule}));
+        REQUIRE(runner.sync());
+        rest(kHandedBack);
+        CHECK(at(runner, 11) == 255);
+    }
+    runner.stop();
+}
+
+TEST_CASE("START puts back what is parked after a STOP", "[output][dmx][release]") {
+    // A par parked white, so that a rule on the dimmer alone lights it, came back from a STOP with
+    // no colour, and that rule lit nothing until takt4 was opened again.
+    Transports::Config config;
+    config.patch = {made("par", 3, 1)}; // dimmer + RGB
+    config.patch[0].parked = {0, 255, 255, 255};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    runner.post(OutputCommand::rules({lighting("full", {"par"}, Role::Dimmer, 255)}));
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 1, 255, 0.5));
+    runner.setTracking(false);
+    REQUIRE(runner.sync());
+    CHECK(at(runner, 1) == 0);
+    CHECK(at(runner, 2) == 0);
+    runner.setTracking(true);
+    REQUIRE(runner.sync());
+    CHECK(at(runner, 1) == 0);
+    CHECK(at(runner, 2) == 255);
+    runner.post(OutputCommand::manual());
+    CHECK(comesTo(runner, 1, 255, 0.5));
+    CHECK(at(runner, 2) == 255);
+    runner.stop();
+}
+
+TEST_CASE("a laser with a shutter and no dimmer is shut by STOP, PANIC and a blackout",
+          "[output][dmx][release]") {
+    // Parked open like any other shutter, its beam was on from the moment it was patched, and none
+    // of the three turned it off.
+    Transports::Config config;
+    const bool parkedOpen = GENERATE(false, true);
+    INFO((parkedOpen ? "parked open" : "parked shut"));
+    config.patch = {shutterLaser("laser", 1, parkedOpen), made("head", 6, 20)};
+    const int parked = parkedOpen ? 200 : 3;
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config open = lighting("open", {"laser"}, Role::Strobe, 220);
+    Rule::Config out = lighting("out", {"laser", "head"}, Role::Dimmer, 0);
+    out.trigger = takt4::trigger::Trigger::Bar;
+    out.dmx.effect = EffectKind::Blackout;
+    runner.post(OutputCommand::rules({open, out}));
+    REQUIRE(runner.sync());
+    CHECK(at(runner, 2) == parked);
+    runner.post(OutputCommand::manual());
+    REQUIRE(comesTo(runner, 2, 220, 0.5));
+
+    SECTION("STOP, until START parks it") {
+        runner.setTracking(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 3);
+        SECTION("PANIC let go of while stopped leaves it shut") {
+            runner.panic(true);
+            runner.panic(false);
+            REQUIRE(runner.sync());
+            CHECK(at(runner, 2) == 3);
+        }
+        runner.setTracking(true);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == parked);
+    }
+    SECTION("PANIC, until it is let go of") {
+        runner.panic(true);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == 3);
+        runner.panic(false);
+        REQUIRE(runner.sync());
+        CHECK(at(runner, 2) == parked);
+    }
+    SECTION("a blackout, until its rule is muted") {
+        runner.post(OutputCommand::testRule("out"));
+        CHECK(comesTo(runner, 2, 3, 0.5));
+        runner.post(OutputCommand::ruleMuted("out", true));
+        CHECK(comesTo(runner, 2, parked, kHandedBack));
+    }
+    // A shutter with a dimmer beside it is left open by all three, or the next rule lights nothing.
+    CHECK(at(runner, 26) == 255);
+    runner.stop();
+}
+
+TEST_CASE("a crash lets go of the rig as PANIC does, and that is the last thing sent",
+          "[output][dmx][liberation][release]") {
+    // A crash ended the process and told nobody: Liberation went on playing the last clip and a
+    // note stayed on until somebody opened takt4 again. The lights are held, as PANIC holds them.
+    LoopbackReceiver node;
+    LoopbackReceiver monitor;
+    auto desk = std::make_shared<Bytes>();
+    auto clock = std::make_shared<Bytes>();
+    Transports::Config config;
+    config.patch = {zone("laser", 1), made("lamp", 0, 100), shutterLaser("beam", 110, true)};
+    OutputTarget art;
+    art.id = "o-0000node";
+    art.kind = OutputTarget::Kind::ArtNet;
+    art.host = "127.0.0.1";
+    art.port = node.port();
+    OutputTarget midi;
+    midi.id = "o-0000desk";
+    midi.kind = OutputTarget::Kind::Midi;
+    midi.device = "desk";
+    OutputTarget osc;
+    osc.id = "o-0000mon0";
+    osc.host = "127.0.0.1";
+    osc.port = monitor.port();
+    osc.sendsNamespace = true;
+    config.outputs = {art, midi, osc};
+    config.midiClockPort = "clock";
+    config.openMidi = [desk, clock](const std::string& name) {
+        return std::make_unique<takt4::output::MidiOutput>(
+            name, std::make_unique<RecordingPort>(name == "desk" ? desk : clock));
+    };
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    Rule::Config note;
+    note.id = "note";
+    note.trigger = takt4::trigger::Trigger::Manual;
+    note.sendKind = takt4::trigger::Message::Kind::MidiNote;
+    note.number = takt4::trigger::fixedNumber(60);
+    note.value = takt4::trigger::fixedNumber(100);
+    Rule::Config flash = lighting("flash", {"lamp"}, Role::Dimmer, 255);
+    flash.trigger = takt4::trigger::Trigger::Beat;
+    runner.post(OutputCommand::rules(
+        {note, clipOn("clip", {"laser"}), lighting("lamp", {"lamp"}, Role::Dimmer, 180), flash}));
+    runner.start();
+    runner.setTracking(true);
+    REQUIRE(source.push(lockedBeat(1, 1, 1))); // the clock's Start, and /locked 1
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 100, 255, 1.0)); // the beat's rule has fired: it is live
+    runner.post(OutputCommand::manual());
+    REQUIRE(runner.sync());
+    REQUIRE(comesTo(runner, 1, 255, 1.0));
+    REQUIRE(comesTo(runner, 100, 180, 1.0));
+    REQUIRE(runner.holds().notes == 1);
+    rest(0.1);
+
+    const auto asked = std::chrono::steady_clock::now();
+    runner.crashing();
+    while (!runner.crashHandled()) {
+        REQUIRE(std::chrono::steady_clock::now() - asked < std::chrono::milliseconds{190});
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    // Nothing after it, whatever comes: a beat, a press, PANIC let go of.
+    (void)source.push(lockedBeat(2, 2, 1));
+    runner.post(OutputCommand::manual());
+    runner.panic(false);
+    rest(0.2);
+
+    std::vector<std::vector<int>> frames;
+    for (std::string datagram = node.receive(); !datagram.empty(); datagram = node.receive()) {
+        if (std::vector<int> levels = artDmx(datagram); !levels.empty()) {
+            frames.push_back(std::move(levels));
+        }
+    }
+    REQUIRE(frames.size() > 3);
+    for (std::size_t i = frames.size() - 3; i < frames.size(); ++i) {
+        INFO("frame " << i << " of " << frames.size());
+        CHECK(frames[i][0] == 0);    // the zone disarmed
+        CHECK(frames[i][3] == 0);    // its clip off
+        CHECK(frames[i][99] == 180); // the lamp held
+        CHECK(frames[i][110] == 3);  // the beam shut
+    }
+    REQUIRE_FALSE(desk->empty());
+    CHECK(desk->back() == std::vector<unsigned char>{0x80, 60, 0});
+    REQUIRE_FALSE(clock->empty());
+    CHECK(clock->back() == std::vector<unsigned char>{0xFC});
+    int locked = -1;
+    for (std::string datagram = monitor.receive(); !datagram.empty();
+         datagram = monitor.receive()) {
+        for (const takt4::testing::OscMsg& message : takt4::testing::oscMessagesIn(datagram)) {
+            if (message.address == "/takt4/locked") {
+                locked = message.args.at(0).i;
+            }
+        }
+    }
+    CHECK(locked == 0);
+    runner.stop();
+}
+
+TEST_CASE("a crash with no output thread running is handled at once", "[output]") {
+    FakeBeatSource source;
+    OutputRunner runner(source, {});
+    runner.crashing();
+    CHECK(runner.crashHandled());
+}
+
+TEST_CASE("an input being reopened leaves no laser armed by the beats it calls on its way down, "
+          "and the bars start again with the run that follows",
+          "[output][dmx][liberation][release][bars]") {
+    // The outputs were not told of a reopen a driver had asked for: a laser held its last clip
+    // through it and the whole hunt after, and the bars went on from the old run's count.
+    LoopbackReceiver monitor;
+    Transports::Config config;
+    config.patch = {zone("laser", 1)};
+    OutputTarget osc;
+    osc.host = "127.0.0.1";
+    osc.port = monitor.port();
+    osc.sendsNamespace = true;
+    config.outputs = {osc};
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    Rule::Config clip = clipOn("clip", {"laser"});
+    clip.trigger = takt4::trigger::Trigger::Beat;
+    runner.post(OutputCommand::rules({clip}));
+    runner.start();
+    runner.setTracking(true);
+    for (std::uint32_t beat = 0; beat < 9; ++beat) {
+        REQUIRE(source.push(lockedBeat(beat % 4 + 1, beat + 1, beat / 4 + 1)));
+        REQUIRE(runner.sync());
+    }
+    REQUIRE(comesTo(runner, 1, 255, 0.5));
+
+    runner.post(OutputCommand::inputLost());
+    REQUIRE(runner.sync());
+    CHECK(at(runner, 1) == 0);
+    // Its stream not stopped yet, the old run calls two more.
+    REQUIRE(source.push(lockedBeat(2, 10, 3)));
+    REQUIRE(source.push(lockedBeat(3, 11, 3)));
+    REQUIRE(runner.sync());
+    rest(0.05);
+    CHECK(at(runner, 1) == 0);
+    CHECK(runner.holds().zones == 0);
+
+    while (!monitor.receive().empty()) {
+    }
+    source.start(); // reopened: a new run, counting from nothing
+    REQUIRE(source.push(lockedBeat(3, 1, 0)));
+    REQUIRE(source.push(lockedBeat(4, 2, 0)));
+    REQUIRE(source.push(lockedBeat(1, 3, 1)));
+    REQUIRE(runner.sync());
+    CHECK(comesTo(runner, 1, 255, 0.5)); // locked again, and lit again
+    std::vector<int> bars;
+    for (std::string datagram = monitor.receive(); !datagram.empty();
+         datagram = monitor.receive()) {
+        for (const takt4::testing::OscMsg& message : takt4::testing::oscMessagesIn(datagram)) {
+            if (message.address == "/takt4/bar") {
+                bars.push_back(message.args.at(0).i);
+            }
+        }
+    }
+    CHECK(bars == std::vector<int>{1});
+    runner.stop();
+}

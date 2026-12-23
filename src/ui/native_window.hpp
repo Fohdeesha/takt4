@@ -70,6 +70,26 @@ using SessionEnd = void (*)(void* user);
 /// goes. Setting a hook arms it again; null forgets it. Nothing away from Windows.
 void whenSessionEnds(SessionEnd hook, void* user);
 
+/// **Keeps the PC and its screen awake** while `on` — from START to STOP. On a power plan with a
+/// sleep timeout, a PC nobody touches slept in the middle of a set, with the lights held and the
+/// lasers armed: an ASIO stream is not something Windows counts as the PC being in use. From this
+/// thread, which has to go on running: Windows lets go of a thread's request when it ends. Nothing
+/// on Linux.
+void keepAwake(bool on) noexcept;
+/// What `keepAwake` was last asked for on this thread.
+bool keptAwake() noexcept;
+
+/// What `whenSystemSleeps` calls: `asleep` true as the PC is about to sleep, false once it is
+/// awake.
+using SystemSleep = void (*)(bool asleep, void* user);
+
+/// **The PC being put to sleep, and woken** — by hand, since `keepAwake` stops it sleeping by
+/// itself. Windows gives a program about two seconds before it stops everything, so `hook` has to
+/// do there and then whatever the rig needs before it is left. Called on this thread, once each
+/// way, from the first window `keepPaintingWhileDragged` has taken over that hears of it. Null
+/// forgets it. Nothing away from Windows.
+void whenSystemSleeps(SystemSleep hook, void* user);
+
 /// A size in Slint's logical pixels, kept free of Slint's own types so this header is not.
 struct LogicalExtent {
     float width = 0.0f;

@@ -239,8 +239,9 @@ jobs:
       #
       # The key is everything that decides what was built: the build type, the runner image
       # (the C++ inside Slint's cargo build — Skia's bindings, ICU, harfbuzz — is compiled with
-      # the image's compiler), the Rust pin, and cmake/deps.cmake, which holds Slint's tag, its
-      # commit and its features. No fallback key: a near miss would mix two compilers' objects.
+      # the image's compiler), the Rust pin, cmake/deps.cmake, which holds Slint's tag, its
+      # commit and its features, and cmake/slint_patch.cmake, which edits its source. No fallback
+      # key: a near miss would mix two compilers' objects.
       # `v2`: what is cached changed (the build directory above); a v1 cache lacks the headers.
       # The image is read in a step: ImageOS and ImageVersion are the runner's environment, which
       # the `env` context of an expression does not see.
@@ -252,7 +253,7 @@ jobs:
         id: slint
         uses: actions/cache/restore@v6
         with:
-          key: slint-v2-${{ matrix.name || matrix.preset }}-${{ steps.image.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'cmake/deps.cmake') }}
+          key: slint-v2-${{ matrix.name || matrix.preset }}-${{ steps.image.outputs.image }}-${{ hashFiles('rust-toolchain.toml', 'cmake/deps.cmake', 'cmake/slint_patch.cmake') }}
           path: |
             build/slint-src
             build/${{ matrix.preset }}/_deps/slint-build

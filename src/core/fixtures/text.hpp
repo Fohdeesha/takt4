@@ -42,6 +42,9 @@ std::string splitCamelCase(std::string_view text);
 /// "reopen", but in "Open", "Shutter Open", "Main_Shutter_Open" and "No Func - Shutter Open".
 /// Letters are a to z; anything else — a digit, an underscore, a space — separates words.
 bool hasWordOpen(std::string_view text) noexcept;
+/// The same for a name that says a shutter is shut: "closed", "close", "shut" or "blackout" as a
+/// word, and not "open" beside it ("Open/Close" names a channel, not a state of it).
+bool hasWordClosed(std::string_view text) noexcept;
 
 /// `parts` joined by `separator`.
 std::string join(const std::vector<std::string>& parts, std::string_view separator);

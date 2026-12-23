@@ -452,6 +452,44 @@ TEST_CASE("a GDTF channel whose default is inside the fixture's own program is p
     }
 }
 
+TEST_CASE("a GDTF shutter's closed value is the one the file names closed", "[fixtures][gdtf]") {
+    const auto closedOf = [](const std::string& functions) {
+        const std::string channel =
+            R"(<DMXChannel Geometry="Body" Offset="1"><LogicalChannel Attribute="Shutter1">)" +
+            functions + "</LogicalChannel></DMXChannel>";
+        const DefChannel shutter = onlyMode(readGdtf(gdtfDocument(R"(<Geometry Name="Body"/>)",
+                                                                  gdtfMode("m", "Body", channel))))
+                                       .parts[0][0];
+        REQUIRE(shutter.kind == Kind::Shutter);
+        return shutter.closedValue;
+    };
+    SECTION("a channel set, before a function's own name") {
+        CHECK(closedOf(R"(<ChannelFunction Attribute="Shutter1" Name="Closed" DMXFrom="0/1">
+                            <ChannelSet Name="Open/Close" DMXFrom="0/1"/>
+                            <ChannelSet Name="Shutter Closed" DMXFrom="7/1"/>
+                          </ChannelFunction>)") == 7);
+        CHECK(closedOf(R"(<ChannelFunction Attribute="Shutter1" Name="Shutter" DMXFrom="0/1">
+                            <ChannelSet Name="Blackout" DMXFrom="5/1"/>
+                          </ChannelFunction>)") == 5);
+    }
+    SECTION("a function's name, and then its physical range") {
+        CHECK(closedOf(R"(<ChannelFunction Attribute="Shutter1" Name="Open" DMXFrom="0/1"/>
+                          <ChannelFunction Attribute="Shutter1" Name="Shut" DMXFrom="20/1"/>)") ==
+              20);
+        CHECK(
+            closedOf(
+                R"(<ChannelFunction Attribute="Shutter1" Name="A" DMXFrom="0/1" PhysicalFrom="1" PhysicalTo="1"/>
+                   <ChannelFunction Attribute="Shutter1" Name="B" DMXFrom="9/1" PhysicalFrom="0" PhysicalTo="0"/>)") ==
+            9);
+    }
+    SECTION("none of those: no closed value, and never a guess") {
+        CHECK_FALSE(closedOf(R"(<ChannelFunction Attribute="Shutter1" Name="Shutter" DMXFrom="0/1">
+                                  <ChannelSet Name="Open" DMXFrom="0/1"/>
+                                </ChannelFunction>)")
+                        .has_value());
+    }
+}
+
 TEST_CASE("a GDTF shutter is parked at the value the file says opens it", "[fixtures][gdtf]") {
     const auto openOf = [](const std::string& functions, const std::string& attribute = "Shutter1",
                            const std::string& extra = "") {

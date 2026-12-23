@@ -90,6 +90,8 @@ struct DefChannel {
     std::uint64_t fallbackValue = 0;
     /// For a shutter: the value that opens it, or nothing when the file names no open state.
     std::optional<std::uint64_t> openValue;
+    /// And the value that shuts it, or nothing when the file names no closed state.
+    std::optional<std::uint64_t> closedValue;
     /// The kind covers only part of the channel's range, and something else the rest — a
     /// "shutter / dimmer" channel. Driving it would drive it into that something else.
     bool shared = false;

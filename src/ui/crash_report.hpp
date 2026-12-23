@@ -49,6 +49,20 @@ public:
     /// a test, and empty for none — a test that has nobody to answer the message.
     static void install(const std::filesystem::path& directory, std::string_view notice);
 
+    /// What a crash does for the rig before anything is written: asked again and again, a few
+    /// milliseconds apart, until it says it is done or `kLetGoLimitMs` has passed. Called on the
+    /// thread that fell over, so it must neither allocate nor wait: it tells a thread that is still
+    /// well (`output::OutputRunner::crashing`) and says whether that thread has finished.
+    using LetGo = bool (*)(void* user) noexcept;
+    /// **Lets go of the rig first.** A crash ended the process and told nobody: a laser held its
+    /// last clip and a note stayed on until somebody opened takt4 again. Null forgets it. Nothing
+    /// away from Windows; and a process killed, or ended by a panic in Slint's own code, runs no
+    /// handler and so none of this.
+    static void letGoFirst(LetGo hook, void* user) noexcept;
+    /// How long a report waits for it. The output thread needs three frames, about 70 ms; one that
+    /// is itself what crashed never answers, and the report goes on without it.
+    static constexpr std::uint32_t kLetGoLimitMs = 200;
+
     /// The argument takt4.exe is started with to say that the process before it crashed.
     /// Not in the usage text: nobody types it.
     static constexpr std::string_view kAfterCrashOption = "--after-crash";

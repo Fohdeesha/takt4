@@ -1047,6 +1047,7 @@ void FixturesController::pickMode(int mode) {
     // shaped like that", not "start again".
     fixture->channels.assign(modes[index].channels.begin(), modes[index].channels.end());
     fixture->parked.assign(modes[index].parked.begin(), modes[index].parked.end());
+    fixture->closed.clear();
     // A built-in shape is not the imported definition's: what its channels were called and
     // which mode they came from no longer describe them. What they are called is the mode's own
     // names — none for the generic shapes, Liberation's for a zone, most of whose channels no
@@ -1089,6 +1090,9 @@ void FixturesController::removeChannel(int index) {
     fixture->channels.erase(fixture->channels.begin() + index);
     if (static_cast<std::size_t>(index) < fixture->parked.size()) {
         fixture->parked.erase(fixture->parked.begin() + index);
+    }
+    if (static_cast<std::size_t>(index) < fixture->closed.size()) {
+        fixture->closed.erase(fixture->closed.begin() + index);
     }
     // And its name with it, or every name after it would describe the channel before.
     if (static_cast<std::size_t>(index) < fixture->labels.size()) {

@@ -156,7 +156,7 @@ TEST_CASE("a blackout leaves a CMY head's flags where they are", "[dmx][engine][
         engine.start(0b1, dark, 1.0);
     }
     SECTION("as Stop") {
-        engine.blackout(1.0);
+        engine.blackout();
     }
     // Dark through the dimmer; the flags are a filter, not a lamp, and the next dimmer rule
     // brings the same blue back.

@@ -296,6 +296,26 @@ TEST_CASE("OFL capabilities decide a channel's kind", "[fixtures][ofl]") {
     }
 }
 
+TEST_CASE("an OFL shutter's closed value is the start of its first Closed range",
+          "[fixtures][ofl]") {
+    const auto closedOf = [](const std::string& capabilities) {
+        const DefChannel shutter =
+            readOflJson(oflFixture(R"("S": {"capabilities": )" + capabilities + "}",
+                                   R"({"name": "a", "channels": ["S"]})"))
+                .modes[0]
+                .parts[0][0];
+        REQUIRE(shutter.kind == Kind::Shutter);
+        return shutter.closedValue;
+    };
+    CHECK(closedOf(R"([{"dmxRange": [0, 9], "type": "ShutterStrobe", "shutterEffect": "Open"},
+                       {"dmxRange": [10, 20], "type": "ShutterStrobe", "shutterEffect": "Closed"},
+                       {"dmxRange": [21, 255], "type": "ShutterStrobe", "shutterEffect": "Closed"}])") ==
+          10);
+    CHECK_FALSE(closedOf(R"([{"dmxRange": [0, 9], "type": "ShutterStrobe", "shutterEffect": "Open"},
+                     {"dmxRange": [10, 255], "type": "ShutterStrobe", "shutterEffect": "Strobe"}])")
+                    .has_value());
+}
+
 TEST_CASE("an OFL shutter's open value is its first Open range's menu value", "[fixtures][ofl]") {
     const auto openOf = [](const std::string& capabilities) {
         const std::string channels = R"("S": {"capabilities": )" + capabilities + "}";

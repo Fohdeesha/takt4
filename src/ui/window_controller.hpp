@@ -619,6 +619,18 @@ public:
     /// stops them, every release still owed sent and the lights out (`OutputRunner::stop`).
     /// Nothing is sent after it; the window is not used again.
     void endSession();
+    /// **The PC going to sleep, and waking** (`whenSystemSleeps`). Going, the rig is let go of as
+    /// STOP lets go of it — dark, nothing held on — and that is sent before this returns; START
+    /// stays pressed. Woken, the outputs start again with whatever is being listened to or
+    /// followed, and an input the sleep took is reopened as any lost one is. Nothing for a takt4
+    /// that is stopped.
+    void systemSleeps(bool asleep);
+    /// takt4 is crashing (`CrashReport::letGoFirst`): tells the output thread, and whether it has
+    /// let go of the rig yet. Neither allocates nor waits.
+    bool letGoForCrash() noexcept {
+        runner_.crashing();
+        return runner_.crashHandled();
+    }
     /// Where the beat dots read the newest fired beat. The output thread by default; a test
     /// replaces it to hand the window a beat at a time of its choosing.
     void setShownBeatSource(std::function<output::OutputRunner::ShownBeat()> source) {
@@ -695,6 +707,9 @@ private:
     void watchOpenedInput();
     /// A reopen for `why`, begun now; an outage when it fails.
     void restartInput(const std::string& why, double now);
+    /// The outputs told takt4 is listening — to the audio or to a source it follows — or has
+    /// stopped, and the PC kept awake for as long as it is. The one way either is said.
+    void setListening(bool on);
     /// A restart's reopen, asked after: false while it is with the driver.
     bool pollRestart(double now);
     /// A remote `/ctl/audio/restart` waiting on the reopen, answered with how it went.

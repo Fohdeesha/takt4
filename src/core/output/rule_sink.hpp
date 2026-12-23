@@ -69,6 +69,11 @@ public:
     /// at no more: its effects still held are narrowed to the rest (and dropped where nothing is
     /// left), and its channels there go back to parked (`dmx::DmxEngine::releaseOn`).
     void letGoOfFixtures(std::string_view rule, const dmx::FixtureSet& dropped, double now);
+    /// Whether a lighting message of `rule` is still held for its moment.
+    bool holdsLighting(std::string_view rule) const noexcept {
+        return std::any_of(dmxQueue_.begin(), dmxQueue_.end(),
+                           [rule](const HeldDmx& held) { return held.rule == rule; });
+    }
 
     /// The output thread's clock, which is what every hold is measured against — and where on
     /// it a lighting effect starts, since an effect **starts** at an instant and runs for a

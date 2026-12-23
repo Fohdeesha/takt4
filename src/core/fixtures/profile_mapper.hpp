@@ -17,8 +17,9 @@ namespace takt4::fixtures {
 ///  - **Several channels of one role all take it** — the cells of a pixel bar, the zones of a
 ///    shutter, a master and its cells alike — which is how `DmxEngine` drives a bar.
 ///  - **Parked levels**: every emitter and every dimmer at 0, so a fixture is dark until a rule
-///    lights it (GDTF files default 85 dimmers and 8,069 colour channels to full); a shutter open;
-///    pan and tilt at the file's default, else centred; the rest at the file's default.
+///    lights it (GDTF files default 85 dimmers and 8,069 colour channels to full); a shutter open,
+///    **but shut in a mode with no dimmer and no colour**, which nothing else would keep dark; pan
+///    and tilt at the file's default, else centred; the rest at the file's default.
 ///
 /// The profile's id and digest are left empty: a library gives them.
 FixtureProfile mapDefinition(const Definition& definition);

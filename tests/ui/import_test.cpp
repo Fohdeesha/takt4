@@ -552,6 +552,10 @@ TEST_CASE("IMPORT takes the editor's place, and nothing typed in the editor is l
         CHECK(patch.selected() == 0);
         CHECK(patch.fixtures()[0].name == "par renamed");
         CHECK(patch.fixtures().size() == 1);
+        // CANCEL is hidden with the import's row, and it was holding the keyboard: Escape went to
+        // nobody after it.
+        typeText(window, "\x1b");
+        CHECK(rig.runner.panicked());
     }
     SECTION("and a fixture picked from the list is the editor wanted back, on it") {
         patch.pick(0);
@@ -988,6 +992,10 @@ TEST_CASE("what is typed into the import's boxes is what IMPORT makes", "[ui][dm
     clickAt(window, 356.0f, static_cast<float>(importY));
     CHECK_FALSE(patch.importing());
     CHECK(patch.fixtures().size() == 4); // the par and three
+    // And IMPORT, gone with its sheet, takes no Escape with it.
+    settle();
+    typeText(window, "\x1b");
+    CHECK(rig.runner.panicked());
 }
 
 TEST_CASE("a named fixture's channels line up under their headings, whatever their names",

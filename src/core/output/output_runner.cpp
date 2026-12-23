@@ -113,6 +113,14 @@ bool armable(const dmx::Fixture& fixture) noexcept {
     return dmx::has(fixture, dmx::Role::Arm) || dmx::has(fixture, dmx::Role::ClipSelect);
 }
 
+/// Whether a rule configured as `now` still drives the channels it drove as `was`, on the fixtures
+/// both name: the same kind of effect, on the same channel or the same heads where that is what the
+/// effect is aimed by. Its level, colour, curve and length are not the question.
+bool drivesTheSame(const trigger::DmxSend& was, const trigger::DmxSend& now) noexcept {
+    return was.effect == now.effect && (!dmx::takesRole(was.effect) || was.role == now.role) &&
+           (!dmx::takesMovement(was.effect) || was.heads == now.heads);
+}
+
 /// Whether `newer` makes `waiting`, the last command queued, pointless: the same whole thing
 /// again — a rule set, a patch — or the same effect again on the same channels of the same
 /// fixtures, which is what a colour picker dragged sends. **Not another effect on the same
@@ -623,6 +631,56 @@ void OutputRunner::letGoOfFixtures(std::string_view ruleId, const dmx::FixtureSe
     sink_.letGoOfFixtures(ruleId, dropped, now);
 }
 
+void OutputRunner::noteTested(std::string_view ruleId) {
+    const trigger::Rule* const rule = triggers_.find(ruleId);
+    if (rule == nullptr || rule->config().sendKind != trigger::Message::Kind::Dmx ||
+        dmx::takesClip(rule->config().dmx.effect)) {
+        return; // a clip's TEST owes its own release: see `trigger::TriggerEngine::test`
+    }
+    std::erase_if(tested_, [ruleId](const TestedLights& one) { return one.ruleId == ruleId; });
+    tested_.push_back(TestedLights{std::string(ruleId), -1.0});
+}
+
+void OutputRunner::letGoOfTested(double now, bool all) {
+    if (tested_.empty()) {
+        return;
+    }
+    std::vector<std::string> going;
+    std::erase_if(tested_, [&](TestedLights& one) {
+        const trigger::Rule* const rule = triggers_.find(one.ruleId);
+        if (rule == nullptr) {
+            return true; // deleted, and its lights let go of as it was
+        }
+        if (rule->enabled() && !rule->muted() && !quiet_) {
+            return true; // sending now, so they are the rule's own
+        }
+        if (!all) {
+            // Until everything the TEST set going has been played: the effect, its follow-ups, and
+            // whatever is still waiting out the rig's offset.
+            if (triggers_.owesLighting(one.ruleId) || sink_.holdsLighting(one.ruleId) ||
+                transports_.dmx().animating(one.ruleId)) {
+                one.restedAt = -1.0;
+                return false;
+            }
+            if (one.restedAt < 0.0) {
+                one.restedAt = now;
+            }
+            if (now - one.restedAt < kTestedLightSeconds) {
+                return false;
+            }
+        }
+        going.push_back(one.ruleId);
+        return true;
+    });
+    if (!going.empty()) {
+        letGoOfLighting(
+            [&going](std::string_view id) {
+                return std::find(going.begin(), going.end(), id) != going.end();
+            },
+            now);
+    }
+}
+
 void OutputRunner::releaseRefused() {
     if (heldNotes_.empty()) {
         return;
@@ -765,45 +823,13 @@ void OutputRunner::stop() noexcept {
         // the final round and the join. Safe on this thread now — the only other consumer of
         // that ring has been joined.
         try {
-            drainOnce(elapsed());
-            // Nothing fires on the way out: a press still waiting out an output's delay is
-            // forgotten, before the releases go and take what was held ahead of them along.
-            sink_.dropQueuedPresses();
-            transports_.osc().dropPresses();
-            // Every release still owed, now rather than when it was due. A note on whose
-            // note off had not yet come round is a laser still lit and a clip still held,
-            // and an operator pressing Stop has said the opposite. Same argument as `panic`
-            // and `setRules`; this is the third place that owed a flush and did not have one.
-            triggers_.flushFollowUps();
-            // And every note still on whose release nothing owed (see `holds`).
-            releaseHolds([](const std::string&) { return true; });
-            // The lock gone with takt4, said as STOP says it (`OscPublisher::publishState`), so a
-            // receiver is not left holding a `/locked 1` from a program that has quit.
-            transports_.osc().publishState(tracking::TempoState{}, false);
-            // And everything held for an output's offset — the releases, the presses having gone
-            // above — a held datagram used to sit in the queue until the next Start.
-            sink_.flushQueued();
-            transports_.osc().flushAll();
-            // And a Note Off a full queue refused, now that the queue is empty.
-            releaseRefused();
-            // Then the lights out — for quit as for Stop — and that
-            // frame actually sent. Art-Net only goes out in `advance`, paced at 44 Hz, and there
-            // is no round after this one: a node left holding the last frame before it would
-            // hold the rig lit after takt4 had gone.
-            //
-            // One frame period after the last one sent, at most 23 ms of waiting: sent straight
-            // after the round's own frame, a node that drops frames arriving faster than 44 Hz
-            // dropped this one and kept the look.
-            transports_.dmx().blackout(elapsed());
-            forgetZones();
-            // **Three times, a frame apart**: UDP keeps no promise, and one dark frame lost on the
-            // way left a node lit after takt4 had gone. 70 ms on the way out.
-            for (int frame = 0; frame < kQuitFrames; ++frame) {
-                if (const double wait = transports_.artnet().secondsUntilPaced(elapsed());
-                    wait > 0.0) {
-                    std::this_thread::sleep_for(std::chrono::duration<double>(wait));
-                }
-                (void)transports_.artnet().flush(transports_.dmx(), elapsed());
+            // Not after a crash, which has let go of the rig already and holds its lights.
+            if (!crashHandled_.load(std::memory_order_acquire)) {
+                drainOnce(elapsed());
+                letGo(LettingGo::Quit, elapsed());
+                // That dark actually sent: Art-Net only goes out in `advance`, and there is no
+                // round after this one. 70 ms on the way out.
+                sendLastFrames();
             }
         } catch (const std::exception& e) {
             // Nothing useful to do while shutting down, and letting it out of a noexcept
@@ -816,6 +842,88 @@ void OutputRunner::stop() noexcept {
     }
     restoreTimerResolution(raisedTimer_);
     raisedTimer_ = false;
+}
+
+void OutputRunner::sendLastFrames() {
+    for (int frame = 0; frame < kLastFrames; ++frame) {
+        // One frame period after the last one sent, at most 23 ms of waiting: sent straight after
+        // a round's own frame, a node that drops frames arriving faster than 44 Hz dropped this
+        // one and kept the look before it.
+        if (const double wait = transports_.artnet().secondsUntilPaced(elapsed()); wait > 0.0) {
+            std::this_thread::sleep_for(std::chrono::duration<double>(wait));
+        }
+        (void)transports_.artnet().flush(transports_.dmx(), elapsed());
+    }
+}
+
+void OutputRunner::letGo(LettingGo why, double now) {
+    const bool holdsTheLook = why == LettingGo::Panic || why == LettingGo::Crash;
+    // **Nothing fires from here on.** A press still waiting out an output's delay is forgotten
+    // first, before any release goes and takes what was held ahead of it along: a press sent now
+    // would be a rule firing after STOP or PANIC (`RuleSink::dropQueuedPresses`).
+    sink_.dropQueuedPresses();
+    transports_.osc().dropPresses();
+    // What a TEST lit for a rule that is not sending is no part of the look: back to parked.
+    letGoOfTested(now, true);
+    // Every MIDI and OSC release owed goes now rather than at its time: a note on whose note off
+    // had not yet come round is a laser still lit and a clip still held. Not the lighting's, which
+    // would light a lamp again at its release level, or move one PANIC is about to freeze (see
+    // `holdLighting`).
+    sink_.holdLighting(true);
+    if (holdsTheLook) {
+        trigger::Context context;
+        context.now = now;
+        triggers_.panic(context); // the same, and latched: nothing fires until PANIC is let go
+    } else {
+        triggers_.flushFollowUps();
+    }
+    // And every note still on that nothing owed a release for — a rule that sends a note on and
+    // leaves the off to something else (see `holds`). The zones are disarmed below.
+    releaseHolds([](const std::string&) { return true; });
+    sink_.holdLighting(false);
+    if (why == LettingGo::Quit || why == LettingGo::Crash) {
+        // The lock gone with takt4, said as STOP says it (`OscPublisher::publishState`), so a
+        // receiver is not left holding a `/locked 1` from a program that has gone.
+        transports_.osc().publishState(tracking::TempoState{}, false);
+    }
+    // What is held for an output's offset goes now too — the releases, the presses having gone
+    // above. Except the lighting: an effect started now would light a lamp going dark, or be
+    // frozen on its first frame, and a flash frozen there is a lamp held at full.
+    sink_.dropQueuedLighting();
+    sink_.flushQueued();
+    transports_.osc().flushAll();
+    // And a Note Off a full queue refused, now that the queue is empty.
+    releaseRefused();
+    if (holdsTheLook) {
+        // The lights stop animating, but keep their levels and keep being sent. takt4 may be one
+        // source among several on a rig, and a panic that blacked out the stage would take down
+        // lights that were not takt4's to take. See `dmx::DmxEngine::cancelAll`.
+        transports_.dmx().cancelAll();
+        // **Except the lasers**: a frozen laser look is still a beam in the air, and PANIC is the
+        // button pressed when something is wrong.
+        transports_.dmx().disarm(now);
+        transports_.dmx().closeShutters();
+        // On every node at once: a delayed one was sent its last second of animation after the
+        // freeze.
+        transports_.artnet().forgetHistory();
+    } else {
+        // The lights go out and stay out, every laser zone disarmed with them.
+        transports_.dmx().blackout();
+    }
+    forgetZones();
+}
+
+void OutputRunner::letGoForCrash() noexcept {
+    guarded("letting go after a crash", [this] {
+        const std::lock_guard<std::mutex> owner(ownerMutex_);
+        const double now = elapsed();
+        sink_.setNow(now);
+        letGo(LettingGo::Crash, now);
+        // The clock ends with the process: a Stop, so what follows it does not wait for a tick.
+        transports_.stopClock();
+        sendLastFrames();
+    });
+    crashHandled_.store(true, std::memory_order_release);
 }
 
 void OutputRunner::post(OutputCommand command) {
@@ -891,42 +999,46 @@ void OutputRunner::apply(const OutputCommand& command) {
             transports_.setMidiClockPort(command.port);
             break;
         case OutputCommand::Kind::Rules: {
-            // The rules that were sending, so that one deleted or switched off by this set lets
+            // The rules as they were, so that one deleted or switched off by this set lets
             // go of what it owes now rather than at its time — see `holds`. With what each sent
-            // and where its lighting went: one that sends something else now, or is aimed at
-            // other fixtures, lets go of the lights it no longer drives.
-            struct Sending {
+            // and where its lighting went: one that sends something else now, drives another
+            // channel, or is aimed at other fixtures, lets go of the lights it no longer drives.
+            // **Those that were not sending too**: a TEST lights the lamps of a rule switched off.
+            struct Before {
                 std::string id;
+                bool sending;
                 trigger::Message::Kind kind;
+                trigger::DmxSend lighting;
                 dmx::FixtureSet fixtures;
             };
-            std::vector<Sending> sending;
+            std::vector<Before> before;
+            before.reserve(triggers_.ruleCount());
             for (std::size_t i = 0; i < triggers_.ruleCount(); ++i) {
                 const trigger::Rule& rule = triggers_.rule(i);
-                if (rule.enabled() && !rule.muted()) {
-                    sending.push_back({rule.id(), rule.config().sendKind, rule.fixtureMask()});
-                }
+                before.push_back({rule.id(), rule.enabled() && !rule.muted(),
+                                  rule.config().sendKind, rule.config().dmx, rule.fixtureMask()});
             }
             triggers_.setRules(command.ruleConfigs, command.freshRules);
             rulesApplied_ = command.generation;
             resolveRouting();
-            std::vector<std::string> stopped;
-            // Lighting rules that send something else now: their lights only.
+            // The rules whose lights go: gone, stopped sending, or driving something else now.
             std::vector<std::string> unlit;
             // And lighting rules aimed elsewhere: the fixtures they no longer name.
             std::vector<std::pair<std::string, dmx::FixtureSet>> reaimed;
             if (!command.freshRules) {
-                for (const Sending& was : sending) {
+                for (const Before& was : before) {
                     const trigger::Rule* const after = triggers_.find(was.id);
-                    if (after == nullptr || !after->enabled() || after->muted()) {
+                    if (after == nullptr ||
+                        (was.sending && (!after->enabled() || after->muted()))) {
                         triggers_.releaseRule(was.id, now);
-                        stopped.push_back(was.id);
+                        unlit.push_back(was.id);
                         continue;
                     }
                     if (was.kind != trigger::Message::Kind::Dmx) {
                         continue;
                     }
-                    if (after->config().sendKind != trigger::Message::Kind::Dmx) {
+                    if (after->config().sendKind != trigger::Message::Kind::Dmx ||
+                        !drivesTheSame(was.lighting, after->config().dmx)) {
                         unlit.push_back(was.id);
                         continue;
                     }
@@ -938,15 +1050,13 @@ void OutputRunner::apply(const OutputCommand& command) {
             }
             // And whatever a rule holds that it can no longer let go of itself.
             releaseStale(command.freshRules);
-            // The lights of every rule this set stopped — deleted, switched off or muted — or
-            // made something other than a lighting rule, back where they are parked; and on a
-            // show loaded fresh, everything the last one lit.
-            const auto named = [](const std::vector<std::string>& ids, std::string_view id) {
-                return std::find(ids.begin(), ids.end(), id) != ids.end();
-            };
+            // The lights of every rule this set stopped — deleted, switched off or muted — or set
+            // to drive something else, back where they are parked; and on a show loaded fresh,
+            // everything the last one lit.
             letGoOfLighting(
                 [&](std::string_view id) {
-                    return command.freshRules || named(stopped, id) || named(unlit, id);
+                    return command.freshRules ||
+                           std::find(unlit.begin(), unlit.end(), id) != unlit.end();
                 },
                 now);
             for (const auto& [id, dropped] : reaimed) {
@@ -956,46 +1066,12 @@ void OutputRunner::apply(const OutputCommand& command) {
         }
         case OutputCommand::Kind::Panic:
             if (command.enabled) {
-                // Every release owed goes now — except the lighting's, which would move the lamps
-                // PANIC is about to freeze where they are. Most are still held for their moment
-                // and dropped below; a release the rig's negative offset has already made due
-                // would otherwise start at once (see `holdLighting`).
-                // A press still waiting out an output's delay is forgotten first, before any
-                // release goes and takes what was held ahead of it along: a press sent now would be
-                // a rule firing after PANIC (`RuleSink::dropQueuedPresses`).
-                sink_.dropQueuedPresses();
-                transports_.osc().dropPresses();
-                sink_.holdLighting(true);
-                triggers_.panic(contextAt(now));
-                // And every note still on that nothing owed a release for — a rule that sends a
-                // note on and leaves the off to something else (see `holds`). The zones are
-                // disarmed below, whoever holds them.
-                releaseHolds([](const std::string&) { return true; });
-                sink_.holdLighting(false);
-                // What is held for an output's offset goes now too — the releases, the presses
-                // having been dropped above: a release must not wait. Except the lighting, which
-                // PANIC freezes: an effect started now would be frozen on its first frame, and a
-                // flash frozen there is a lamp held at full.
-                sink_.dropQueuedLighting();
-                sink_.flushQueued();
-                transports_.osc().flushAll();
-                // A Note Off a full queue refused goes now that the queue is empty.
-                releaseRefused();
-                // And the lights stop animating — but keep their levels, and keep being sent.
-                // takt4 may be one source among several
-                // on a rig, and a panic that blacked out the stage would take down lights that
-                // were not takt4's to take. See `dmx::DmxEngine::cancelAll`.
-                transports_.dmx().cancelAll();
-                // **Except the lasers, which are disarmed**: a frozen laser look is still a beam
-                // in the air, and PANIC is the button pressed when something is wrong.
-                // Every other channel keeps its level.
-                transports_.dmx().disarm(now);
-                forgetZones();
-                // On every node at once: a delayed one was sent its last second of animation
-                // after the freeze.
-                transports_.artnet().forgetHistory();
+                letGo(LettingGo::Panic, now);
             } else {
                 triggers_.release();
+                if (!quiet_) {
+                    transports_.dmx().parkShutters(); // not under a STOP, which closed them too
+                }
             }
             // After the engine, so a reader that sees the flag knows the halt has already
             // happened rather than being about to.
@@ -1009,6 +1085,8 @@ void OutputRunner::apply(const OutputCommand& command) {
             // go nowhere, and its notes and zones are let go of — see `holds`.
             const bool enabling = command.kind == OutputCommand::Kind::RuleEnabled;
             std::vector<std::string> quietened;
+            // Its lights whether or not it was sending: a TEST lights them with the rule off.
+            std::vector<std::string> unlit;
             forEachNamed(command.ruleId, [&](trigger::Rule& rule) {
                 const bool sending = rule.enabled() && !rule.muted();
                 if (enabling) {
@@ -1016,8 +1094,11 @@ void OutputRunner::apply(const OutputCommand& command) {
                 } else {
                     rule.setMuted(command.enabled);
                 }
-                if (sending && (!rule.enabled() || rule.muted())) {
-                    quietened.push_back(rule.id());
+                if (!rule.enabled() || rule.muted()) {
+                    unlit.push_back(rule.id());
+                    if (sending) {
+                        quietened.push_back(rule.id());
+                    }
                 }
             });
             for (const std::string& id : quietened) {
@@ -1027,8 +1108,8 @@ void OutputRunner::apply(const OutputCommand& command) {
             // **And its lights back where they are parked**: a DMX level is a state, and the
             // rule that set it was the only thing that would ever have moved it again.
             letGoOfLighting(
-                [&quietened](std::string_view id) {
-                    return std::find(quietened.begin(), quietened.end(), id) != quietened.end();
+                [&unlit](std::string_view id) {
+                    return std::find(unlit.begin(), unlit.end(), id) != unlit.end();
                 },
                 now);
             break;
@@ -1049,7 +1130,22 @@ void OutputRunner::apply(const OutputCommand& command) {
             const std::vector<int> moved = movedFixtures(before, transports_.patch());
             triggers_.remapPending({}, moved);
             sink_.remap({}, moved);
+            // Where each rule was aimed, in the new patch's places.
+            std::vector<dmx::FixtureSet> aimed;
+            aimed.reserve(triggers_.ruleCount());
+            for (std::size_t i = 0; i < triggers_.ruleCount(); ++i) {
+                aimed.push_back(trigger::remapBits(triggers_.rule(i).fixtureMask(), moved));
+            }
             resolveRouting();
+            // **A fixture taken out of a rule's group is let go of by that rule**, as one the rule
+            // was aimed away from is: the lamp kept the rule's last look, and a laser zone its
+            // clip, with nothing left that would ever have moved either.
+            for (std::size_t i = 0; i < triggers_.ruleCount(); ++i) {
+                const dmx::FixtureSet dropped = aimed[i] & ~triggers_.rule(i).fixtureMask();
+                if (dropped.any()) {
+                    letGoOfFixtures(triggers_.rule(i).id(), dropped, now);
+                }
+            }
             // A zone gone from the patch, or switched off in it, is dark already — the engine
             // zeroes a channel nothing covers — and holds nothing any more.
             std::erase_if(heldZones_, [this](const HeldZone& held) {
@@ -1058,6 +1154,7 @@ void OutputRunner::apply(const OutputCommand& command) {
                     return f.enabled && fixtureKey(f) == held.fixture;
                 });
             });
+            releaseStale(false);
             break;
         }
         case OutputCommand::Kind::OutputDelay:
@@ -1085,6 +1182,8 @@ void OutputRunner::apply(const OutputCommand& command) {
             if (command.enabled) {
                 // A new run: nothing predicted from the last one's beats, and the clock ticking
                 // from the press that starts listening — its Start waits for a locked downbeat.
+                // What a TEST lit while takt4 was stopped goes first: it is no rule's look.
+                letGoOfTested(now, true);
                 quiet_ = false;
                 triggers_.setListening(true);
                 scheduler_.reset();
@@ -1095,6 +1194,8 @@ void OutputRunner::apply(const OutputCommand& command) {
                 // And the bars counted from its first locked downbeat: see `barShift_`.
                 barsFromNextDownbeat_ = true;
                 barShift_ = 0;
+                // And the rig as it is parked, which the last STOP's blackout took to dark.
+                transports_.dmx().parkUnowned();
             } else {
                 // **STOP: nothing fires after it.** Up to two predicted
                 // beats went on firing their rules after the blackout, because nothing reset the
@@ -1107,28 +1208,9 @@ void OutputRunner::apply(const OutputCommand& command) {
                 engine::EngineBeat late;
                 while (source_.popBeat(late)) {
                 }
-                // every press still waiting out an output's delay is forgotten — a beat's clip
-                // press or Note On went out at STOP when the latency was still holding it;
-                sink_.dropQueuedPresses();
-                transports_.osc().dropPresses();
-                // every MIDI and OSC release owed goes out now, as it does on quit, so no clip
-                // or laser is left latched — and every lighting one is dropped, which would
-                // otherwise light a lamp again at its release level (see `holdLighting`);
-                sink_.holdLighting(true);
-                triggers_.flushFollowUps();
-                // every note still on whose release nothing owed (see `holds`);
-                releaseHolds([](const std::string&) { return true; });
-                sink_.holdLighting(false);
-                sink_.dropQueuedLighting();
-                sink_.flushQueued();
-                transports_.osc().flushAll();
-                // a Note Off a full queue refused, now that the queue is empty;
-                releaseRefused();
-                // and the lights go out and stay out — sent, because the outputs keep running.
-                // The blackout disarms every laser zone with them.
+                // then the rig let go of, to dark — sent, because the outputs keep running.
+                letGo(LettingGo::Stop, now);
                 transports_.stopClock();
-                transports_.dmx().blackout(now);
-                forgetZones();
             }
             tracking_.store(command.enabled, std::memory_order_relaxed);
             break;
@@ -1141,6 +1223,8 @@ void OutputRunner::apply(const OutputCommand& command) {
             // for the whole of the outage.
             inputsLost_.fetch_add(1, std::memory_order_relaxed);
             letGoOfTheRig(now);
+            // And nothing more from the run it was: see `overRun_`.
+            overRun_ = source_.runNumber();
             break;
         case OutputCommand::Kind::Manual:
             triggers_.manual(contextAt(now));
@@ -1160,7 +1244,9 @@ void OutputRunner::apply(const OutputCommand& command) {
                 std::clamp<std::int64_t>(command.count, 1, OscPublisher::kMaxPhraseBars)));
             break;
         case OutputCommand::Kind::TestRule:
-            (void)triggers_.test(command.ruleId, contextAt(now));
+            if (triggers_.test(command.ruleId, contextAt(now))) {
+                noteTested(command.ruleId);
+            }
             break;
         }
         const std::lock_guard<std::mutex> lock(errorMutex_);
@@ -1327,6 +1413,10 @@ void OutputRunner::run() noexcept {
     rt::RoundTimer timer(&lateness_);
     preciseRounds_.store(timer.precise(), std::memory_order_release);
     while (running_.load(std::memory_order_acquire)) {
+        if (crashing_.load(std::memory_order_acquire)) {
+            letGoForCrash();
+            return; // the process is about to be ended, and this look is the one to leave it on
+        }
         applyCommands();
         {
             const std::lock_guard<std::mutex> owner(ownerMutex_);
@@ -1463,7 +1553,7 @@ void OutputRunner::drainOnce(double now) {
         }
         // A beat the last run left in the ring, which a source's start no longer drains from
         // the UI thread (`BeatEngine::start`): from a run that is over.
-        if (beat.run != source_.runNumber()) {
+        if (beat.run != source_.runNumber() || beat.run == overRun_) {
             continue;
         }
         // Offline, and in the tests that feed audio faster than it plays, there is no host
@@ -1564,6 +1654,7 @@ void OutputRunner::drainOnce(double now) {
     // send with nothing to wait for goes at once; one held for a later moment is released by a
     // later round, before its frames are made.
     guarded("the rules", [&] { triggers_.advance(context); });
+    guarded("a tested rule's lights", [&] { letGoOfTested(now, false); });
     // And a copy of the lighting frames for anything watching at redraw rate. After the
     // triggers, so a fade started this round is in the very frame that is mirrored.
     guarded("the lighting readout", [&] { mirrorLevels(now); });

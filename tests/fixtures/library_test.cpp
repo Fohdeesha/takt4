@@ -387,6 +387,20 @@ TEST_CASE("the library and the fixtures' labels and links survive a save and a l
     const std::string again = takt4::settings::toJson(back);
     CHECK(takt4::settings::toJson(takt4::settings::fromJson(again)) == again);
 
+    SECTION("what shuts the shutter of a fixture nothing else darkens, where it is not 0") {
+        FixtureProfile laser = definition();
+        laser.modes = {mode("m", {{ch(Role::Strobe, "shutter, \"x\"", 3), ch(Role::Gobo, "g")}})};
+        laser.modes[0].parts[0][0].closed = 3;
+        takt4::settings::Settings shutter;
+        takt4::fixtures::addProfile(shutter.preset.library, laser);
+        shutter.preset.fixtures =
+            takt4::fixtures::makeFixtures(shutter.preset.library[0], "m", 1, 0, 1, {}).fixtures;
+        REQUIRE(shutter.preset.fixtures.at(0).closed == std::vector<std::uint8_t>{3, 0});
+        const takt4::settings::Settings loaded =
+            takt4::settings::fromJson(takt4::settings::toJson(shutter));
+        CHECK(loaded.preset.fixtures == shutter.preset.fixtures);
+        CHECK(loaded.preset.library == shutter.preset.library);
+    }
     SECTION("a patched-by-hand file writes nothing new") {
         takt4::settings::Settings plain;
         plain.preset.fixtures.push_back(takt4::dmx::fixtureFromMode("par", 1, 0, 1));
@@ -394,6 +408,7 @@ TEST_CASE("the library and the fixtures' labels and links survive a save and a l
         const std::string written = takt4::settings::toJson(plain);
         CHECK_THAT(written, !ContainsSubstring("fixtureLibrary"));
         CHECK_THAT(written, !ContainsSubstring("\"labels\""));
+        CHECK_THAT(written, !ContainsSubstring("\"closed\""));
         CHECK_THAT(written, !ContainsSubstring("\"profile\""));
     }
     SECTION("a link to an entry the file does not have is no link") {

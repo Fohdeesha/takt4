@@ -1605,6 +1605,71 @@ TEST_CASE("every spot in the patch editor fires what is under it, once, and noth
     nothingReal.check();
 }
 
+TEST_CASE("Escape is still PANIC in the patch editor when what was clicked has gone from the screen",
+          "[ui][dmx]") {
+    // Slint drops the keyboard from a control scrolled out of sight, hidden or destroyed, and a key
+    // then went to nobody: TEST pressed on a channel, the wheel turned six notches down a long
+    // head, and Escape did nothing, with nothing to say so, until something else was clicked.
+    Rig rig;
+    FixturesController patch(rig.runner, rigOfFive());
+    const Patching shown(patch, at::kWidth, 520.0f);
+    const auto press = [&shown](const std::string& key) {
+        shown.window.dispatch_key_press_event(slint::SharedString(key));
+        shown.window.dispatch_key_release_event(slint::SharedString(key));
+        shown.settle();
+    };
+    const auto wheel = [&shown](int notches) {
+        const slint::LogicalPosition over({600.0f, 300.0f});
+        for (int i = 0; i < notches; ++i) {
+            shown.window.dispatch_pointer_move_event(over);
+            shown.window.dispatch_pointer_scroll_event(over, 0.0f, -60.0f);
+            for (int k = 0; k < 4; ++k) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(15));
+                shown.settle();
+            }
+        }
+    };
+    const std::string escape(1, '\x1b');
+    shown.click(at::kRowX, at::rowY(2)); // head 1, twelve channels
+    REQUIRE(patch.selected() == 2);
+    const std::size_t channels = patch.fixtures()[2].channels.size();
+
+    SECTION("a button scrolled out of sight") {
+        shown.click(at::kTestX, at::bandY(0));
+        REQUIRE(std::string(patch.window().get_status()).find("Channel") != std::string::npos);
+        wheel(12);
+    }
+    SECTION("a list that keeps the keyboard for its arrows, scrolled out of sight") {
+        shown.click(at::kRoleX, at::bandY(0));
+        press(escape); // the list shut, and nothing panicked
+        REQUIRE_FALSE(rig.runner.panicked());
+        wheel(12);
+    }
+    SECTION("a box being typed in, scrolled out of sight: what was typed is kept") {
+        shown.click(at::kNameX, at::kTopY);
+        shown.click(at::kParkedX, at::bandY(0));
+        shown.type("7");
+        wheel(12);
+    }
+    SECTION("a channel deleted, and its row with it") {
+        for (int i = 0; i < 2 && patch.fixtures()[2].channels.size() == channels; ++i) {
+            shown.click(at::kKillChannelX, at::bandY(1));
+        }
+        REQUIRE(patch.fixtures()[2].channels.size() == channels - 1);
+    }
+    SECTION("the whole sheet folded away") {
+        shown.click(at::kTestX, at::bandY(0));
+        patch.fold(1);
+        shown.settle();
+    }
+    press(escape);
+    CHECK(rig.runner.panicked());
+    // And every one after it.
+    patch.releasePanic();
+    press(escape);
+    CHECK(rig.runner.panicked());
+}
+
 TEST_CASE("the patch editor has PANIC: its button and Escape, and Escape in a box only leaves it",
           "[ui][dmx]") {
     // TEST and IDENTIFY drive the lights from this window, and it had no PANIC: Escape did

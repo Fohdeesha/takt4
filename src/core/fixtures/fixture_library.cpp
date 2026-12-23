@@ -151,11 +151,18 @@ bool applyMode(dmx::Fixture& fixture, const FixtureProfile& profile, const Profi
     const std::vector<ProfileChannel>& channels = mode.parts[static_cast<std::size_t>(part - 1)];
     fixture.channels.clear();
     fixture.parked.clear();
+    fixture.closed.clear();
     fixture.labels.clear();
     for (const ProfileChannel& channel : channels) {
         fixture.channels.push_back(channel.role);
         fixture.parked.push_back(channel.parked);
+        fixture.closed.push_back(channel.closed);
         fixture.labels.push_back(channel.label);
+    }
+    // Nothing to say, as on nearly every fixture: said by an empty list, as a hand-made one does.
+    if (std::all_of(fixture.closed.begin(), fixture.closed.end(),
+                    [](std::uint8_t level) { return level == 0; })) {
+        fixture.closed.clear();
     }
     fixture.profile.id = profile.id;
     fixture.profile.mode = mode.name;

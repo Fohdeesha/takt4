@@ -1031,6 +1031,26 @@ void WindowController::endSession() {
     runner_.stop();
 }
 
+void WindowController::setListening(bool on) {
+    runner_.setTracking(on);
+    keepAwake(on);
+}
+
+void WindowController::systemSleeps(bool asleep) {
+    if (!wantRunning_ && !followed_.running()) {
+        return;
+    }
+    if (!asleep) {
+        runner_.setTracking(true);
+        return;
+    }
+    // Applied, and then a few frames given time to go: the thread that sends them is stopped with
+    // everything else when this message is answered.
+    (void)runner_.postAndWait(output::OutputCommand::tracking(false),
+                              output::OutputRunner::kWaitForApply);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+}
+
 void WindowController::show() {
     window_->show();
     // The sections the settings left folded, folded again from the opening height exactly as a
@@ -1069,7 +1089,7 @@ void WindowController::run() {
     // Quiet before `ui::run` stops the tracker on the way out, as STOP is: that stop can wait on
     // the driver, and the outputs would go on firing the beats they predict meanwhile.
     if (wantRunning_ || followed_.running()) {
-        runner_.setTracking(false);
+        setListening(false);
     }
 }
 
@@ -1693,7 +1713,7 @@ void WindowController::toggleRun() {
     // **Following a source**, nothing about the audio is touched, START or STOP: no stream, no
     // outage, no supervision — `wantRunning_` is the audio's.
     if (followed_.running()) {
-        runner_.setTracking(false);
+        setListening(false);
         stopFollowing();
         publishStopped();
         return;
@@ -1706,7 +1726,7 @@ void WindowController::toggleRun() {
         std::fill(trace_.begin(), trace_.end(), TracePoint{});
         publishTrace();
         // After the follower, so nothing ticks for a run that would not start.
-        runner_.setTracking(true);
+        setListening(true);
         window_->set_running(true);
         setStatus(importSaid.empty() ? "following " + timingName() + "." : importSaid, false);
         return;
@@ -1735,7 +1755,7 @@ void WindowController::toggleRun() {
         // what is owed to a clip or a laser goes out at once, the MIDI clock stops, and the lights
         // go out. The other way round, the runner heard only once the tracker had stopped — which
         // waits on the driver — and went on firing the beats it predicted meanwhile.
-        runner_.setTracking(false);
+        setListening(false);
         tracker_.stop();
         publishStopped();
         return;
@@ -1785,7 +1805,7 @@ void WindowController::toggleRun() {
     publishTrace();
     peak_ = 0.0f;
     // After the tracker, so the MIDI clock does not tick for a run that failed to open.
-    runner_.setTracking(true);
+    setListening(true);
     wantRunning_ = true;
     nothingPlaying_ = false;
     idleDeclared_ = false;
@@ -1939,6 +1959,10 @@ void WindowController::restartInput(const std::string& why, double now) {
         return;
     }
     restarts_.push_back(now);
+    // **The rig let go of first, as an outage lets go of it**: nothing fires until the reopened
+    // input has locked, so a laser held its last clip through the reopen — seconds, when a driver
+    // is slow — and the whole hunt after it.
+    runner_.post(output::OutputCommand::inputLost());
     std::string error;
     if (beginReopenInput(error)) {
         restarting_ = why;

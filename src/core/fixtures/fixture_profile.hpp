@@ -29,6 +29,9 @@ struct ProfileChannel {
     dmx::Role role = dmx::Role::Unused;
     std::string label;
     std::uint8_t parked = 0;
+    /// For the shutter of a mode nothing else darkens: the level that shuts it, which is where it
+    /// is parked (`dmx::Fixture::closed`). 0 everywhere else.
+    std::uint8_t closed = 0;
     /// Empty, or why this channel is not what it might look like ("shares its range with strobe —
     /// takt4 would drive it into that", "no open value in the file — check this channel's parked
     /// level").

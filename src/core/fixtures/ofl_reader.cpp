@@ -1125,6 +1125,19 @@ private:
         return std::nullopt;
     }
 
+    /// The value that shuts it: the start of its first "Closed" range.
+    static std::optional<std::uint64_t> closedValueOf(const ChannelData& channel, unsigned bytes) {
+        for (const Capability& capability : channel.capabilities) {
+            if (capability.type == "ShutterStrobe" && capability.shutterEffect == "Closed" &&
+                capability.hasRange) {
+                return ofl::scaleRange(capability.from, capability.to, channel.valueResolution,
+                                       bytes)
+                    .first;
+            }
+        }
+        return std::nullopt;
+    }
+
     std::vector<DefChannel> assemble(const std::vector<Entry>& entries) {
         // Each channel's resolution in this mode: how many of its own bytes the mode lists.
         std::map<std::string, std::set<std::uint8_t>> bytesOf;
@@ -1208,6 +1221,7 @@ private:
             channel.fallbackValue = 0;
             if (reading.kind == Kind::Shutter) {
                 channel.openValue = openValueOf(data, resolution);
+                channel.closedValue = closedValueOf(data, resolution);
             }
             for (const Capability& capability : data.capabilities) {
                 if (!capability.helpWanted.empty()) {

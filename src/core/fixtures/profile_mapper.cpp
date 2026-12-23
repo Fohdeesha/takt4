@@ -44,6 +44,13 @@ bool parksAtZero(Kind kind) {
     }
 }
 
+/// The kinds a fixture parked by the rule above is dark through: a brightness or a colour at 0. Not
+/// a CMY flag, which is a filter out of the beam.
+bool darkens(Kind kind) {
+    return parksAtZero(kind) && kind != Kind::CyanSub && kind != Kind::MagentaSub &&
+           kind != Kind::YellowSub;
+}
+
 std::string_view wordsFor(Kind kind) {
     switch (kind) {
     case Kind::ColorWheel:
@@ -168,6 +175,30 @@ FixtureProfile mapDefinition(const Definition& definition) {
                 }
             }
         }
+        // **Whether anything but its shutter keeps this mode dark.** Every shutter is parked open,
+        // which is right under a dimmer parked at 0; with neither a dimmer nor a colour — a laser
+        // with a shutter and a few patterns — the beam came on as soon as it was imported, and
+        // STOP and PANIC left it on.
+        bool darkened = false;
+        bool shutters = false;
+        bool allClose = true;
+        for (const std::vector<DefChannel>& part : mode.parts) {
+            for (const DefChannel& channel : part) {
+                darkened = darkened || darkens(channel.kind);
+                if (channel.kind == Kind::Shutter && channel.byte == 0) {
+                    shutters = true;
+                    allClose = allClose && !channel.shared && channel.closedValue.has_value();
+                }
+            }
+        }
+        const bool shutterOnly = shutters && !darkened;
+        if (shutterOnly) {
+            out.notes.emplace_back(
+                allClose ? "it has no dimmer, so it is parked with its shutter closed: a rule on "
+                           "strobe opens it"
+                         : "it has no dimmer, and the file doesn't say what closes its shutter: it "
+                           "may be lit whenever takt4 runs");
+        }
         for (const std::vector<DefChannel>& part : mode.parts) {
             std::vector<ProfileChannel>& mapped = out.parts.emplace_back();
             mapped.reserve(part.size());
@@ -188,7 +219,17 @@ FixtureProfile mapDefinition(const Definition& definition) {
                 } else if (parksAtZero(channel.kind)) {
                     value = 0;
                 } else if (channel.kind == Kind::Shutter) {
-                    if (channel.openValue) {
+                    if (shutterOnly && !channel.shared && channel.closedValue) {
+                        value = *channel.closedValue;
+                        to.closed = byteOf(value, bytes, channel.byte);
+                        if (channel.byte == 0) {
+                            notes.push_back(
+                                channel.openValue
+                                    ? "parked closed; open is " +
+                                          std::to_string(byteOf(*channel.openValue, bytes, 0))
+                                    : std::string("parked closed"));
+                        }
+                    } else if (channel.openValue) {
                         value = *channel.openValue;
                     } else {
                         value = channel.defaultValue.value_or(channel.fallbackValue);

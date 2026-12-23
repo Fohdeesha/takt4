@@ -191,6 +191,10 @@ public:
     /// somewhere else (`dmx::DmxEngine::releaseOn`).
     void narrowLighting(std::string_view ruleId, const dmx::FixtureSet& dropped);
 
+    /// Whether `ruleId` still has a lighting message on its way: a fire held for its delay, or a
+    /// follow-up owed.
+    bool owesLighting(std::string_view ruleId) const noexcept;
+
     /// Sends `message` as a follow-up of `ruleId` — what the runner releases a held note or a
     /// laser zone with, so the log shows the release beside the press it lets go of.
     void sendRelease(std::string_view ruleId, const Message& message) {
