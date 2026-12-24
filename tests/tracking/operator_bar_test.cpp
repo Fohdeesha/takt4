@@ -600,19 +600,27 @@ namespace {
 /// Music with a beat every `right` frames, four to the bar, and a filter that calls it at another
 /// spacing, `wrong`, until frame `corrected`. DOWNBEAT goes in at frame `press`. What the last
 /// eight bars' downbeats were, by the music's own count.
+/// `after`: the tracker has been locked at the music's own tempo already, and heard no signal.
 std::vector<int> afterCorrection(std::uint32_t wrong, std::uint32_t right, int corrected, int press,
-                                 int late, bool hunting) {
+                                 int late, bool hunting, bool after) {
     TempoTracker::Options with = options();
     with.lockAfter = 50; // a second
     with.relockAfter = 100;
-    TempoTracker tracker(kFramePeriod, with);
+    Music music(with);
+    TempoTracker& tracker = music.tracker;
+    if (after) {
+        music.play(40, right);
+        REQUIRE(tracker.state().locked);
+        music.silence(200);
+    }
+    const std::uint64_t from = music.next;
     std::vector<int> down;
     const int end = corrected + 48 * static_cast<int>(right);
     for (int at = 0; at < end; ++at) {
         const bool before = at < corrected;
         const std::uint32_t interval = before ? wrong : right;
         TrackedFrame frame;
-        frame.frameIndex = static_cast<std::uint64_t>(at);
+        frame.frameIndex = from + static_cast<std::uint64_t>(at);
         frame.intervalFrames = interval;
         // The tempo as a decoder has it: near, and no nearer.
         frame.bpm = bpmOf(interval) * 1.003;
@@ -653,8 +661,10 @@ TEST_CASE("a DOWNBEAT pressed while the beats are called at a wrong tempo is rig
         GENERATE(std::pair{33u, 22u}, std::pair{34u, 17u}, std::pair{23u, 46u}, std::pair{23u, 28u},
                  std::pair{22u, 33u});
     const bool hunting = GENERATE(false, true);
+    const bool after = GENERATE(false, true);
     INFO("called at " << bpmOf(wrong) << ", the music at " << bpmOf(right) << ", pressed "
-                      << (hunting ? "before the first lock" : "after a lock"));
+                      << (hunting ? "before the first lock" : "after a lock")
+                      << (after ? ", a record at that tempo before it" : ""));
     const int bar = 4 * static_cast<int>(right);
     int wrongs = 0;
     for (int bars = 1; bars * bar <= 300; ++bars) {
@@ -663,7 +673,7 @@ TEST_CASE("a DOWNBEAT pressed while the beats are called at a wrong tempo is rig
                 const int corrected = (500 / bar + 1) * bar + static_cast<int>(right);
                 const int press = (500 / bar + 1 - bars) * bar + off;
                 const std::vector<int> down =
-                    afterCorrection(wrong, right, corrected, press, late, hunting);
+                    afterCorrection(wrong, right, corrected, press, late, hunting, after);
                 if (down != std::vector<int>{1}) {
                     ++wrongs;
                     CAPTURE(bars, off, late);
@@ -740,6 +750,169 @@ TEST_CASE("the BPM window moved an octave long after a DOWNBEAT leaves its bar w
     REQUIRE(std::abs(music.tracker.state().bpm / before - 1.0) > 0.3);
     music.heard.clear();
     play(32, inDecoder && down);
+    CHECK(downbeatsOf(music) == std::vector<int>{1});
+}
+
+TEST_CASE(
+    "the BPM window moved leaves the operator's halving, whichever tempo the decoder locks on",
+    "[tracking][tempo][bar]") {
+    // A window in the decoder is a leaning and no more: it locks on the old tempo again a second
+    // later, and was taken for the next record, so a ÷2 or a ×2 went and the beats came twice or
+    // half as fast. And a cue on the first beat 1 after a lock was sent again.
+    TempoTracker::Options with = options();
+    with.octaveFold = true;
+    with.foldInDecoder = true;
+    with.minBpm = 100.0;
+    with.maxBpm = 200.0;
+    const bool half = GENERATE(true, false);
+    const bool comesRound = GENERATE(false, true);
+    INFO((half ? "halved" : "doubled")
+         << ", the decoder " << (comesRound ? "at the window's tempo" : "where it was"));
+    Music music(with);
+    music.play(41);
+    REQUIRE(music.tracker.state().locked);
+    if (half) {
+        music.tracker.halve();
+    } else {
+        music.tracker.redouble();
+    }
+    music.play(8);
+    const int shift = music.tracker.state().octaveShift;
+    REQUIRE(shift == (half ? -1 : 1));
+    const std::uint64_t locks = music.tracker.state().locksEarned;
+    with.minBpm = 48.0;
+    with.maxBpm = 96.0;
+    music.tracker.setOptions(with);
+    REQUIRE_FALSE(music.tracker.state().locked);
+    for (int i = 0; i < 40; ++i) {
+        if (comesRound) {
+            music.wait(45, 46);
+            ++music.beat;
+            music.call(46);
+        } else {
+            music.play(1);
+        }
+    }
+    CHECK(music.tracker.state().locked);
+    CHECK(music.tracker.state().octaveShift == shift);
+    CHECK(music.tracker.state().locksEarned == locks);
+}
+
+TEST_CASE("a DOWNBEAT pressed as a DJ rides the tempo down keeps its beat 1",
+          "[tracking][tempo][bar]") {
+    // The time since was divided by the spacing at the end of the ride, and came out a beat short:
+    // the count had been right.
+    const bool down = GENERATE(true, false);
+    const int before = GENERATE(0, 4, 8);
+    INFO("ridden " << (down ? "down" : "up") << ", pressed " << before << " beats into it");
+    TempoTracker::Options with = options();
+    with.lockAfter = 50;
+    with.relockAfter = 100;
+    Music music(with);
+    std::vector<std::uint32_t> ride;
+    for (const std::uint32_t gap : {23u, 24u, 25u, 26u}) { // twelve per cent in thirteen seconds
+        ride.insert(ride.end(), 7, gap);
+    }
+    if (!down) {
+        std::reverse(ride.begin(), ride.end());
+    }
+    music.play(40, ride.front());
+    while (music.beat % 4 != 1 || music.beat < 41) {
+        music.play(1, ride.front());
+    }
+    const std::uint64_t locks = music.tracker.state().locksEarned;
+    for (std::size_t i = 0; i < ride.size(); ++i) {
+        if (static_cast<int>(i) == before) {
+            music.tracker.snapDownbeat();
+            music.filterLate = 2;
+        }
+        music.play(1, ride[i]);
+    }
+    music.play(20, ride.back());
+    REQUIRE(music.tracker.state().locksEarned > locks); // the lock moved, and the count was kept
+    music.heard.clear();
+    music.play(16, ride.back());
+    CHECK(downbeatsOf(music) == std::vector<int>{1});
+}
+
+TEST_CASE("one beat called late does not miscount the ones let pass after it",
+          "[tracking][tempo][bar]") {
+    // Three beats let go by were counted in the late one's length, as two.
+    const int late = GENERATE(-6, -3, 0, 3, 5, 6);
+    const int passed = GENERATE(1, 2, 3, 7);
+    INFO("a beat " << late << " frames late, and then " << passed << " let pass");
+    Music music;
+    music.play(41);
+    music.tracker.snapDownbeat();
+    music.filterLate = 2;
+    music.play(4);
+    music.wait(22 + late);
+    music.call();
+    music.wait(22 - late);
+    for (int i = 0; i < passed; ++i) {
+        music.call(23, true);
+        music.wait(22);
+    }
+    music.call();
+    music.play(8);
+    music.heard.clear();
+    music.play(16);
+    CHECK(downbeatsOf(music) == std::vector<int>{1});
+}
+
+TEST_CASE("every other beat let pass as a lock is earned does not move the operator's bar",
+          "[tracking][tempo][bar]") {
+    const int into = GENERATE(0, 1, 2);
+    const int off = GENERATE(0, 7); // a hand's, near the beat or not very
+    INFO("from " << into << " beats after a press " << off << " frames after its beat");
+    TempoTracker::Options with = options();
+    with.lockAfter = 60;
+    with.relockAfter = 120;
+    Music music(with);
+    music.play(40);
+    while (music.beat % 4 != 0) {
+        music.play(1);
+    }
+    music.play(1, 17); // the next record's beat 1
+    music.wait(off, 17);
+    music.tracker.snapDownbeat();
+    music.filterLate = 2;
+    music.wait(16 - off, 17);
+    music.call(17);
+    music.play(into, 17);
+    const std::uint64_t locks = music.tracker.state().locksEarned;
+    for (int i = 0; i < 6; ++i) { // not so many that they are taken for the beat
+        music.wait(16, 17);
+        music.call(17, true);
+        music.play(1, 17);
+    }
+    REQUIRE(music.tracker.state().locksEarned > locks);
+    music.play(8, 17);
+    REQUIRE(music.tracker.state().bpm == Approx(bpmOf(17)).epsilon(0.03));
+    music.heard.clear();
+    music.play(16, 17);
+    CHECK(downbeatsOf(music) == std::vector<int>{1});
+}
+
+TEST_CASE("a passage in half time gives the operator's bar back as it was",
+          "[tracking][tempo][bar]") {
+    // On the music's 2 and 4 the count is odd, and the half that does not divide was lost.
+    const int into = GENERATE(4, 5, 6, 7);
+    const int halves = GENERATE(2, 3, 5, 8);
+    INFO("half time from " << into << " beats after the press, for " << halves);
+    Music music;
+    music.play(41);
+    music.tracker.snapDownbeat();
+    music.filterLate = 2;
+    music.play(into);
+    for (int i = 0; i < halves; ++i) {
+        music.wait(45, 46);
+        ++music.beat;
+        music.call(46);
+    }
+    music.play(8);
+    music.heard.clear();
+    music.play(16);
     CHECK(downbeatsOf(music) == std::vector<int>{1});
 }
 

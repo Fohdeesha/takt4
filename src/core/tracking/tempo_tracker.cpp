@@ -144,6 +144,7 @@ void TempoTracker::reset() noexcept {
     octaveShift_ = 0;
     shiftFromTap_ = false;
     tempoLetGo_ = 0.0;
+    tempoLetGoFolded_ = 0.0;
     operatorDivided_ = false;
     beatOctave_ = 0;
     beatOctaveCandidate_ = 0;
@@ -309,18 +310,23 @@ void TempoTracker::forgetBar() noexcept {
 TempoTracker::Gap TempoTracker::calledGap() const noexcept {
     const double gap = static_cast<double>(framesSinceCalled_);
     const double period = calledPeriodFrames();
+    if (!(period > 0.0)) {
+        return {};
+    }
     // At least one: the filter has just called a beat, however soon after the last.
-    const std::uint64_t byPeriod =
-        period > 0.0 ? static_cast<std::uint64_t>(std::max(1LL, std::llround(gap / period))) : 1;
-    if (!(beatGap_ > 0.0)) {
+    const auto byPeriod = static_cast<std::uint64_t>(std::max(1LL, std::llround(gap / period)));
+    // **By the cloud's period, unless the last beat was an octave of it.** One gap says little by
+    // itself: a beat called late, and the three beats after it were counted as two of those.
+    const double octave = beatGap_ > 0.0 ? std::round(std::log2(beatGap_ / period)) : 0.0;
+    const double unit = period * std::exp2(octave);
+    if (octave == 0.0 || std::abs(beatGap_ - unit) > 0.15 * unit) {
         return {.steps = byPeriod};
     }
-    // **Counted in the last gap that was one beat, when it is a whole number of those**, whatever
-    // tempo the cloud has moved to since: a cloud that goes to double time under beats that stay
-    // where they are made two of each until the octave had been learnt, and the operator's bar went
-    // round twice as fast.
-    const double times = std::round(gap / beatGap_);
-    if (times >= 1.0 && std::abs(gap - times * beatGap_) <= 0.25 * beatGap_) {
+    // **Then counted in those, when it is a whole number of them**: a cloud that goes to double
+    // time under beats that stay where they are made two of each until the octave had been learnt,
+    // and the operator's bar went round twice as fast.
+    const double times = std::round(gap / unit);
+    if (times >= 1.0 && std::abs(gap - times * unit) <= 0.25 * unit) {
         const auto count = static_cast<std::uint64_t>(times);
         // Several twice running, and the cloud says each was one: the beat is longer now.
         if (count > 1 && lastGapPassed_ && byPeriod == 1) {
@@ -329,32 +335,74 @@ TempoTracker::Gap TempoTracker::calledGap() const noexcept {
         return {.steps = count};
     }
     // Or a whole number of these to one of those, and the cloud says so: it is shorter now.
-    if (byPeriod == 1 && std::abs(gap - period) <= 0.25 * period) {
-        const double parts = std::round(beatGap_ / gap);
-        if (parts >= 2.0 && std::abs(beatGap_ - parts * gap) <= 0.25 * gap) {
-            return {.steps = 1, .shorter = static_cast<std::uint64_t>(parts)};
-        }
+    if (octave > 0.0 && byPeriod == 1 && std::abs(gap - period) <= 0.25 * period) {
+        return {.steps = 1, .shorter = static_cast<std::uint64_t>(std::exp2(octave))};
     }
     return {.steps = byPeriod};
 }
 
-void TempoTracker::placeBar(std::uint64_t place, std::uint64_t named) noexcept {
+void TempoTracker::placeBar(std::uint64_t place, std::uint64_t named,
+                            std::uint64_t between) noexcept {
     operatorBar_ = true;
     operatorPlace_ = place;
+    operatorHalved_ = 1;
+    operatorLeft_ = 0;
     operatorMeter_ = state_.beatsPerBar;
     operatorBarsPassed_ = 0;
     framesSinceNamed_ = named;
     publishedSincePress_ = 0;
     pressedRate_ = 0.0;
+    steadyGap_ = 0.0;
+    countHolds_ = static_cast<double>(between) <= 0.3 * calledPeriodFrames();
+}
+
+void TempoTracker::countOperatorBeat(std::uint64_t bar) noexcept {
+    // The operator's bar goes on in the music's own time: by how many beats have gone by, so one
+    // the filter lets pass in a quiet bar does not move it. **Counted on from the beat they named
+    // and never cut down to a bar**: with 3 or 4 beats to the bar allowed, a few beats read in
+    // three took their share off the count, and the bar was the wrong one from there to the next
+    // press.
+    //
+    // Into the filter's beats as they are now, first, when they have become twice as long or half:
+    // a BPM window moved, a decoder gone to double time. What does not divide is kept, for when
+    // they turn back: half time on the music's 2 and 4 is an odd count.
+    const Gap gap = calledGap();
+    if (gap.longer > 1) {
+        operatorLeft_ = operatorPlace_ % gap.longer;
+        operatorHalved_ = gap.longer;
+        operatorPlace_ /= gap.longer;
+    } else if (gap.shorter > 1) {
+        operatorPlace_ =
+            operatorPlace_ * gap.shorter + (gap.shorter == operatorHalved_ ? operatorLeft_ : 0);
+        operatorHalved_ = 1;
+        operatorLeft_ = 0;
+    }
+    const std::uint64_t was = operatorPlace_;
+    operatorPlace_ += gap.steps;
+    if (bar > 0 && operatorPlace_ / bar > was / bar) {
+        // A beat 1 called is counted as it is sent (`advanceBar`); one let pass, here.
+        operatorBarsPassed_ +=
+            operatorPlace_ / bar - was / bar - (operatorPlace_ % bar == 0 ? 1 : 0);
+    }
+    // And whether the beats have gone on at one pace since the press, a tempo being ridden
+    // included, or jumped to another: see `recountBar`.
+    const double frames = static_cast<double>(framesSinceCalled_);
+    if (!(steadyGap_ > 0.0)) {
+        steadyGap_ = frames;
+        return;
+    }
+    const double each = frames / std::max(1.0, std::round(frames / steadyGap_));
+    countHolds_ = countHolds_ && std::abs(each - steadyGap_) <= 0.15 * steadyGap_;
+    steadyGap_ += 0.25 * (each - steadyGap_);
 }
 
 void TempoTracker::recountBar() noexcept {
     const std::size_t count = beatFrames_.size();
-    if (snapPending_ || count < 3) {
+    if (snapPending_ || countHolds_ || count < 3) {
         return; // a press not yet landed is counted from where it does
     }
     // The closer two of the last three beats, one being let pass now and then; and the cloud's
-    // tempo, which is finer than a frame, when it is that spacing or an octave of it.
+    // tempo, which is finer than a frame, when it is that spacing or an octave under it.
     const double gap =
         static_cast<double>(std::min(beatFrames_[count - 1] - beatFrames_[count - 2],
                                      beatFrames_[count - 2] - beatFrames_[count - 3]));
@@ -362,8 +410,11 @@ void TempoTracker::recountBar() noexcept {
         return;
     }
     const double period = 60.0 / (state_.calledBpm * secondsPerFrame_);
-    const double fine = period * std::exp2(std::round(std::log2(gap / period)));
-    const double spacing = std::abs(gap - fine) <= 0.15 * fine ? fine : gap;
+    // More than one of its beats both times: every other one let pass.
+    const bool passing = gap > 1.5 * period;
+    const double fine =
+        passing ? period : period * std::exp2(std::min(0.0, std::round(std::log2(gap / period))));
+    const double spacing = passing || std::abs(gap - fine) <= 0.25 * fine ? fine : gap;
     const auto beatsSince = [&](std::uint64_t frames) {
         return (static_cast<double>(frames) - static_cast<double>(framesSinceCalled_)) / spacing;
     };
@@ -375,7 +426,12 @@ void TempoTracker::recountBar() noexcept {
         std::abs(named - std::round(named)) <= 0.25 && std::abs(named - pressed) <= 0.5;
     operatorPlace_ =
         static_cast<std::uint64_t>(std::max(0.0, std::round(onBeat ? named : pressed)));
+    operatorHalved_ = 1;
+    operatorLeft_ = 0;
     operatorBarsPassed_ = 0;
+    // And what comes after it is counted in the same.
+    beatGap_ = spacing;
+    lastGapPassed_ = passing;
 }
 
 bool TempoTracker::onPublishedGrid(const TrackedFrame& frame) noexcept {
@@ -782,9 +838,11 @@ void TempoTracker::dropExcludedLock() noexcept {
     beatFrames_.clear();
     // The tempo the moved window leaves: a lock taken at it again is this record still,
     // one taken somewhere else is the next (see `tempoLetGo_`). Where the decoder does the
-    // folding that is what it will come back with, and not the number it has now: that made the
-    // same record the next one, and its bar and its ÷2 were dropped.
-    tempoLetGo_ = fold(state_.calledBpm);
+    // folding there are two of them: the number it has now, which it most often locks on again
+    // first, and what the window makes of it. Taken for the next record on either, the same one
+    // lost its bar and its ÷2.
+    tempoLetGo_ = lockedBpm_;
+    tempoLetGoFolded_ = fold(state_.calledBpm);
 }
 
 double TempoTracker::fold(double bpm) const noexcept {
@@ -881,6 +939,7 @@ void TempoTracker::movePublishedOctave(std::int64_t moved) noexcept {
     // ÷2 pressed in the moment after PIN came off made the same record look like the next one,
     // and the lock that came back threw the ÷2 away.
     tempoLetGo_ = applyShift(tempoLetGo_, moved);
+    tempoLetGoFolded_ = applyShift(tempoLetGoFolded_, moved);
     state_.bpm = applyShift(state_.bpm, moved);
     // And the grid with it, on the press rather than on the next frame: a reader of the
     // state between the two would otherwise see the number halved and the divisor not. The
@@ -1018,7 +1077,8 @@ void TempoTracker::snapDownbeat() noexcept {
     // A beat a ÷2 left out is not one the rig has had as anything.
     const std::uint64_t since = pointsAtCalled() ? 0 : calledSinceBeat_;
     const bool wasBarStart = state_.beatInBar == 1 && calledSinceBeat_ == since;
-    placeBar(since, pointsAtCalled() ? framesSinceCalled_ : framesSinceBeat_);
+    const std::uint64_t ago = pointsAtCalled() ? framesSinceCalled_ : framesSinceBeat_;
+    placeBar(since, ago, ago);
     state_.beatInBar = 1;
     if (!wasBarStart) {
         // A bar the operator has just declared, which the count above did not make. Had it
@@ -1063,6 +1123,7 @@ void TempoTracker::setLockPinned(bool pinned) noexcept {
     // record, and has its ÷2 or ×2 dropped as any other would (see `tempoLetGo_`).
     if (everLocked_) {
         tempoLetGo_ = lockedBpm_;
+        tempoLetGoFolded_ = 0.0;
     }
     state_.locked = false;
     everLocked_ = false;
@@ -1088,9 +1149,9 @@ void TempoTracker::advanceBar(bool filterCalledDownbeat) noexcept {
         // A press that named a beat still to come: this is it, so the bar starts here. The one
         // that named the beat just gone took effect in snapDownbeat() and left nothing pending.
         snapPending_ = false;
-        placeBar(0, 0);
         // A beat ago at the most: a press in a passage with none waits for the next there is.
         framesSincePress_ = std::min<std::uint64_t>(framesSincePress_, filterIntervalFrames_);
+        placeBar(0, 0, framesSincePress_);
     }
 
     if (operatorBar_) {
@@ -1185,7 +1246,7 @@ void TempoTracker::updateLock(double folded) noexcept {
     // a ÷2 pinned on a drum-and-bass record, released after the mix into house, halved the
     // house record with its beats divided.
     const bool nextRecord =
-        replacing || (!everLocked_ && tempoLetGo_ > 0.0 && !sameTempo(candidate_, tempoLetGo_));
+        replacing || (!everLocked_ && tempoLetGo_ > 0.0 && !isTempoLetGo(candidate_));
     std::size_t needed = lockAfter_;
     if (replacing) {
         // A share of how long the incumbent has held, between the two bounds. Charging the
@@ -1212,13 +1273,12 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
         shiftFromTap_ = false;
     }
     // The operator's own letting go, taken back at the tempo it was: the same record.
-    const bool sameRecord =
-        state_.acquired && tempoLetGo_ > 0.0 &&
-        std::abs(candidate_ - tempoLetGo_) <= options_.sameTempoTolerance * tempoLetGo_;
+    const bool sameRecord = state_.acquired && tempoLetGo_ > 0.0 && isTempoLetGo(candidate_);
     if (!sameRecord) {
         ++state_.locksEarned;
     }
     tempoLetGo_ = 0.0;
+    tempoLetGoFolded_ = 0.0;
     if (replacing) {
         refinedBpm_ = 0.0; // the beat spacing under the old tempo says nothing about this one
         lockHeld_ = 0;     // and this tempo has earned nothing yet either
@@ -1248,7 +1308,7 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
     // beats that earned the lock, kept here, and those since plainly disagree with it, which they
     // can by an octave (`publishGrid`).
     const bool barStands = operatorBarStands();
-    if (barStands && pressIsNews() && (nextRecord || !everLocked_)) {
+    if (barStands && pressIsNews()) {
         recountBar();
     }
     keepLastBeats(options_.lockBeats);
@@ -1269,6 +1329,13 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
     everLocked_ = true;
     lockedBpm_ = candidate_;
     disagreeing_ = 0;
+}
+
+bool TempoTracker::isTempoLetGo(double bpm) const noexcept {
+    const auto near = [&](double was) {
+        return was > 0.0 && std::abs(bpm - was) <= options_.sameTempoTolerance * was;
+    };
+    return near(tempoLetGo_) || near(tempoLetGoFolded_);
 }
 
 bool TempoTracker::operatorBarStands() const noexcept {
@@ -1524,24 +1591,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
     bool emitted = called;
     bool downbeat = frame.emitted == TrackedFrame::Emitted::Downbeat;
     if (called && operatorBar_) {
-        // The operator's bar goes on in the music's own time: by how many beats have gone by, so
-        // one the filter lets pass in a quiet bar does not move it. **Counted on from the beat they
-        // named and never cut down to a bar**: with 3 or 4 beats to the bar allowed, a few beats
-        // read in three took their share off the count, and the bar was the wrong one from there
-        // to the next press.
-        //
-        // Into the filter's beats as they are now, first, when they have become twice as long or
-        // half: a BPM window moved, a decoder gone to double time.
-        const Gap gap = calledGap();
-        operatorPlace_ = operatorPlace_ * gap.shorter / gap.longer;
-        const std::uint64_t was = operatorPlace_;
-        operatorPlace_ += gap.steps;
-        if (const std::uint64_t bar = std::uint64_t{state_.beatsPerBar} * divisor;
-            bar > 0 && operatorPlace_ / bar > was / bar) {
-            // A beat 1 called is counted as it is sent (`advanceBar`); one let pass, here.
-            operatorBarsPassed_ +=
-                operatorPlace_ / bar - was / bar - (operatorPlace_ % bar == 0 ? 1 : 0);
-        }
+        countOperatorBeat(std::uint64_t{state_.beatsPerBar} * divisor);
     }
     if (called && divisor > 1) {
         emitted = onPublishedGrid(frame);

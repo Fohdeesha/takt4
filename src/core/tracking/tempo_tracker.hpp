@@ -891,6 +891,11 @@ private:
     /// out from under it — or zero. The next lock taken at another tempo is the next record,
     /// whose octave shift goes as a replacing lock's does.
     double tempoLetGo_ = 0.0;
+    /// And what a moved window makes of it, which a decoder that folds comes to in the end; zero
+    /// where that is no question.
+    double tempoLetGoFolded_ = 0.0;
+    /// Whether a lock at `bpm` is the record that was let go of.
+    bool isTempoLetGo(double bpm) const noexcept;
     std::uint64_t locksBefore_ = 0; ///< `TempoState::locksEarned` as this frame began
     /// The furthest the manual shift goes either way: two octaves, a quarter or four times the
     /// tracked tempo. Past that it is not an octave preference but a tempo nothing can be
@@ -986,7 +991,17 @@ private:
     std::size_t publishedSincePress_ = 0;
     double pressedRate_ = 0.0;
     /// A bar placed by the operator at `place` beats on from its beat 1, `named` frames ago.
-    void placeBar(std::uint64_t place, std::uint64_t named) noexcept;
+    /// `between`: how far the press was from the beat it named.
+    void placeBar(std::uint64_t place, std::uint64_t named, std::uint64_t between) noexcept;
+    /// One more of the filter's beats on the operator's bar, of `bar` beats.
+    void countOperatorBeat(std::uint64_t bar) noexcept;
+    /// What the last halving of the count could not divide, and by what: see `countOperatorBeat`.
+    std::uint64_t operatorHalved_ = 1;
+    std::uint64_t operatorLeft_ = 0;
+    /// The pace of the beats since the press, and whether they have kept to it and the press was
+    /// near the beat it named: then the count is right as it is (`recountBar`).
+    double steadyGap_ = 0.0;
+    bool countHolds_ = false;
     /// Whether the bar the operator placed is this record's, though the lock is moving: placed
     /// within `kPressIsNews` of it, or on beats that are going on just as they were.
     bool operatorBarStands() const noexcept;
@@ -1001,7 +1016,9 @@ private:
     /// **A bar placed while the beats were still being called at another tempo, counted again by
     /// the time gone by since**, at the spacing of the beats that have just earned the lock.
     /// Counted in the beats that were called, at two thirds of the music's or twice it, beat 1 came
-    /// back on any of the four and stayed there.
+    /// back on any of the four and stayed there. **Not where the beats have kept one pace since the
+    /// press** (`countHolds_`): a tempo ridden down by a DJ has no one spacing to divide the time
+    /// by, and the count is right.
     void recountBar() noexcept;
     /// Its bars whose beat 1 the filter let pass since the last beat sent: bars of the music all
     /// the same, which the next beat sent counts.
