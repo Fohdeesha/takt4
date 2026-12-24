@@ -1014,7 +1014,7 @@ TEST_CASE("what a TEST still had to come does not take the lamp back from the ne
     after.value = takt4::trigger::Value::ofInt(60);
     after.unit = takt4::trigger::DelayUnit::Milliseconds;
     after.delaySeconds = 1.0;
-    first.followUps = {after};
+    first.followUps.push_back(after);
     runner.post(OutputCommand::rules({first, lighting("second", {"lamp"}, Role::Dimmer, 120)}));
     runner.setTracking(true);
     runner.setTracking(false);
