@@ -874,6 +874,10 @@ private:
     void noteTested(std::string_view ruleId);
     /// Whether `ruleId`'s lights are a TEST's, to be let go of.
     bool isTested(std::string_view ruleId) const noexcept;
+    /// The light of `lamps` for `rule`, tested or fired by hand while takt4 is stopped, from any
+    /// other rule's TEST: what is lit there now (`DmxEngine::parkForTest`), and what was still to
+    /// come, which would have taken the lamp back and put it out.
+    void takeFromTests(const trigger::Rule& rule, const dmx::FixtureSet& lamps);
     /// **What a TEST lit for a rule that is not sending, back to parked** `kTestedLightSeconds`
     /// after it has finished — or every such rule's now, with `all`. A rule switched off, muted
     /// or tested with takt4 stopped is never fired again by anything, so the lamp its TEST lit

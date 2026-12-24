@@ -125,8 +125,7 @@ void RuleSink::letGoOfLighting(const std::function<bool(std::string_view)>& stal
     sayUpcomingCues();
 }
 
-void RuleSink::letGoOfFixtures(std::string_view rule, const dmx::FixtureSet& dropped,
-                               double now) {
+void RuleSink::narrowLighting(std::string_view rule, const dmx::FixtureSet& dropped) {
     for (HeldDmx& held : dmxQueue_) {
         if (held.rule == rule) {
             held.fixtures &= ~dropped;
@@ -135,12 +134,16 @@ void RuleSink::letGoOfFixtures(std::string_view rule, const dmx::FixtureSet& dro
     std::erase_if(dmxQueue_, [rule](const HeldDmx& held) {
         return held.rule == rule && held.fixtures.none();
     });
+    sayUpcomingCues();
+}
+
+void RuleSink::letGoOfFixtures(std::string_view rule, const dmx::FixtureSet& dropped, double now) {
+    narrowLighting(rule, dropped);
     transports_.dmx().releaseOn(
         [rule, &dropped](std::string_view owner, std::size_t fixture) {
             return owner == rule && fixture < dropped.size() && dropped.test(fixture);
         },
         now);
-    sayUpcomingCues();
 }
 
 void RuleSink::dropQueuedPresses() noexcept {

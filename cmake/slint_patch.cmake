@@ -1,4 +1,4 @@
-# Slint 1.18.1, patched at configure time: two things a show cannot do without.
+# Slint 1.18.1, patched at configure time: three things a show cannot do without.
 #
 # **The keyboard always has somewhere to go** (internal/core/window.rs). Slint drops the focus from
 # an item that has been scrolled out of sight, hidden or destroyed, and a key pressed with nothing
@@ -16,6 +16,14 @@
 # once, then on the processor, then once a second for as long as it takes.
 # TAKT4_TEST_REFUSED_FRAMES=n refuses the first n frames after a window's first, which is how this is
 # proved with the real window.
+#
+# **A window Windows will not give a name to still opens** (internal/backends/winit/accesskit.rs).
+# What screen readers read a window through hangs a named property on it, and the names of a session
+# are one table of 16,384 that every program shares: on a PC that has been up for weeks it can have
+# next to none left. The refusal was unwrapped — a Rust panic, a second after takt4 was started, one
+# time in four on the PC it was met on. The name is asked for first, until a slot comes free, and
+# kept for the session; without one the window opens unseen by screen readers.
+# TAKT4_TEST_NO_WINDOW_NAMES=1 has it refused, which is how this is proved.
 #
 # In place, because cargo builds from the checkout: each file is taken from the commit
 # cmake/deps.cmake checks, patched, and written only when that is not what is there already, so an
@@ -345,6 +353,89 @@ takt4_patch_slint("a refused resize" [==[
             resized => resized,
         }
     }]==])
+
+takt4_write_slint()
+
+# ---------------------------------------------------------------------------------------
+takt4_open_slint("internal/backends/winit/accesskit.rs")
+
+takt4_patch_slint("the adapter, or none" [==[
+pub struct AccessKitAdapter {
+    inner: accesskit_winit::Adapter,]==] [==[
+pub struct AccessKitAdapter {
+    inner: AdapterOrNone,]==])
+
+takt4_patch_slint("the adapter, made if it can be" [==[
+            inner: accesskit_winit::Adapter::with_event_loop_proxy(
+                active_event_loop,
+                winit_window,
+                proxy,
+            ),]==] [==[
+            inner: AdapterOrNone(window_can_be_named().then(|| {
+                accesskit_winit::Adapter::with_event_loop_proxy(
+                    active_event_loop,
+                    winit_window,
+                    proxy,
+                )
+            })),]==])
+
+takt4_patch_slint("what stands in for the adapter" [==[
+const NODE_ID_INDEX_BITS: u32 = 16;
+]==] [==[
+/// takt4 (cmake/slint_patch.cmake): the adapter, or nothing for a window that could not be named.
+struct AdapterOrNone(Option<accesskit_winit::Adapter>);
+
+impl AdapterOrNone {
+    fn update_if_active(&mut self, updater: impl FnOnce() -> TreeUpdate) {
+        if let Some(adapter) = self.0.as_mut() {
+            adapter.update_if_active(updater);
+        }
+    }
+
+    fn process_event(
+        &mut self,
+        window: &winit::window::Window,
+        event: &winit::event::WindowEvent,
+    ) {
+        if let Some(adapter) = self.0.as_mut() {
+            adapter.process_event(window, event);
+        }
+    }
+}
+
+/// takt4 (cmake/slint_patch.cmake): whether AccessKit's window property has a name to be kept
+/// under. Asked once, and what is got is never given back: a name already in the table is never
+/// refused, to this window or the next.
+#[cfg(windows)]
+fn window_can_be_named() -> bool {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GlobalAddAtomW(name: *const u16) -> u16;
+    }
+    static NAMED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *NAMED.get_or_init(|| {
+        let name: Vec<u16> = "AccessKitAdapter\0".encode_utf16().collect();
+        // A quarter of a second of asking, at five microseconds a time: the longest run of
+        // refusals measured, on a table with some twenty slots left, was 1,774.
+        let named = std::env::var_os("TAKT4_TEST_NO_WINDOW_NAMES").is_none()
+            && (0..50_000).any(|_| unsafe { GlobalAddAtomW(name.as_ptr()) } != 0);
+        if !named {
+            i_slint_core::debug_log!(
+                "takt4: Windows has no room left for the names of windows, so screen readers \
+                 cannot see takt4's; restarting the PC makes room"
+            );
+        }
+        named
+    })
+}
+
+#[cfg(not(windows))]
+fn window_can_be_named() -> bool {
+    true
+}
+
+const NODE_ID_INDEX_BITS: u32 = 16;
+]==])
 
 takt4_write_slint()
 

@@ -319,6 +319,11 @@ TempoTracker::Gap TempoTracker::calledGap() const noexcept {
     // itself: a beat called late, and the three beats after it were counted as two of those.
     const double octave = beatGap_ > 0.0 ? std::round(std::log2(beatGap_ / period)) : 0.0;
     const double unit = period * std::exp2(octave);
+    if (octave == 0.0 && !lastGapPassed_ && std::abs(beatGap_ - period) <= 0.15 * period &&
+        std::abs(gap - 0.5 * period) <= 0.15 * period) {
+        // Half of one, after a whole one: the beats are out of half time before the cloud is.
+        return {.steps = 1, .shorter = 2};
+    }
     if (octave == 0.0 || std::abs(beatGap_ - unit) > 0.15 * unit) {
         return {.steps = byPeriod};
     }
@@ -843,6 +848,7 @@ void TempoTracker::dropExcludedLock() noexcept {
     // lost its bar and its ÷2.
     tempoLetGo_ = lockedBpm_;
     tempoLetGoFolded_ = fold(state_.calledBpm);
+    framesSinceLetGo_ = 0;
 }
 
 double TempoTracker::fold(double bpm) const noexcept {
@@ -1246,7 +1252,8 @@ void TempoTracker::updateLock(double folded) noexcept {
     // a ÷2 pinned on a drum-and-bass record, released after the mix into house, halved the
     // house record with its beats divided.
     const bool nextRecord =
-        replacing || (!everLocked_ && tempoLetGo_ > 0.0 && !isTempoLetGo(candidate_));
+        !isWhatTheWindowMadeOfIt(candidate_) &&
+        (replacing || (!everLocked_ && tempoLetGo_ > 0.0 && !isTempoLetGo(candidate_)));
     std::size_t needed = lockAfter_;
     if (replacing) {
         // A share of how long the incumbent has held, between the two bounds. Charging the
@@ -1273,12 +1280,16 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
         shiftFromTap_ = false;
     }
     // The operator's own letting go, taken back at the tempo it was: the same record.
-    const bool sameRecord = state_.acquired && tempoLetGo_ > 0.0 && isTempoLetGo(candidate_);
+    const bool asTheWindow = isWhatTheWindowMadeOfIt(candidate_);
+    const bool sameRecord =
+        state_.acquired && (asTheWindow || (tempoLetGo_ > 0.0 && isTempoLetGo(candidate_)));
     if (!sameRecord) {
         ++state_.locksEarned;
     }
+    if (asTheWindow || !sameRecord) {
+        tempoLetGoFolded_ = 0.0;
+    }
     tempoLetGo_ = 0.0;
-    tempoLetGoFolded_ = 0.0;
     if (replacing) {
         refinedBpm_ = 0.0; // the beat spacing under the old tempo says nothing about this one
         lockHeld_ = 0;     // and this tempo has earned nothing yet either
@@ -1336,6 +1347,12 @@ bool TempoTracker::isTempoLetGo(double bpm) const noexcept {
         return was > 0.0 && std::abs(bpm - was) <= options_.sameTempoTolerance * was;
     };
     return near(tempoLetGo_) || near(tempoLetGoFolded_);
+}
+
+bool TempoTracker::isWhatTheWindowMadeOfIt(double bpm) const noexcept {
+    return tempoLetGoFolded_ > 0.0 &&
+           static_cast<double>(framesSinceLetGo_) * secondsPerFrame_ <= kWindowSettleSeconds &&
+           std::abs(bpm - tempoLetGoFolded_) <= options_.sameTempoTolerance * tempoLetGoFolded_;
 }
 
 bool TempoTracker::operatorBarStands() const noexcept {
@@ -1442,6 +1459,7 @@ void TempoTracker::setNoSignal(bool noSignal) noexcept {
     // went out at the last one's tempo for its first five to eight locked beats, the one Link
     // snaps to among them.
     refinedBpm_ = 0.0;
+    tempoLetGoFolded_ = 0.0; // nor is what comes next the record a window was moved under
     // Nor is the octave the filter's beats were at against its cloud known any more: that was the
     // stopped record's. It is not simply cleared — the same record coming back calls its beats
     // where it did, and a cleared octave read Moonlake (cloud 200, beats 100) at 200 for eight
@@ -1485,6 +1503,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
     ++framesSinceCalled_;
     ++framesSincePress_;
     ++framesSinceNamed_;
+    ++framesSinceLetGo_;
     if (frame.intervalFrames > 0) {
         filterIntervalFrames_ = frame.intervalFrames;
         // And the decoder's tempo over the beat in progress, for `relockOnBeats`: every frame's
@@ -1616,9 +1635,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
         const std::uint64_t steps = calledGap().steps;
         calledSinceBeat_ += steps;
         lastGapPassed_ = steps > 1;
-        if (steps == 1) {
-            beatGap_ = static_cast<double>(framesSinceCalled_);
-        }
+        beatGap_ = static_cast<double>(framesSinceCalled_) / static_cast<double>(steps);
         framesSinceCalled_ = 0;
         ++beatsCalled_;
         measureContrast(frame, emitted);

@@ -62,7 +62,15 @@ namespace {
 ///
 /// A window property rather than a table: it is per window, the loader cleans it up, and there
 /// is nothing to keep in step when a window opens or closes.
-constexpr const wchar_t* kPreviousProcProp = L"takt4.previousWindowProc";
+///
+/// **By a number, not by a name.** A name takes a slot in a table every program of the session
+/// shares, and on a PC that has been up for weeks Windows may have none to give: the property was
+/// refused, the procedure it was to keep was lost, and the next call took our own for the
+/// window's — a procedure calling itself until the stack ran out, on closing. A number below
+/// 0xC000 is an atom that takes no slot.
+const wchar_t* previousProcProp() noexcept {
+    return reinterpret_cast<const wchar_t*>(ULONG_PTR{0x5434});
+}
 /// The timer that runs inside a modal drag. Arbitrary; only has to be unique per window.
 constexpr UINT_PTR kPumpTimerId = 0x74616B75;
 /// About 30 Hz, which is `WindowController::kRedrawInterval` — the point is that a drag looks
@@ -143,7 +151,7 @@ std::wstring widen(std::string_view text) {
 }
 
 WNDPROC previousProcOf(HWND window) {
-    return reinterpret_cast<WNDPROC>(GetPropW(window, kPreviousProcProp));
+    return reinterpret_cast<WNDPROC>(GetPropW(window, previousProcProp()));
 }
 
 LRESULT CALLBACK dragPumpProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -204,7 +212,7 @@ LRESULT CALLBACK dragPumpProc(HWND window, UINT message, WPARAM wparam, LPARAM l
         // into this module must not outlive the window it was installed on.
         KillTimer(window, kPumpTimerId);
         SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous));
-        RemovePropW(window, kPreviousProcProp);
+        RemovePropW(window, previousProcProp());
         break;
     default:
         break;
@@ -314,7 +322,10 @@ void keepPaintingWhileDragged(DragPump pump, void* user) {
         if (previous == nullptr) {
             continue; // it refused; the window keeps whatever procedure it had
         }
-        SetPropW(window, kPreviousProcProp, reinterpret_cast<HANDLE>(previous));
+        if (SetPropW(window, previousProcProp(), reinterpret_cast<HANDLE>(previous)) == 0) {
+            // Nowhere to keep it: the window has its own back, and is asked for again next time.
+            SetWindowLongPtrW(window, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(previous));
+        }
     }
 }
 

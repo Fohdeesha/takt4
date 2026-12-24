@@ -765,9 +765,10 @@ TEST_CASE(
     with.minBpm = 100.0;
     with.maxBpm = 200.0;
     const bool half = GENERATE(true, false);
-    const bool comesRound = GENERATE(false, true);
-    INFO((half ? "halved" : "doubled")
-         << ", the decoder " << (comesRound ? "at the window's tempo" : "where it was"));
+    const int before = GENERATE(0, 12, 40); // the beats it is where it was for
+    const int round = before == 0 ? 40 : GENERATE(0, 40);
+    INFO((half ? "halved" : "doubled") << ", the decoder where it was for " << before
+                                       << " beats, and at the window's tempo for " << round);
     Music music(with);
     music.play(41);
     REQUIRE(music.tracker.state().locked);
@@ -784,18 +785,50 @@ TEST_CASE(
     with.maxBpm = 96.0;
     music.tracker.setOptions(with);
     REQUIRE_FALSE(music.tracker.state().locked);
-    for (int i = 0; i < 40; ++i) {
-        if (comesRound) {
+    music.play(before);
+    const auto playHalf = [&music](int beats) {
+        for (int i = 0; i < beats; ++i) {
             music.wait(45, 46);
             ++music.beat;
             music.call(46);
-        } else {
-            music.play(1);
         }
-    }
+    };
+    playHalf(round);
     CHECK(music.tracker.state().locked);
     CHECK(music.tracker.state().octaveShift == shift);
     CHECK(music.tracker.state().locksEarned == locks);
+    // And a record that comes long after at that tempo is the next one.
+    if (round == 0 && before == 40) {
+        music.play(120);
+        playHalf(40);
+        CHECK(music.tracker.state().octaveShift == 0);
+        CHECK(music.tracker.state().locksEarned == locks + 1);
+    }
+}
+
+TEST_CASE("a DOWNBEAT pressed early in a record whose beats are an octave under its number stays",
+          "[tracking][tempo][bar]") {
+    // Two of the decoder's beats to each of the record's until eight have shown the octave, and
+    // the count was in those: it was not halved when the octave was learnt.
+    const int pressed = GENERATE(1, 2, 3, 4, 5, 6, 7, 8);
+    const std::uint32_t was = GENERATE(24u, 30u, 15u);
+    INFO("on its beat " << pressed << ", after a record at " << bpmOf(was));
+    Music music;
+    music.play(40, was);
+    REQUIRE(music.beat % 4 == 0);
+    const auto play = [&music](int beats) {
+        for (int i = 0; i < beats; ++i) {
+            music.wait(29, 15);
+            music.call(15);
+        }
+    };
+    play(pressed);
+    music.tracker.snapDownbeat();
+    music.filterLate = 2;
+    play(40);
+    music.heard.clear();
+    play(16);
+    CHECK(downbeatsOf(music) == std::vector<int>{(pressed - 1) % 4 + 1});
 }
 
 TEST_CASE("a DOWNBEAT pressed as a DJ rides the tempo down keeps its beat 1",
@@ -897,20 +930,29 @@ TEST_CASE("every other beat let pass as a lock is earned does not move the opera
 TEST_CASE("a passage in half time gives the operator's bar back as it was",
           "[tracking][tempo][bar]") {
     // On the music's 2 and 4 the count is odd, and the half that does not divide was lost.
+    // And whether the decoder's tempo goes with the beats, and how many beats late it comes back.
     const int into = GENERATE(4, 5, 6, 7);
-    const int halves = GENERATE(2, 3, 5, 8);
-    INFO("half time from " << into << " beats after the press, for " << halves);
+    const int halves = GENERATE(2, 3, 5, 8, 12);
+    const bool follows = GENERATE(true, false);
+    const int late = follows ? GENERATE(0, 1, 2) : 0;
+    INFO("half time from " << into << " beats after the press, for " << halves << ", the decoder "
+                           << (follows ? "with it, and back late by " : "where it was ") << late);
     Music music;
     music.play(41);
     music.tracker.snapDownbeat();
     music.filterLate = 2;
     music.play(into);
+    const std::uint32_t cloud = follows ? 46 : 23;
     for (int i = 0; i < halves; ++i) {
-        music.wait(45, 46);
+        music.wait(45, cloud);
         ++music.beat;
+        music.call(cloud);
+    }
+    for (int i = 0; i < late; ++i) {
+        music.wait(22, 46);
         music.call(46);
     }
-    music.play(8);
+    music.play(24);
     music.heard.clear();
     music.play(16);
     CHECK(downbeatsOf(music) == std::vector<int>{1});

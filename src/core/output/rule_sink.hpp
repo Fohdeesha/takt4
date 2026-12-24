@@ -76,9 +76,11 @@ public:
     /// off or deleted. Their effects still held for their moment are dropped, and every channel
     /// one of them drove last goes back to its fixture's parked level (`dmx::DmxEngine::release`).
     void letGoOfLighting(const std::function<bool(std::string_view)>& stale, double now);
-    /// The same for rule `rule`'s lighting on the fixtures in `dropped` alone, which it is aimed
-    /// at no more: its effects still held are narrowed to the rest (and dropped where nothing is
-    /// left), and its channels there go back to parked (`dmx::DmxEngine::releaseOn`).
+    /// The effects of rule `rule` still held for their moment, kept off the fixtures in `dropped`,
+    /// and dropped where that is all of them.
+    void narrowLighting(std::string_view rule, const dmx::FixtureSet& dropped);
+    /// That, for fixtures it is aimed at no more, and its channels there back to parked
+    /// (`dmx::DmxEngine::releaseOn`).
     void letGoOfFixtures(std::string_view rule, const dmx::FixtureSet& dropped, double now);
     /// Whether a lighting message of `rule` is still held for its moment.
     bool holdsLighting(std::string_view rule) const noexcept {

@@ -947,10 +947,16 @@ void DmxEngine::parkUnowned() noexcept {
     composeVirtuals(kPastEveryHold);
 }
 
-void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner,
-                            const std::function<bool(std::string_view)>& tested) {
+void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner, EffectKind kind,
+                            Role aimed, const std::function<bool(std::string_view)>& tested) {
     const std::uint16_t tester = ownerIndex(owner);
+    const bool setsColour = takesColor(kind) || (takesRole(kind) && isEmitter(aimed));
     const auto free = [&](std::uint16_t who) { return who == 0 || tested(owners_[who]); };
+    // Where a dimmer or a colour goes, `who` having left it at `now`.
+    const auto taken = [&](std::uint16_t who, Role part, double now, double parked) {
+        const bool lit = who != 0 && (part == Role::Dimmer || (isEmitter(part) && !setsColour));
+        return lit ? std::max(now, parked) : parked;
+    };
     // A lamp being handed back, or a TEST's own effect. What passes otherwise is nobody's to take.
     const auto gives = [&](const Running& running) {
         return running.passing ? running.payload.kind == EffectKind::Level
@@ -988,27 +994,39 @@ void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner,
                     return !track.isVirtual && track.buffer == found && track.channel == at;
                 })) {
                 writeChannel(static_cast<std::uint32_t>(found), at, kNoChannel,
-                             unitOfByte(parkedAt(fixture, position)));
+                             taken(buffer.owner[at], role, unitOfByte(buffer.levels[at]),
+                                   unitOfByte(parkedAt(fixture, position))));
                 buffer.owner[at] = tester;
             }
         }
         if (!isVirtualFixture) {
             continue;
         }
+        // A lamp whose brightness is its colour: each of the two may be somebody else's.
         Virtual& state = virtuals_[i];
-        if (!std::all_of(state.owner.begin(), state.owner.end(), free) ||
-            !take([i](const Track& track) { return track.isVirtual && track.fixture == i; })) {
+        const auto part = [&](std::uint8_t component) {
+            return free(state.owner[component]) && take([i, component](const Track& track) {
+                       return track.isVirtual && track.fixture == i && track.component == component;
+                   });
+        };
+        const bool white = state.white; // what a dimmer gave it, and goes with the dimmer
+        if (part(kIntensity)) {
+            state.intensity = 1.0;
+            state.white = false;
+            state.owner[kIntensity] = 0;
+        } else if (white) {
             continue;
         }
-        state.intensity = 1.0;
-        state.white = false;
-        state.owner.fill(0);
         for (std::size_t e = 0; e < kEmitters.size(); ++e) {
-            if (const std::uint16_t channel = channelOf(fixture, kEmitters[e]); channel != 0) {
-                state.color[e] = unitOfByte(
-                    parkedAt(fixture, std::size_t{channel} - std::size_t{fixture.address}));
-                state.owner[e + 1] = tester;
+            const auto component = static_cast<std::uint8_t>(e + 1);
+            const std::uint16_t channel = channelOf(fixture, kEmitters[e]);
+            if (channel == 0 || (!white && !part(component))) {
+                continue;
             }
+            state.color[e] = taken(
+                white ? std::uint16_t{0} : state.owner[component], kEmitters[e], state.color[e],
+                unitOfByte(parkedAt(fixture, std::size_t{channel} - std::size_t{fixture.address})));
+            state.owner[component] = tester;
         }
         state.dirty = true;
     }
@@ -1016,31 +1034,16 @@ void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner,
     composeVirtuals(kPastEveryHold);
 }
 
-void DmxEngine::adoptTested(const FixtureSet& fixtures, std::string_view owner,
-                            const std::function<bool(std::string_view)>& tested) {
-    const std::uint16_t adopter = ownerIndex(owner);
-    const auto adopt = [&](std::uint16_t& who) {
-        if (who != 0 && tested(owners_[who])) {
-            who = adopter;
-        }
-    };
+FixtureSet DmxEngine::litBy(const FixtureSet& fixtures, EffectKind kind, Role role) const noexcept {
+    FixtureSet out;
     for (std::size_t i = 0; i < std::min(patch_.size(), kMaxRoutableFixtures); ++i) {
         const Fixture& fixture = patch_[i];
-        const std::size_t found = bufferOf(fixture.universe);
-        if (!fixtures.test(i) || !fixture.enabled || found == static_cast<std::size_t>(-1)) {
-            continue;
-        }
-        for (std::size_t position = 0; position < fixture.channels.size(); ++position) {
-            const std::size_t dmx = std::size_t{fixture.address} + position;
-            if (lights(fixture.channels[position]) && !zoneSwitch(fixture.channels[position]) &&
-                dmx >= 1 && dmx <= kChannelsPerUniverse) {
-                adopt(buffers_[found].owner[dmx - 1]);
-            }
-        }
-        if (i < virtuals_.size() && virtuals_[i].active) {
-            std::for_each(virtuals_[i].owner.begin(), virtuals_[i].owner.end(), adopt);
-        }
+        const bool colour = emits(fixture) || has(fixture, Role::Cyan) ||
+                            has(fixture, Role::Magenta) || has(fixture, Role::Yellow);
+        const bool level = takesRole(kind) && (role == Role::Dimmer || isEmitter(role));
+        out.set(i, fixtures.test(i) && (takesColor(kind) ? colour : level && aims(fixture, role)));
     }
+    return out;
 }
 
 void DmxEngine::reset() {

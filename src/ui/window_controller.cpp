@@ -6495,7 +6495,9 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
                    ", or for mono";
             return Verdict::Refused;
         }
-        if (quietStart_ && startWhenFound_ && wantMono == mono_ && first == channel_) {
+        // The pair an even input is in, for one that was picked alone before stereo was.
+        const int opening = mono_ ? channel_ : channel_ - channel_ % 2;
+        if (quietStart_ && startWhenFound_ && wantMono == mono_ && first == opening) {
             // Being opened now: see `Kind::Device`.
             note = "input " + std::to_string(first + 1) + (mono_ ? ", mono" : " and the next");
             return Verdict::Done;

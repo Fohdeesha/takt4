@@ -892,8 +892,11 @@ private:
     /// whose octave shift goes as a replacing lock's does.
     double tempoLetGo_ = 0.0;
     /// And what a moved window makes of it, which a decoder that folds comes to in the end; zero
-    /// where that is no question.
+    /// where that is no question. **Kept through a lock at the old tempo**, which such a decoder
+    /// takes again first: a lock at this one within a minute of the move is that record still.
     double tempoLetGoFolded_ = 0.0;
+    std::uint64_t framesSinceLetGo_ = 0;
+    bool isWhatTheWindowMadeOfIt(double bpm) const noexcept;
     /// Whether a lock at `bpm` is the record that was let go of.
     bool isTempoLetGo(double bpm) const noexcept;
     std::uint64_t locksBefore_ = 0; ///< `TempoState::locksEarned` as this frame began
@@ -1084,6 +1087,10 @@ private:
     std::size_t beatIntervalCount_ = 0;
     /// Frames since the lock was last held, for `kRelockWaitSeconds`.
     std::size_t unlockedFrames_ = 0;
+    /// How long after the BPM window has been moved a lock at the tempo the window makes of the
+    /// record is still that record: a decoder that folds is there within the half minute if it is
+    /// going to be, and a set's next record is not in yet.
+    static constexpr double kWindowSettleSeconds = 60.0;
     /// The median of the last beat's intervals, in frames, on the cloud's octave; zero before
     /// one has been measured. Also what `beatsShowOctave` measures the filter's beats against.
     double decoderBeatPeriod_ = 0.0;

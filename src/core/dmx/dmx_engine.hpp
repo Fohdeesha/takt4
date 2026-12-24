@@ -216,15 +216,21 @@ public:
     /// one another rule still pointed somewhere, stayed lit.
     ///
     /// The last rule tested on a lamp has it: what another TEST lit there (`tested` says whose
-    /// those are) is taken, still moving or on its way out. Not what anything else holds: a look
-    /// MANUAL put up, a channel's TEST, an IDENTIFY. Never a shutter: a TEST of a laser's pattern
-    /// does not open its beam.
-    void parkForTest(const FixtureSet& fixtures, std::string_view owner,
-                     const std::function<bool(std::string_view)>& tested);
-    /// The dimmers and colours that TESTs have lit on the fixtures in `fixtures`, `owner`'s from
-    /// here: MANUAL fired it over a TEST, and the end of that TEST is not the end of its look.
-    void adoptTested(const FixtureSet& fixtures, std::string_view owner,
-                     const std::function<bool(std::string_view)>& tested);
+    /// those are) is taken, still moving or on its way out — and **left as bright as it was, where
+    /// that is brighter than it is parked**: most lamps are parked at nothing, and a dimmer tested
+    /// after a colour came up over none. Not its colours, for an effect that sets one itself.
+    /// Not what anything else holds: a look MANUAL put up, a channel's TEST, an IDENTIFY. Never a
+    /// shutter: a TEST of a laser's pattern does not open its beam.
+    ///
+    /// And for a look MANUAL puts up over a TEST, on the lamps it lights (`litBy`): the end of the
+    /// TEST is not the end of that.
+    /// `kind` and `aimed` are the effect's that is coming, and its role's.
+    void parkForTest(const FixtureSet& fixtures, std::string_view owner, EffectKind kind,
+                     Role aimed, const std::function<bool(std::string_view)>& tested);
+
+    /// Those of `fixtures` whose light an effect of `kind`, aimed at `role` if it is one that is,
+    /// has a say in: a colour on a lamp that mixes one, a level on a dimmer or an emitter.
+    FixtureSet litBy(const FixtureSet& fixtures, EffectKind kind, Role role) const noexcept;
 
     /// Every level back to its fixture's parked value, and every effect stopped. **Only the
     /// tests call it**, to start a case from the rig as patched: a preset load goes through

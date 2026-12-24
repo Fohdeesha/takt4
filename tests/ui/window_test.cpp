@@ -15336,6 +15336,8 @@ TEST_CASE("a show controller asking for the input takt4 is opening gets that one
     saved.machine.deviceName = motuAt(0).name;
     saved.machine.hostApiName = motuAt(0).hostApiName;
     saved.machine.startListening = true;
+    // Inputs 1 and 2 either way: 1 is 2 picked alone, and then stereo.
+    saved.machine.channel = GENERATE(0, 1);
     const auto made = std::make_unique<WindowController>(tracker, saved);
     WindowController& controller = *made;
     listenForRemote(controller);

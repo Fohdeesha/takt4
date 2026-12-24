@@ -27,9 +27,9 @@ namespace {
 
 constexpr int kWentOn = 42;
 
-/// This binary again, running the hidden case below with a real window, and refusing the first
-/// `refused` frames after the first one. Its exit code, with what it printed left in `log`.
-DWORD runWindow(int refused, const std::filesystem::path& log) {
+/// This binary again, running the hidden case below with a real window, and with `variable` set to
+/// `value` for it. Its exit code, with what it printed left in `log`.
+DWORD runWindow(const char* variable, const std::string& value, const std::filesystem::path& log) {
     wchar_t self[MAX_PATH] = {};
     REQUIRE(GetModuleFileNameW(nullptr, self, MAX_PATH) > 0);
     std::wstring command = L"\"" + std::wstring(self) + L"\" \"refused frame child\"";
@@ -38,7 +38,7 @@ DWORD runWindow(int refused, const std::filesystem::path& log) {
                                    CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
     REQUIRE(out != INVALID_HANDLE_VALUE);
     SetEnvironmentVariableA(takt4::tests::kRealWindowVariable, "1");
-    SetEnvironmentVariableA("TAKT4_TEST_REFUSED_FRAMES", std::to_string(refused).c_str());
+    SetEnvironmentVariableA(variable, value.c_str());
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     startup.dwFlags = STARTF_USESTDHANDLES;
@@ -48,7 +48,7 @@ DWORD runWindow(int refused, const std::filesystem::path& log) {
     const BOOL started = CreateProcessW(nullptr, command.data(), nullptr, nullptr, TRUE,
                                         CREATE_NO_WINDOW, nullptr, nullptr, &startup, &child);
     SetEnvironmentVariableA(takt4::tests::kRealWindowVariable, nullptr);
-    SetEnvironmentVariableA("TAKT4_TEST_REFUSED_FRAMES", nullptr);
+    SetEnvironmentVariableA(variable, nullptr);
     CloseHandle(out);
     REQUIRE(started != 0);
     const DWORD waited = WaitForSingleObject(child.hProcess, 30000);
@@ -61,6 +61,11 @@ DWORD runWindow(int refused, const std::filesystem::path& log) {
     CloseHandle(child.hProcess);
     REQUIRE(waited == WAIT_OBJECT_0);
     return code;
+}
+
+std::string textOf(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
 
 } // namespace
@@ -91,16 +96,29 @@ TEST_CASE("a frame the display refuses is drawn again, and takt4 goes on", "[ui]
     INFO(refused << " frames refused");
     const takt4::test::TempDir dir;
     const std::filesystem::path log = dir.path() / "out.txt";
-    const DWORD code = runWindow(refused, log);
-    std::ifstream in(log, std::ios::binary);
-    const std::string said((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    in.close();
+    // The first frames after the first one.
+    const DWORD code = runWindow("TAKT4_TEST_REFUSED_FRAMES", std::to_string(refused), log);
+    const std::string said = textOf(log);
     INFO(said);
     CHECK(code == kWentOn);
     // Drawn again on a surface of its own kind the first time, and on the processor after that.
     CHECK((said.find("the display refused a frame") != std::string::npos) == (refused > 0));
     CHECK((said.find("drawing again") != std::string::npos) == (refused > 0));
     CHECK((said.find("new software surface") != std::string::npos) == (refused > 1));
+}
+
+TEST_CASE("a window Windows has no name left for still opens, unseen by screen readers",
+          "[ui][hardware]") {
+    // The names of windows' properties are one table for every program of the session. On a PC up
+    // for weeks it can be full, and takt4 died as it opened: what screen readers read a window
+    // through unwrapped the refusal.
+    const takt4::test::TempDir dir;
+    const std::filesystem::path log = dir.path() / "out.txt";
+    const DWORD code = runWindow("TAKT4_TEST_NO_WINDOW_NAMES", "1", log);
+    const std::string said = textOf(log);
+    INFO(said);
+    CHECK(code == kWentOn);
+    CHECK(said.find("no room left for the names of windows") != std::string::npos);
 }
 
 #endif

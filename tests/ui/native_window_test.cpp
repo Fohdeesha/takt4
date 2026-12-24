@@ -247,6 +247,49 @@ TEST_CASE("something plugged in or pulled out is passed on, and nothing else the
     DestroyWindow(window);
 }
 
+TEST_CASE("taking a window over asks Windows for no name, and is done once", "[ui]") {
+    // The window's own procedure was kept in a property with a name, and a name is a slot in a
+    // table the whole session shares. With none left the property was refused, the next redraw
+    // took ours for the window's own, and closing it was a procedure calling itself.
+    WNDCLASSW kind{};
+    static int reached = 0;
+    reached = 0;
+    kind.lpfnWndProc = [](HWND window, UINT message, WPARAM wparam, LPARAM lparam) -> LRESULT {
+        reached += message == WM_APP ? 1 : 0;
+        return DefWindowProcW(window, message, wparam, lparam);
+    };
+    kind.hInstance = GetModuleHandleW(nullptr);
+    kind.lpszClassName = L"takt4.test.names";
+    (void)RegisterClassW(&kind);
+    const HWND window = CreateWindowExW(0, kind.lpszClassName, L"names test", WS_OVERLAPPEDWINDOW,
+                                        0, 0, 100, 100, nullptr, nullptr, kind.hInstance, nullptr);
+    REQUIRE(window != nullptr);
+    const auto names = [window] {
+        std::wstring out;
+        EnumPropsExW(
+            window,
+            [](HWND, LPWSTR name, HANDLE, ULONG_PTR to) -> BOOL {
+                if (!IS_INTRESOURCE(name)) {
+                    *reinterpret_cast<std::wstring*>(to) += std::wstring(name) + L" ";
+                }
+                return TRUE;
+            },
+            reinterpret_cast<LPARAM>(&out));
+        return out;
+    };
+    const auto own = GetWindowLongPtrW(window, GWLP_WNDPROC);
+    takt4::ui::keepPaintingWhileDragged(nullptr, nullptr);
+    const auto taken = GetWindowLongPtrW(window, GWLP_WNDPROC);
+    CHECK(taken != own);
+    CHECK(names().find(L"takt4") == std::wstring::npos);
+    // Every redraw asks again, and the window's own still hears everything, once.
+    takt4::ui::keepPaintingWhileDragged(nullptr, nullptr);
+    CHECK(GetWindowLongPtrW(window, GWLP_WNDPROC) == taken);
+    SendMessageW(window, WM_APP, 0, 0);
+    CHECK(reached == 1);
+    DestroyWindow(window);
+}
+
 TEST_CASE("Windows is asked to stay awake, screen and all, and let go of", "[ui]") {
     // What the call before asked for is what this one answers with.
     takt4::ui::keepAwake(true);
