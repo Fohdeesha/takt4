@@ -208,15 +208,23 @@ public:
     /// again. A channel an effect is moving is left to it.
     void parkUnowned() noexcept;
 
-    /// **The dimmers and colours of the fixtures in `fixtures` back where they are parked**, where
-    /// no rule holds them: what a TEST pressed while takt4 is stopped needs first. `blackout` took
-    /// them to zero with the rest, and a dimmer rule's TEST then raised the dimmer over no colour,
-    /// and a colour rule's set a colour under no dimmer. **They are `owner`'s, the rule being
-    /// tested, as if it had lit them**, so letting go of its lights lets go of these: nobody's, a
-    /// lamp the rule cannot reach at all, or one another rule still pointed somewhere, stayed lit.
-    /// The last rule tested on a lamp has it. Never a shutter: a TEST of a laser's pattern does not
-    /// open its beam.
-    void parkForTest(const FixtureSet& fixtures, std::string_view owner);
+    /// **The dimmers and colours of the fixtures in `fixtures` back where they are parked**, for a
+    /// TEST pressed while takt4 is stopped: `blackout` took them to zero with the rest, and a
+    /// dimmer rule's TEST then raised the dimmer over no colour, and a colour rule's set a colour
+    /// under no dimmer. **They are `owner`'s, the rule being tested, as if it had lit them**, so
+    /// letting go of its lights lets go of these: nobody's, a lamp the rule cannot reach at all, or
+    /// one another rule still pointed somewhere, stayed lit.
+    ///
+    /// The last rule tested on a lamp has it: what another TEST lit there (`tested` says whose
+    /// those are) is taken, still moving or on its way out. Not what anything else holds: a look
+    /// MANUAL put up, a channel's TEST, an IDENTIFY. Never a shutter: a TEST of a laser's pattern
+    /// does not open its beam.
+    void parkForTest(const FixtureSet& fixtures, std::string_view owner,
+                     const std::function<bool(std::string_view)>& tested);
+    /// The dimmers and colours that TESTs have lit on the fixtures in `fixtures`, `owner`'s from
+    /// here: MANUAL fired it over a TEST, and the end of that TEST is not the end of its look.
+    void adoptTested(const FixtureSet& fixtures, std::string_view owner,
+                     const std::function<bool(std::string_view)>& tested);
 
     /// Every level back to its fixture's parked value, and every effect stopped. **Only the
     /// tests call it**, to start a case from the rig as patched: a preset load goes through
@@ -377,9 +385,6 @@ private:
         /// And whose each one it found shut already was, 0 for nobody's: `parkShutters` gives it
         /// back. Not left in `owner`, or that rule muted under PANIC opened the laser.
         std::array<std::uint16_t, kChannelsPerUniverse> shutBy{};
-        /// The channels lit by `parkForTest` and not by an effect since: another TEST may take
-        /// them.
-        ChannelSet lent;
         std::uint64_t revision = 0;
     };
 
@@ -408,8 +413,6 @@ private:
         /// Who drove the intensity (0) and each colour (1 + its `kEmitters` index) last, as
         /// `Buffer::owner` does a channel.
         std::array<std::uint16_t, kEmitters.size() + 1> owner{};
-        /// Whether its colour is `parkForTest`'s, as `Buffer::lent` is for a channel.
-        bool lent = false;
         /// Each emitter's channels, 0-based in the fixture's universe, every cell's in order —
         /// laid out with the patch (`layOut`). Found again with `channelOf` on every round, a pixel
         /// bar cost cells × channels each time it was written: a square of its size, a thousand

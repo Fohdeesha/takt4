@@ -15356,24 +15356,68 @@ TEST_CASE("a show controller asking for the input takt4 is opening gets that one
         ask(controller, showController,
             numbered("/takt4/ctl/audio/device", {motuAt(0).hostApiName, motuAt(0).name}, 1)));
     CHECK(device.verdict == "ok");
+    // And its channel, the one there is.
+    takt4::output::OscMessage channel("/takt4/ctl/audio/channel");
+    channel.addInt(1);
+    channel.addInt(controller.window().get_input_mono() ? 1 : 0);
+    channel.addInt(11);
+    CHECK(replyIn(ask(controller, showController, channel)).verdict == "ok");
     CHECK(controller.startWaiting()); // the open is still wanted
-    REQUIRE(showController.send(controller.oscControlPort(),
-                                numbered("/takt4/ctl/audio/start", {}, 2).packet()));
-    severalRedraws(controller);
+    const auto answered = [&] {
+        std::vector<takt4::testing::OscMsg> answer;
+        waitUntil(controller, [&] {
+            if (showController.ready(0)) {
+                answer = takt4::testing::oscMessagesIn(showController.receive());
+            }
+            return !answer.empty();
+        });
+        return replyIn(answer);
+    };
+    const auto sendStart = [&](std::int32_t seq) {
+        REQUIRE(showController.send(controller.oscControlPort(),
+                                    numbered("/takt4/ctl/audio/start", {}, seq).packet()));
+        severalRedraws(controller);
+    };
+    sendStart(2);
+    if (GENERATE(false, true)) {
+        // STOP was "busy", and takt4 started after it.
+        REQUIRE(showController.send(controller.oscControlPort(),
+                                    numbered("/takt4/ctl/audio/stop", {}, 3).packet()));
+        const Reply over = answered();
+        CHECK(over.seq == 2);
+        CHECK(over.verdict == "refused");
+        CHECK(over.note == "stopped before the input was open");
+        const Reply stopped = answered();
+        CHECK(stopped.seq == 3);
+        CHECK(stopped.verdict == "ok");
+        CHECK_FALSE(controller.startWaiting());
+        release = true;
+        waitUntil(controller, [&] { return !controller.window().get_run_busy(); });
+        CHECK_FALSE(controller.wantsRunning());
+        tracker.setAudioJobHook({});
+        return;
+    }
     release = true;
-    std::vector<takt4::testing::OscMsg> answer;
-    waitUntil(controller, [&] {
-        if (showController.ready(0)) {
-            answer = takt4::testing::oscMessagesIn(showController.receive());
-        }
-        return !answer.empty();
-    });
     // The sandbox opens nothing, so it is told why, and not that takt4 was busy.
-    const Reply start = replyIn(answer);
+    const Reply start = answered();
     INFO(start.note);
     CHECK(start.seq == 2);
     CHECK(start.note.find("Cannot open MOTU Pro Audio") == 0);
     CHECK(opens == 1);
+    SECTION("and told why again, though the next try fails as the first did") {
+        release = false;
+        waitUntil(controller, [&] { return !controller.window().get_run_busy(); });
+        controller.showNotice("quiet");
+        controller.lookForMissingInput(100.0);
+        controller.lookForMissingInput(140.0);
+        REQUIRE(waitFor([&] { return opens == 2; }));
+        sendStart(4);
+        release = true;
+        const Reply again = answered();
+        INFO(again.note);
+        CHECK(again.seq == 4);
+        CHECK(again.note.find("Cannot open MOTU Pro Audio") == 0);
+    }
     SECTION("another input is another matter") {
         release = false;
         waitUntil(controller, [&] { return !controller.window().get_run_busy(); });

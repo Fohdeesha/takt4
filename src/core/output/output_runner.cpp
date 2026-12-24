@@ -658,6 +658,11 @@ void OutputRunner::noteTested(std::string_view ruleId) {
     tested_.push_back(TestedLights{std::string(ruleId), -1.0});
 }
 
+bool OutputRunner::isTested(std::string_view ruleId) const noexcept {
+    return std::any_of(tested_.begin(), tested_.end(),
+                       [ruleId](const TestedLights& one) { return one.ruleId == ruleId; });
+}
+
 void OutputRunner::letGoOfTested(double now, bool all) {
     if (tested_.empty()) {
         return;
@@ -1363,6 +1368,13 @@ void OutputRunner::apply(const OutputCommand& command) {
             triggers_.manual(contextAt(now), [this](std::string_view id) {
                 // Pressed for the show: what it lit is not the TEST's to let go of any more.
                 std::erase_if(tested_, [id](const TestedLights& one) { return one.ruleId == id; });
+                if (const trigger::Rule* const rule = triggers_.find(id);
+                    rule != nullptr && quiet_ &&
+                    rule->config().sendKind == trigger::Message::Kind::Dmx) {
+                    transports_.dmx().adoptTested(
+                        rule->fixtureMask(), id,
+                        [this](std::string_view other) { return isTested(other); });
+                }
             });
             break;
         case OutputCommand::Kind::Bar: {
@@ -1387,7 +1399,9 @@ void OutputRunner::apply(const OutputCommand& command) {
                                !dmx::takesClip(rule->config().dmx.effect);
             if (parks) {
                 // The lamps as START would have them, or STOP's dark hides what the rule does.
-                transports_.dmx().parkForTest(rule->fixtureMask(), command.ruleId);
+                transports_.dmx().parkForTest(
+                    rule->fixtureMask(), command.ruleId,
+                    [this](std::string_view other) { return isTested(other); });
             }
             if (triggers_.test(command.ruleId, contextAt(now))) {
                 noteTested(command.ruleId);

@@ -872,6 +872,8 @@ private:
     void letGoOfFixtures(std::string_view ruleId, const dmx::FixtureSet& dropped, double now);
     /// `ruleId` has just been tested: remembers its lights, for `letGoOfTested`.
     void noteTested(std::string_view ruleId);
+    /// Whether `ruleId`'s lights are a TEST's, to be let go of.
+    bool isTested(std::string_view ruleId) const noexcept;
     /// **What a TEST lit for a rule that is not sending, back to parked** `kTestedLightSeconds`
     /// after it has finished — or every such rule's now, with `all`. A rule switched off, muted
     /// or tested with takt4 stopped is never fired again by anything, so the lamp its TEST lit

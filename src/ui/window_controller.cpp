@@ -1406,7 +1406,8 @@ void WindowController::pollQuietStart(double now) {
         return;
     }
     if (progress != engine::LiveTracker::Progress::Failed || !wanted || device_ < 0 ||
-        static_cast<std::size_t>(device_) >= devices_.size() || startRefusal_ == error) {
+        static_cast<std::size_t>(device_) >= devices_.size() ||
+        (startRefusal_ == error && !remoteRun_)) { // a START from the network is told every time
         return;
     }
     startRefusal_ = error;
@@ -6341,9 +6342,14 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
     case Kind::Stop: {
         // Switches, never toggles: one already in the state asked for is answered, and done.
         const bool wanted = command.kind == Kind::Start;
-        if (!wanted && !running && !remoteRun_ && (!runPending_ || quietStart_)) {
+        if (!wanted && !running && (quietStart_ || (!runPending_ && !remoteRun_))) {
             // **Nor started later**: a START waiting for its input, or for a look to end, was left
-            // to come minutes after the controller had been told it was stopped.
+            // to come minutes after the controller had been told it was stopped. One of the
+            // controller's own that is waiting with it is over, and told so.
+            if (remoteRun_) {
+                oscControl_.answer(*remoteRun_, false, "stopped before the input was open");
+                remoteRun_.reset();
+            }
             note = startWhenFound_ || startAfterLook_
                        ? "stopped already, and not waiting to start any more"
                        : "stopped already";
@@ -6488,6 +6494,11 @@ WindowController::Verdict WindowController::carryOut(const remote::Command& comm
                    std::to_string(command.number - 1) + " and " + std::to_string(command.number) +
                    ", or for mono";
             return Verdict::Refused;
+        }
+        if (quietStart_ && startWhenFound_ && wantMono == mono_ && first == channel_) {
+            // Being opened now: see `Kind::Device`.
+            note = "input " + std::to_string(first + 1) + (mono_ ? ", mono" : " and the next");
+            return Verdict::Done;
         }
         inputChosen();
         setMono(wantMono);

@@ -620,10 +620,27 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
     all.dmx.fixtures = {"flood", "head"};
     Rule::Config gobo = lighting("gobo", {"head"}, Role::Gobo, 40);
     Rule::Config dim = lighting("dim", {"par"}, Role::Dimmer, 180);
-    for (Rule::Config* const rule : {&red, &half, &open, &all, &dim}) {
+    // On the par with no dimmer: a colour, a flash that rests dark, and a long strobe.
+    Rule::Config green = red;
+    green.id = "green";
+    green.dmx.fixtures = {"bare"};
+    green.dmx.color.fixed = takt4::trigger::Value::ofText("#00ff00");
+    Rule::Config flash = lighting("flash", {"bare"}, Role::Dimmer, 255);
+    flash.dmx.effect = EffectKind::Flash;
+    flash.dmx.durationSeconds = 0.2;
+    Rule::Config strobe = flash;
+    strobe.id = "strobe";
+    strobe.dmx.effect = EffectKind::Strobe;
+    strobe.dmx.cycles = 40.0;
+    strobe.dmx.durationSeconds = 4.0;
+    Rule::Config slow = lighting("slow", {"flood"}, Role::Dimmer, 200);
+    slow.dmx.durationSeconds = 2.0;
+    for (Rule::Config* const rule :
+         {&red, &half, &open, &all, &dim, &green, &flash, &strobe, &slow}) {
         rule->trigger = takt4::trigger::Trigger::Bar;
     }
-    runner.post(OutputCommand::rules({red, half, open, all, gobo, dim}));
+    runner.post(
+        OutputCommand::rules({red, half, open, all, gobo, dim, green, flash, strobe, slow}));
     runner.post(OutputCommand::manual()); // the gobo, which STOP leaves where it is, the rule's
     REQUIRE(runner.sync());
     REQUIRE(at(runner, 1) == 200);
@@ -713,16 +730,71 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
         // The first lit it to show its gobo, and the end of that is not the end of the second.
         runner.post(OutputCommand::testRule("gobo"));
         REQUIRE(comesTo(runner, 55, 230, 0.5));
-        rest(1.5);
+        rest(2.5);
         runner.post(OutputCommand::testRule("all"));
         REQUIRE(comesTo(runner, 57, 255, 0.5));
-        rest(2.3); // the first is over, and would have gone out by now
+        rest(1.2); // the first is over, and would have gone out by now
         CHECK(at(runner, 55) == 230);
         CHECK(at(runner, 57) == 255);
         CHECK(comesTo(runner, 55, 0, tested));
         CHECK(comesTo(runner, 57, 0, kHandedBack));
         rest(0.05);
         CHECK(dark(1, 10, 20));
+    }
+    SECTION("a dimmer tested over a colour's TEST, which ends first") {
+        runner.post(OutputCommand::testRule("red"));
+        REQUIRE(comesTo(runner, 12, 0, 0.5));
+        rest(2.5);
+        runner.post(OutputCommand::testRule("dim"));
+        REQUIRE(comesTo(runner, 10, 180, 0.5));
+        CHECK(at(runner, 12) == 255); // on the lamp as it is parked, not as the last TEST left it
+        rest(1.2);                    // the first is over
+        CHECK(at(runner, 10) == 180);
+        CHECK(at(runner, 12) == 255);
+        CHECK(comesTo(runner, 12, 0, tested));
+        CHECK(comesTo(runner, 10, 0, kHandedBack));
+        rest(0.05);
+        CHECK(dark(1, 10, 20));
+    }
+    SECTION("a colour tested after a flash, on a par whose brightness is its colour") {
+        // The flash rests dark, and the par was left at a few per cent, or none, for the whole
+        // TEST.
+        runner.post(OutputCommand::testRule("flash"));
+        REQUIRE(runner.sync());
+        rest(GENERATE(0.4, 3.4)); // over; and on its way back up
+        runner.post(OutputCommand::testRule("green"));
+        CHECK(comesTo(runner, 2, 255, 0.2));
+        rest(1.0);
+        CHECK(at(runner, 2) == 255);
+        CHECK(comesTo(runner, 2, 0, tested));
+        rest(0.6);
+        CHECK(at(runner, 1) == 0);
+        CHECK(at(runner, 2) == 0);
+    }
+    SECTION("a strobe tested twice as a colour's TEST goes out under it") {
+        runner.post(OutputCommand::testRule("green"));
+        REQUIRE(comesTo(runner, 2, 255, 0.5));
+        rest(0.9);
+        runner.post(OutputCommand::testRule("strobe"));
+        rest(2.2);
+        runner.post(OutputCommand::testRule("strobe"));
+        rest(4.0 + 3.0 + kHandedBack);
+        CHECK(at(runner, 1) == 0);
+        CHECK(at(runner, 2) == 0);
+    }
+    SECTION("edited in the middle of a TEST's fade") {
+        // Parked again and nobody's, and the fade went on driving it.
+        runner.post(OutputCommand::testRule("slow"));
+        rest(0.7);
+        std::vector<Fixture> patch = config.patch;
+        patch[3].address = 45;
+        runner.post(OutputCommand::patch(patch));
+        REQUIRE(runner.sync());
+        rest(1.5);
+        CHECK(at(runner, 45) == 200);
+        CHECK(comesTo(runner, 45, 0, tested));
+        rest(0.05);
+        CHECK(at(runner, 45) == 0);
     }
     SECTION("a par with no dimmer, in the colour it is parked in") {
         runner.post(OutputCommand::testRule("half"));
@@ -757,6 +829,49 @@ TEST_CASE("nothing edited or tested while takt4 is stopped is left lit", "[outpu
         CHECK(comesTo(runner, 12, 255, kHandedBack));
         CHECK(comesTo(runner, 21, 200, kHandedBack));
     }
+    runner.stop();
+}
+
+TEST_CASE("a look MANUAL put up while stopped outlives a TEST on the same lamp",
+          "[output][dmx][release]") {
+    // The TEST had parked the lamp's dimmer up, or took it over from the look, and let go of it.
+    Transports::Config config;
+    config.patch = {made("head", 6, 50)}; // its dimmer 55, its strobe 56, its red 57
+    config.patch[0].parked[5] = 230;
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config look = lighting("look", {"head"}, Role::Dimmer, 0);
+    look.dmx.effect = EffectKind::Color;
+    look.dmx.color.kind = takt4::trigger::GeneratorKind::Fixed;
+    look.dmx.color.fixed = takt4::trigger::Value::ofText("#ff0000");
+    Rule::Config strobe = lighting("strobe", {"head"}, Role::Strobe, 90);
+    strobe.trigger = takt4::trigger::Trigger::Bar;
+    runner.post(OutputCommand::rules({look, strobe}));
+    runner.setTracking(false);
+    REQUIRE(runner.sync());
+    REQUIRE(at(runner, 55) == 0);
+    SECTION("the look tested, fired, and then the other tested") {
+        runner.post(OutputCommand::testRule("look"));
+        runner.post(OutputCommand::manual());
+        REQUIRE(comesTo(runner, 57, 255, 0.5));
+        runner.post(OutputCommand::testRule("strobe"));
+    }
+    SECTION("the other tested, and then the look fired") {
+        runner.post(OutputCommand::testRule("strobe"));
+        REQUIRE(comesTo(runner, 55, 230, 0.5));
+        runner.post(OutputCommand::manual());
+    }
+    REQUIRE(comesTo(runner, 56, 90, 0.5));
+    REQUIRE(comesTo(runner, 57, 255, 0.5));
+    CHECK(comesTo(runner, 56, 255, 3.0 + kHandedBack)); // the TEST is over
+    rest(kHandedBack);
+    CHECK(at(runner, 55) == 230);
+    CHECK(at(runner, 57) == 255);
+    runner.post(OutputCommand::ruleMuted("look", true)); // and the look's own end is
+    CHECK(comesTo(runner, 57, 0, kHandedBack));
+    CHECK(comesTo(runner, 55, 0, kHandedBack));
     runner.stop();
 }
 
@@ -841,7 +956,17 @@ TEST_CASE("a crash lets go of the rig as PANIC does, and that is the last thing 
     REQUIRE(comesTo(runner, 1, 255, 1.0));
     REQUIRE(comesTo(runner, 100, 180, 1.0));
     REQUIRE(runner.holds().notes == 1);
-    rest(0.1);
+    // The clock started, or it has nothing to stop: at its next tick, whenever that round comes.
+    const auto started = [&] {
+        return runner.inspect([&clock](const auto&, const Transports&, const auto&) {
+            return std::find(clock->begin(), clock->end(), std::vector<unsigned char>{0xFA}) !=
+                   clock->end();
+        });
+    };
+    for (int i = 0; i < 1000 && !started(); ++i) {
+        rest(0.002);
+    }
+    REQUIRE(started());
 
     const auto asked = std::chrono::steady_clock::now();
     runner.crashing();

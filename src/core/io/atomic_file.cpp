@@ -149,11 +149,17 @@ std::optional<std::string> readFile(const std::filesystem::path& path, std::stri
         return std::nullopt;
     }
     if (!std::filesystem::exists(status)) {
+        // There by one question of the three, and not by the others. A link to a file that is not
+        // there is one that is not, unless it is that file's server.
         std::error_code ignored;
         if (!std::filesystem::is_symlink(std::filesystem::symlink_status(path, ignored))) {
-            problem = "it comes and goes"; // there a moment ago, by one question of the three
+            problem = "it comes and goes";
+        } else if (const std::filesystem::path target =
+                       path.parent_path() / std::filesystem::read_symlink(path, ignored);
+                   !ignored) {
+            (void)serverGone(target, problem, back);
         }
-        return std::nullopt; // a link to a file that is not there is one that is not
+        return std::nullopt;
     }
     if (std::filesystem::is_directory(status)) {
         problem = "it is a folder, not a file";
