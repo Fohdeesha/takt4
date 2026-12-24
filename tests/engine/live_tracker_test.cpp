@@ -724,7 +724,9 @@ TEST_CASE("a stream whose driver does not return from its stop is let go of, and
         SKIP("no input device on this machine");
     }
     INFO(device->hostApiName << " / " << device->name);
-    tracker.setLimits(shortLimits());
+    LiveTracker::Limits limits = shortLimits();
+    limits.open = std::chrono::seconds(10); // it opens, and a slow machine is not what is tested
+    tracker.setLimits(limits);
     std::promise<void> release;
     const std::shared_future<void> released = release.get_future().share();
     std::atomic<bool> holding{false};
