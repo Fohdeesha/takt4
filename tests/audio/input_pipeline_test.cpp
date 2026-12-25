@@ -264,3 +264,44 @@ TEST_CASE("InputPipeline::process() does not touch the heap", "[audio][rt]") {
     CHECK(sink.hops > 0);
     CHECK(pipeline.framesIn() == 60000);
 }
+
+TEST_CASE("InputPipeline scales the picked signal by input gain in dB", "[audio]") {
+    constexpr std::size_t kFrames = 48000;
+    const std::vector<float> block = interfaceBlock(kFrames);
+    const ChannelPicker picker(device(HostApiKind::Wasapi), ChannelSelection::single(kToneChannel));
+
+    const auto runWithGain = [&](double gainDb) {
+        RecordingProcessor recorder;
+        InputPipeline pipeline(picker, kDeviceRate, recorder);
+        pipeline.setGainDb(gainDb);
+        CHECK_THAT(pipeline.gainDb(), WithinAbs(takt4::audio::clampInputGainDb(gainDb), 1e-9));
+        feed(pipeline, block, kChannels, 512);
+        return recorder.hops;
+    };
+
+    const auto unity = runWithGain(0.0);
+    const auto boosted = runWithGain(12.0);
+    const auto cut = runWithGain(-6.0);
+
+    REQUIRE(unity.size() == boosted.size());
+    REQUIRE(unity.size() == cut.size());
+    REQUIRE(unity.size() > 20);
+
+    const std::size_t mid = unity.size() / 2;
+    const double unityRms = hopRms(unity[mid]);
+    const double boostedRms = hopRms(boosted[mid]);
+    const double cutRms = hopRms(cut[mid]);
+
+    CHECK_THAT(boostedRms / unityRms, WithinAbs(std::pow(10.0, 12.0 / 20.0), 1e-3));
+    CHECK_THAT(cutRms / unityRms, WithinAbs(std::pow(10.0, -6.0 / 20.0), 1e-3));
+
+    // Clamped at the ends, and non-finite resets to unity.
+    RecordingProcessor sink;
+    InputPipeline clamped(picker, kDeviceRate, sink);
+    clamped.setGainDb(100.0);
+    CHECK_THAT(clamped.gainDb(), WithinAbs(takt4::audio::kMaxInputGainDb, 1e-9));
+    clamped.setGainDb(-100.0);
+    CHECK_THAT(clamped.gainDb(), WithinAbs(takt4::audio::kMinInputGainDb, 1e-9));
+    clamped.setGainDb(std::numeric_limits<double>::quiet_NaN());
+    CHECK_THAT(clamped.gainDb(), WithinAbs(0.0, 1e-9));
+}

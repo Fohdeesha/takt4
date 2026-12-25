@@ -100,6 +100,7 @@ InputStream::InputStream(const PortAudioSession& /*session*/, const InputDevice&
     bool convertRate = false;
     const auto openAt = [&](double atRate) {
         impl_ = std::make_unique<Impl>(device, picker, atRate, processor);
+        impl_->pipeline.setGainDb(options.inputGainDb);
         PaStreamParameters params;
         detail::setupInputParameters(params, impl_->hostInfo, device, picker.streamChannelCount(),
                                      picker.nativeSelectors(), options.suggestedLatency,
@@ -244,6 +245,14 @@ double InputStream::inputLatencySeconds() const noexcept {
 
 std::size_t InputStream::resamplerDelayFrames() const noexcept {
     return impl_->pipeline.inputDelayFrames();
+}
+
+void InputStream::setGainDb(double db) noexcept {
+    impl_->pipeline.setGainDb(db);
+}
+
+double InputStream::gainDb() const noexcept {
+    return impl_->pipeline.gainDb();
 }
 
 StereoSums InputStream::stereo() const noexcept {

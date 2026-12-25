@@ -848,7 +848,7 @@ TEST_CASE("the wheel moves the body and leaves PANIC where it is", "[ui]") {
     // Tall enough that the first rows are on screen before anything scrolls, and short enough
     // that the body still has to: the inputs sit above the outputs — the timing row, then MIDI
     // and OSC.
-    constexpr int kHeight = 944;
+    constexpr int kHeight = 972;
     // The middle of the "×" at the end of each target row.
     constexpr int kRemoveX = kWidth - 26 - 12;
     // The pinned footer: 10 px of page, the 66 px triggers row, the 51 px status bar.
@@ -9866,6 +9866,7 @@ TEST_CASE("a right-click puts each of the main window's sliders back to a fresh 
         controller.setFoldMax(190.0);
         controller.setFoldMin(100.0);
         controller.setLatencyMs(-30.0);
+        controller.setInputGainDb(12.0);
         controller.setTargetDelay(1, 40.0f);
         settle();
     };
@@ -9873,6 +9874,7 @@ TEST_CASE("a right-click puts each of the main window's sliders back to a fresh 
     REQUIRE(window.get_fold_min() == Catch::Approx(100.0f));
     REQUIRE(window.get_fold_max() == Catch::Approx(190.0f));
     REQUIRE(window.get_latency_ms() == Catch::Approx(-30.0f));
+    REQUIRE(window.get_input_gain_db() == Catch::Approx(12.0f));
     REQUIRE(delay() == Catch::Approx(40.0f));
 
     std::set<std::string> reset;
@@ -9907,6 +9909,15 @@ TEST_CASE("a right-click puts each of the main window's sliders back to a fresh 
                                     " - " + std::to_string(window.get_fold_max()) + where);
                 }
             }
+            if (window.get_input_gain_db() != Catch::Approx(12.0f)) {
+                moved = true;
+                if (window.get_input_gain_db() == Catch::Approx(0.0f).margin(0.01)) {
+                    reset.insert("gain");
+                } else {
+                    wrong.push_back("gain to " + std::to_string(window.get_input_gain_db()) +
+                                    where);
+                }
+            }
             if (delay() != Catch::Approx(40.0f)) {
                 moved = true;
                 if (delay() == 0.0f) {
@@ -9927,8 +9938,41 @@ TEST_CASE("a right-click puts each of the main window's sliders back to a fresh 
     INFO("wrong: " << (wrong.empty() ? std::string("nothing") : wrong.front()) << " ("
                    << wrong.size() << ")");
     CHECK(wrong.empty());
-    CHECK(reset == std::set<std::string>{"delay", "fold", "latency"});
+    CHECK(reset == std::set<std::string>{"delay", "fold", "gain", "latency"});
     nothingReal.check();
+}
+
+TEST_CASE("input gain slider, typed dB reading, clamping and settings round-trip", "[ui]") {
+    using takt4::ui::readDecibels;
+    CHECK_THAT(readDecibels("12").value(), WithinAbs(12.0, 1e-9));
+    CHECK_THAT(readDecibels(" +12.5 dB ").value(), WithinAbs(12.5, 1e-9));
+    CHECK_THAT(readDecibels("-6db").value(), WithinAbs(-6.0, 1e-9));
+    CHECK_FALSE(readDecibels("loud").has_value());
+    CHECK_FALSE(readDecibels("").has_value());
+
+    LiveTracker tracker(kWeights, kStateSpace);
+    takt4::settings::Settings initial;
+    initial.machine.inputGainDb = 9.0;
+    WindowController controller(tracker, initial);
+    CHECK(controller.window().get_input_gain_db() == Catch::Approx(9.0f));
+    CHECK_THAT(tracker.inputGainDb(), WithinAbs(9.0, 1e-9));
+
+    controller.window().invoke_input_gain_changed(18.0f);
+    CHECK(controller.window().get_input_gain_db() == Catch::Approx(18.0f));
+    CHECK_THAT(tracker.inputGainDb(), WithinAbs(18.0, 1e-9));
+    CHECK_THAT(controller.currentSettings().machine.inputGainDb, WithinAbs(18.0, 1e-9));
+
+    controller.window().invoke_input_gain_typed(slint::SharedString("+24 dB"));
+    CHECK(controller.window().get_input_gain_db() == Catch::Approx(24.0f));
+    CHECK_THAT(tracker.inputGainDb(), WithinAbs(24.0, 1e-9));
+
+    // Out-of-range clamps, and non-numeric leaves the current gain standing.
+    controller.window().invoke_input_gain_typed(slint::SharedString("99"));
+    CHECK(controller.window().get_input_gain_db() ==
+          Catch::Approx(static_cast<float>(takt4::audio::kMaxInputGainDb)));
+    controller.window().invoke_input_gain_typed(slint::SharedString("not a gain"));
+    CHECK(controller.window().get_input_gain_db() ==
+          Catch::Approx(static_cast<float>(takt4::audio::kMaxInputGainDb)));
 }
 
 TEST_CASE("the Liberation preset patches its zones, adds Liberation's output and switches Link on",

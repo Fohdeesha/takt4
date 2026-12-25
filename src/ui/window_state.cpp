@@ -1,6 +1,7 @@
 #include "ui/window_state.hpp"
 
 #include "core/audio/hop_meter.hpp"
+#include "core/audio/input_pipeline.hpp"
 #include "core/io/chars.hpp"
 #include "core/io/utf8.hpp"
 #include "core/output/beat_scheduler.hpp"
@@ -36,6 +37,38 @@ std::optional<double> readMilliseconds(std::string_view text) {
     }
     if (!text.empty() && text.front() == '+') {
         text.remove_prefix(1); // `from_chars` takes a '-' and not a '+'
+    }
+    if (text.empty()) {
+        return std::nullopt;
+    }
+    double value = 0.0;
+    const char* const begin = text.data();
+    const char* const end = begin + text.size();
+    const std::from_chars_result result = io::fromChars(begin, end, value);
+    if (result.ec != std::errc{} || result.ptr != end || !std::isfinite(value)) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+std::optional<double> readDecibels(std::string_view text) {
+    const auto trim = [](std::string_view view) {
+        while (!view.empty() && (view.front() == ' ' || view.front() == '\t')) {
+            view.remove_prefix(1);
+        }
+        while (!view.empty() && (view.back() == ' ' || view.back() == '\t')) {
+            view.remove_suffix(1);
+        }
+        return view;
+    };
+    text = trim(text);
+    if (text.size() >= 2 &&
+        (text.ends_with("dB") || text.ends_with("db") || text.ends_with("DB") ||
+         text.ends_with("Db"))) {
+        text = trim(text.substr(0, text.size() - 2));
+    }
+    if (!text.empty() && text.front() == '+') {
+        text.remove_prefix(1);
     }
     if (text.empty()) {
         return std::nullopt;
@@ -666,6 +699,9 @@ void publishControlLimits(MainWindow& window) {
     window.set_fold_default_min(static_cast<float>(fresh.minBpm));
     window.set_fold_default_max(static_cast<float>(fresh.maxBpm));
     window.set_latency_default_ms(static_cast<float>(fresh.latencyOffsetSeconds * 1000.0));
+    window.set_input_gain_min_db(static_cast<float>(audio::kMinInputGainDb));
+    window.set_input_gain_max_db(static_cast<float>(audio::kMaxInputGainDb));
+    window.set_input_gain_default_db(0.0f);
 }
 
 void publishIdleReadouts(MainWindow& window) {

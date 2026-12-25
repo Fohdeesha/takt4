@@ -17,6 +17,7 @@ struct InputStreamOptions {
     double sampleRate = 0.0;         // 0: the device's default rate
     double suggestedLatency = -1.0;  // seconds; < 0: the device's default low input latency
     bool forceSoftwareSlice = false; // open every channel and slice even where selectors exist
+    double inputGainDb = 0.0;        // software input gain in dB (kMinInputGainDb..kMaxInputGainDb)
 };
 
 /// Counts kept by the audio callback; read from any thread.
@@ -84,6 +85,10 @@ public:
     std::size_t resamplerDelayFrames() const noexcept;
 
     InputStreamCounters counters() const noexcept;
+    /// Software input gain in dB; safe to adjust while the stream is running.
+    void setGainDb(double db) noexcept;
+    double gainDb() const noexcept;
+
     /// The worst callback since the last call, as a share of its buffer's time — 1 is one as long
     /// as its buffer — and from here on the next span's (`CallbackLoad`). One reader.
     double takeLoad() noexcept;
