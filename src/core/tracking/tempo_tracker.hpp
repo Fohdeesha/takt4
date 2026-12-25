@@ -900,9 +900,15 @@ private:
     double tempoLetGo_ = 0.0;
     /// And what a moved window makes of it, which a decoder that folds comes to in the end; zero
     /// where that is no question. **Kept through a lock at the old tempo**, which such a decoder
-    /// takes again first: a lock at this one within a minute of the move is that record still.
+    /// takes again first: a lock at this one soon after the move is that record still.
     double tempoLetGoFolded_ = 0.0;
     std::uint64_t framesSinceLetGo_ = 0;
+    /// **The ÷2 or ×2 a moved window takes over**, in octaves: the shift in force as it was moved,
+    /// where what the window makes of the record without it is the number that was on screen. It
+    /// goes when the decoder comes to that, a minute later or more (`takeLock`). Left on, a record
+    /// at 174, halved, went to 43.5 by itself some time after the window had been moved round
+    /// its 87.
+    std::int64_t shiftTheWindowTakes_ = 0;
     bool isWhatTheWindowMadeOfIt(double bpm) const noexcept;
     /// Whether a lock at `bpm` is the record that was let go of.
     bool isTempoLetGo(double bpm) const noexcept;
@@ -1095,9 +1101,9 @@ private:
     /// Frames since the lock was last held, for `kRelockWaitSeconds`.
     std::size_t unlockedFrames_ = 0;
     /// How long after the BPM window has been moved a lock at the tempo the window makes of the
-    /// record is still that record: a decoder that folds is there within the half minute if it is
-    /// going to be, and a set's next record is not in yet.
-    static constexpr double kWindowSettleSeconds = 60.0;
+    /// record is still that record: a decoder that folds took 10 to 76 seconds to be there
+    /// (twenty-odd records, 2026-12-25), and a set's next record is not in yet.
+    static constexpr double kWindowSettleSeconds = 90.0;
     /// The median of the last beat's intervals, in frames, on the cloud's octave; zero before
     /// one has been measured. Also what `beatsShowOctave` measures the filter's beats against.
     double decoderBeatPeriod_ = 0.0;

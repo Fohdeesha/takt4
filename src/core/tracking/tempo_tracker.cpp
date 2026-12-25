@@ -320,8 +320,9 @@ TempoTracker::Gap TempoTracker::calledGap() const noexcept {
     const double octave = beatGap_ > 0.0 ? std::round(std::log2(beatGap_ / period)) : 0.0;
     const double unit = period * std::exp2(octave);
     if (octave == 0.0 && !lastGapPassed_ && std::abs(beatGap_ - period) <= 0.15 * period &&
-        std::abs(gap - 0.5 * period) <= 0.15 * period) {
-        // Half of one, after a whole one: the beats are out of half time before the cloud is.
+        std::abs(gap - 0.5 * period) <= 0.075 * period) {
+        // Half of one, after a whole one: the beats are out of half time before the cloud is. Not
+        // much off the half: a beat called early, 0.6 of one after the last, is a beat.
         return {.steps = 1, .shorter = 2};
     }
     if (octave == 0.0 || std::abs(beatGap_ - unit) > 0.15 * unit) {
@@ -827,6 +828,7 @@ void TempoTracker::setOptions(const Options& options) noexcept {
 }
 
 void TempoTracker::dropExcludedLock() noexcept {
+    const double shown = state_.bpm;
     state_.locked = false;
     // The operator has excluded what was being published, so there is nothing left
     // worth holding on to: hunt from what is playing now, following the cloud as
@@ -850,6 +852,11 @@ void TempoTracker::dropExcludedLock() noexcept {
     tempoLetGo_ = lockedBpm_;
     tempoLetGoFolded_ = fold(state_.calledBpm);
     framesSinceLetGo_ = 0;
+    // Moved round the number on screen, the window is to do what the ÷2 or the ×2 did.
+    const double without = applyShift(tempoLetGoFolded_, -octaveShift_);
+    const bool roundTheNumber =
+        options_.foldInDecoder && std::abs(without - shown) <= options_.sameTempoTolerance * shown;
+    shiftTheWindowTakes_ = roundTheNumber ? octaveShift_ : 0;
 }
 
 double TempoTracker::fold(double bpm) const noexcept {
@@ -1269,6 +1276,18 @@ void TempoTracker::updateLock(double folded) noexcept {
 }
 
 void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
+    // What the decoder makes of a window the operator moved is that record still, whichever way the
+    // lock came to it — and where the window is round the number they had with a ÷2 or a ×2, that
+    // one goes: see `shiftTheWindowTakes_`.
+    const bool asTheWindow = isWhatTheWindowMadeOfIt(candidate_);
+    nextRecord = nextRecord && !asTheWindow;
+    if (asTheWindow && shiftTheWindowTakes_ != 0) {
+        const std::int64_t left =
+            std::clamp(octaveShift_ - shiftTheWindowTakes_, -kMaxOctaveShift, kMaxOctaveShift);
+        candidate_ = applyShift(candidate_, left - octaveShift_);
+        octaveShift_ = left;
+        shiftFromTap_ = shiftFromTap_ && left != 0;
+    }
     // The operator's octave shift goes with the record it was for, unless they asked for it to
     // stay. A different tempo taking the lock is the next
     // record of the set, and a ÷2 that fitted the last one halved this one with its beats
@@ -1281,7 +1300,6 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
         shiftFromTap_ = false;
     }
     // The operator's own letting go, taken back at the tempo it was: the same record.
-    const bool asTheWindow = isWhatTheWindowMadeOfIt(candidate_);
     const bool sameRecord =
         state_.acquired && (asTheWindow || (tempoLetGo_ > 0.0 && isTempoLetGo(candidate_)));
     if (!sameRecord) {
@@ -1289,6 +1307,7 @@ void TempoTracker::takeLock(bool replacing, bool nextRecord) noexcept {
     }
     if (asTheWindow || !sameRecord) {
         tempoLetGoFolded_ = 0.0;
+        shiftTheWindowTakes_ = 0;
     }
     tempoLetGo_ = 0.0;
     if (replacing) {

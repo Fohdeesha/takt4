@@ -124,6 +124,10 @@ public:
     /// fixtures it no longer names**: re-aimed from "front" to "back", a fade to full left the
     /// front pars at full, still owned by a live rule, until STOP or another rule moved them.
     void releaseOn(const std::function<bool(std::string_view, std::size_t)>& stale, double now);
+    /// **The light `owner` holds on `fixtures`, and nothing else it has set there**: their dimmers
+    /// and colours back to parked. What its TEST put up on lamps its own effect lights nothing on
+    /// (`parkForTest`, `litBy`) — under a look MANUAL puts up, nobody else would take it down.
+    void releaseLights(std::string_view owner, const FixtureSet& fixtures, double now);
     /// How long a released rule's lights take to get back to parked.
     static constexpr double kReleaseSeconds = 0.5;
 
@@ -218,7 +222,8 @@ public:
     /// The last rule tested on a lamp has it: what another TEST lit there (`tested` says whose
     /// those are) is taken, still moving or on its way out — and **left as bright as it was, where
     /// that is brighter than it is parked**: most lamps are parked at nothing, and a dimmer tested
-    /// after a colour came up over none. Not its colours, for an effect that sets one itself.
+    /// after a colour came up over none. Not what the effect coming sets itself, its dimmer or its
+    /// colours: a fade up from the light the last TEST left was no fade at all.
     /// Not what anything else holds: a look MANUAL put up, a channel's TEST, an IDENTIFY. Never a
     /// shutter: a TEST of a laser's pattern does not open its beam.
     ///
@@ -506,8 +511,10 @@ private:
     /// `owner`'s index in `owners_`, added if it is new; 0 for empty.
     std::uint16_t ownerIndex(std::string_view owner);
     /// The half of `release` and `releaseOn` that hands back: every channel and virtual part on
-    /// fixture `i` whose owner `goes(owner, i)`, faded or switched back to parked.
-    void handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes, double now);
+    /// fixture `i` whose owner `goes(owner, i)`, faded or switched back to parked — only those that
+    /// light it, for `releaseLights`.
+    void handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes, double now,
+                  bool lightsOnly = false);
     /// Re-aims every running effect at the new patch, by fixture — see `setPatch`.
     /// `mapped[i]` is where the old patch's fixture `i` is in the new one, or `kNoFixture`, and
     /// `reparked` the channels of each of `buffers_` just put back to their parked level.

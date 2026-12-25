@@ -951,16 +951,26 @@ void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner, 
                             Role aimed, const std::function<bool(std::string_view)>& tested) {
     const std::uint16_t tester = ownerIndex(owner);
     const bool setsColour = takesColor(kind) || (takesRole(kind) && isEmitter(aimed));
+    const bool setsDimmer = takesRole(kind) && aimed == Role::Dimmer;
     const auto free = [&](std::uint16_t who) { return who == 0 || tested(owners_[who]); };
-    // Where a dimmer or a colour goes, `who` having left it at `now`.
-    const auto taken = [&](std::uint16_t who, Role part, double now, double parked) {
-        const bool lit = who != 0 && (part == Role::Dimmer || (isEmitter(part) && !setsColour));
+    // Where a dimmer or a colour goes, a TEST having left it at `now` if `left`.
+    const auto taken = [&](bool left, Role part, double now, double parked) {
+        const bool lit =
+            left && ((part == Role::Dimmer && !setsDimmer) || (isEmitter(part) && !setsColour));
         return lit ? std::max(now, parked) : parked;
     };
     // A lamp being handed back, or a TEST's own effect. What passes otherwise is nobody's to take.
+    const auto goingOut = [](const Running& running) {
+        return running.passing && running.payload.kind == EffectKind::Level;
+    };
     const auto gives = [&](const Running& running) {
-        return running.passing ? running.payload.kind == EffectKind::Level
-                               : running.owner != 0 && free(running.owner);
+        return running.passing ? goingOut(running) : running.owner != 0 && free(running.owner);
+    };
+    // Whether what `on` picks out is a TEST's: still its owner's, or nobody's again and fading.
+    const auto isLeft = [&](std::uint16_t who, const auto& on) {
+        return who != 0 || std::any_of(running_.begin(), running_.end(), [&](const Running& one) {
+                   return goingOut(one) && std::any_of(one.tracks.begin(), one.tracks.end(), on);
+               });
     };
     // Whether nothing else is moving what `on` picks out; and then nothing is.
     const auto take = [&](const auto& on) {
@@ -990,11 +1000,13 @@ void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner, 
                 continue;
             }
             const auto at = static_cast<std::uint16_t>(dmx - 1);
-            if (take([&](const Track& track) {
-                    return !track.isVirtual && track.buffer == found && track.channel == at;
-                })) {
+            const auto here = [&](const Track& track) {
+                return !track.isVirtual && track.buffer == found && track.channel == at;
+            };
+            const bool left = isLeft(buffer.owner[at], here);
+            if (take(here)) {
                 writeChannel(static_cast<std::uint32_t>(found), at, kNoChannel,
-                             taken(buffer.owner[at], role, unitOfByte(buffer.levels[at]),
+                             taken(left, role, unitOfByte(buffer.levels[at]),
                                    unitOfByte(parkedAt(fixture, position))));
                 buffer.owner[at] = tester;
             }
@@ -1004,10 +1016,13 @@ void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner, 
         }
         // A lamp whose brightness is its colour: each of the two may be somebody else's.
         Virtual& state = virtuals_[i];
+        const auto of = [i](std::uint8_t component) {
+            return [i, component](const Track& track) {
+                return track.isVirtual && track.fixture == i && track.component == component;
+            };
+        };
         const auto part = [&](std::uint8_t component) {
-            return free(state.owner[component]) && take([i, component](const Track& track) {
-                       return track.isVirtual && track.fixture == i && track.component == component;
-                   });
+            return free(state.owner[component]) && take(of(component));
         };
         const bool white = state.white; // what a dimmer gave it, and goes with the dimmer
         if (part(kIntensity)) {
@@ -1020,11 +1035,12 @@ void DmxEngine::parkForTest(const FixtureSet& fixtures, std::string_view owner, 
         for (std::size_t e = 0; e < kEmitters.size(); ++e) {
             const auto component = static_cast<std::uint8_t>(e + 1);
             const std::uint16_t channel = channelOf(fixture, kEmitters[e]);
+            const bool left = !white && isLeft(state.owner[component], of(component));
             if (channel == 0 || (!white && !part(component))) {
                 continue;
             }
             state.color[e] = taken(
-                white ? std::uint16_t{0} : state.owner[component], kEmitters[e], state.color[e],
+                left, kEmitters[e], state.color[e],
                 unitOfByte(parkedAt(fixture, std::size_t{channel} - std::size_t{fixture.address})));
             state.owner[component] = tester;
         }
@@ -1737,6 +1753,18 @@ void DmxEngine::releaseOn(const std::function<bool(std::string_view, std::size_t
     handBack(goes, now);
 }
 
+void DmxEngine::releaseLights(std::string_view owner, const FixtureSet& fixtures, double now) {
+    const std::uint16_t who = ownerIndex(owner);
+    if (who == 0 || fixtures.none()) {
+        return;
+    }
+    handBack(
+        [who, &fixtures](std::uint16_t holder, std::size_t fixture) {
+            return holder == who && fixture < fixtures.size() && fixtures.test(fixture);
+        },
+        now, true);
+}
+
 void DmxEngine::stage(const Payload& payload, double now, double duration, std::uint16_t owner) {
     staging_.tracks.clear();
     staging_.moves.clear();
@@ -1747,7 +1775,8 @@ void DmxEngine::stage(const Payload& payload, double now, double duration, std::
     staging_.passing = endsWhereItStarted(payload);
 }
 
-void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes, double now) {
+void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& goes, double now,
+                         bool lightsOnly) {
     Payload back;
     back.kind = EffectKind::Level;
     back.curve = Curve::EaseInOut;
@@ -1773,7 +1802,7 @@ void DmxEngine::handBack(const std::function<bool(std::uint16_t, std::size_t)>& 
             const Role role = fixture.channels[position];
             const std::uint16_t nth = seen[static_cast<std::size_t>(role)]++;
             const std::size_t dmx = std::size_t{fixture.address} + position;
-            if (dmx < 1 || dmx > kChannelsPerUniverse) {
+            if (dmx < 1 || dmx > kChannelsPerUniverse || (lightsOnly && !lights(role))) {
                 continue;
             }
             const auto at = static_cast<std::uint16_t>(dmx - 1);

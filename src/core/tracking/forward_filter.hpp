@@ -159,8 +159,9 @@ public:
         /// click at 86 was read at 172 and one at 84.5 drifted to 83; a slow beat with quiet
         /// off-beats, or none, is left alone.
         ///
-        /// Not under a window (`setTempoWindow`) nor a hold (`holdTempo`), which are the operator's
-        /// own word on the tempo, nor while coasting, when nothing is argued.
+        /// Not under a hold (`holdTempo`) nor a window (`setTempoWindow`) that shuts either tempo
+        /// out, which are the operator's own word on it — one that holds both says nothing of which
+        /// — nor while coasting, when nothing is argued.
         double halfTimeLean = 5.0;
         /// What counts as something heard there: P(beat) or P(downbeat) at this or above.
         double offBeatLevel = 0.5;
@@ -379,7 +380,8 @@ private:
     /// Whether the hold weighs anything: all that is weighed while coasting (`weigh`).
     bool anyHold_ = false;
     double heldBpm_ = 0.0;
-    bool windowed_ = false; ///< a window is in force
+    /// A window is in force that leaves only one of drum and bass's two tempi, or neither.
+    bool windowChooses_ = false;
 
     // `Options::halfTimeLean`: the states that pay it, the weight it comes to, and how many
     // frames back from there an off-beat is looked for.

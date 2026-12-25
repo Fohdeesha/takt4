@@ -663,6 +663,13 @@ bool OutputRunner::isTested(std::string_view ruleId) const noexcept {
                        [ruleId](const TestedLights& one) { return one.ruleId == ruleId; });
 }
 
+bool OutputRunner::parksForTests(const trigger::Rule& rule) const noexcept {
+    // Not listening, stopped or not started yet. A clip's TEST owes its own release (`noteTested`).
+    return !tracking_.load(std::memory_order_relaxed) &&
+           rule.config().sendKind == trigger::Message::Kind::Dmx &&
+           !dmx::takesClip(rule.config().dmx.effect);
+}
+
 void OutputRunner::takeFromTests(const trigger::Rule& rule, const dmx::FixtureSet& lamps) {
     const auto& aim = rule.config().dmx;
     transports_.dmx().parkForTest(lamps, rule.id(), aim.effect, aim.role,
@@ -1377,23 +1384,21 @@ void OutputRunner::apply(const OutputCommand& command) {
             overRun_ = static_cast<std::uint64_t>(command.count);
             break;
         case OutputCommand::Kind::Manual:
-            triggers_.manual(contextAt(now), [this](std::string_view id) {
-                const trigger::Rule* const rule = triggers_.find(id);
-                const bool stopped = rule != nullptr && quiet_ &&
-                                     rule->config().sendKind == trigger::Message::Kind::Dmx;
-                // The lamps it puts light on. One it only turns, or opens the gobo of, is dark with
-                // takt4 stopped, and what a TEST lit there goes out when that is over.
-                const dmx::FixtureSet lit =
-                    stopped
-                        ? transports_.dmx().litBy(rule->fixtureMask(), rule->config().dmx.effect,
-                                                  rule->config().dmx.role)
-                        : dmx::FixtureSet{};
-                if (stopped && lit.none()) {
-                    return;
-                }
+            triggers_.manual(contextAt(now), [this, now](std::string_view id) {
                 // Pressed for the show: what it lit is not the TEST's to let go of any more.
                 std::erase_if(tested_, [id](const TestedLights& one) { return one.ruleId == id; });
-                if (stopped) {
+                const trigger::Rule* const rule = triggers_.find(id);
+                if (rule == nullptr || !parksForTests(*rule)) {
+                    return;
+                }
+                // The lamps it puts light on are its own from here, whatever a TEST lit there. One
+                // it only turns, or opens the gobo of, stays the other TEST's, which goes out when
+                // that is over — and what its own TEST put up there goes out now, or nobody would
+                // do it.
+                const dmx::FixtureSet lit = transports_.dmx().litBy(
+                    rule->fixtureMask(), rule->config().dmx.effect, rule->config().dmx.role);
+                transports_.dmx().releaseLights(id, rule->fixtureMask() & ~lit, now);
+                if (lit.any()) {
                     takeFromTests(*rule, lit);
                 }
             });
@@ -1414,10 +1419,8 @@ void OutputRunner::apply(const OutputCommand& command) {
             break;
         case OutputCommand::Kind::TestRule: {
             const trigger::Rule* const rule = triggers_.find(command.ruleId);
-            const bool parks = rule != nullptr && quiet_ &&
-                               !panicked_.load(std::memory_order_relaxed) &&
-                               rule->config().sendKind == trigger::Message::Kind::Dmx &&
-                               !dmx::takesClip(rule->config().dmx.effect);
+            const bool parks = rule != nullptr && parksForTests(*rule) &&
+                               !panicked_.load(std::memory_order_relaxed);
             if (parks) {
                 // The lamps as START would have them, or STOP's dark hides what the rule does.
                 takeFromTests(*rule, rule->fixtureMask());

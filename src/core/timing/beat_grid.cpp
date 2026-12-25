@@ -174,9 +174,11 @@ void BeatGrid::snap(std::int64_t at, const Grid& grid) noexcept {
         declareBar();
         return;
     }
-    // The beat still to come starts the bar. Every beat stays where it was.
+    // The beat nearest the press starts the bar: the one still to come, or one this very reading
+    // has crossed and is about to send — taken for the beat after it, the bar was a beat late.
+    // Every beat stays where it was.
     const double p = (grid.beat - anchor_) * scaled;
-    moveAnchor(anchor_ + (std::floor(p) + 1.0) / scaled);
+    moveAnchor(anchor_ + std::round(p) / scaled);
 }
 
 std::uint32_t BeatGrid::beatInBarOf(std::int64_t k) const noexcept {

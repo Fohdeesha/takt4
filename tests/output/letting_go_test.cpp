@@ -989,12 +989,121 @@ TEST_CASE("MANUAL over another rule's TEST has the lamps it lights, and no other
         CHECK(at(runner, 56) == 90);
     }
     SECTION("the strobe itself, whose TEST put the head's dimmer up") {
+        // And MANUAL's strobe went back with it, three seconds on.
         runner.post(OutputCommand::testRule("strobe"));
         REQUIRE(comesTo(runner, 55, 230, 0.5));
         runner.post(OutputCommand::manual());
         CHECK(comesTo(runner, 55, 0, 3.0 + kHandedBack));
-        rest(0.6);
+        rest(3.0 + kHandedBack);
         CHECK(at(runner, 55) == 0);
+        CHECK(at(runner, 56) == 90);
+    }
+    runner.stop();
+}
+
+TEST_CASE("MANUAL of a look leaves no lamp lit that the look cannot light",
+          "[output][dmx][release]") {
+    // A colour aimed at a par and at a spot with no colour to mix: its TEST had the spot's light
+    // from another's, or from where it is parked, and MANUAL kept it, through START, until STOP.
+    Fixture spot;
+    spot.name = spot.id = "spot";
+    spot.address = 30;
+    spot.channels = {Role::Dimmer, Role::Gobo};
+    const int parked = GENERATE(0, 230);
+    spot.parked = {static_cast<std::uint8_t>(parked), 0};
+    INFO("the spot parked at " << parked);
+    Transports::Config config;
+    config.patch = {made("par", 3, 10), spot}; // the par's dimmer 10, its red 11
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    runner.setTracking(true);
+    Rule::Config look = lighting("look", {"par", "spot"}, Role::Dimmer, 0);
+    look.dmx.effect = EffectKind::Color;
+    look.dmx.color.kind = takt4::trigger::GeneratorKind::Fixed;
+    look.dmx.color.fixed = takt4::trigger::Value::ofText("#ff0000");
+    Rule::Config up = lighting("up", {"spot"}, Role::Dimmer, 200);
+    up.trigger = takt4::trigger::Trigger::Bar;
+    runner.post(OutputCommand::rules({look, up}));
+    runner.setTracking(false);
+    REQUIRE(runner.sync());
+    REQUIRE(at(runner, 30) == 0);
+    runner.post(OutputCommand::testRule("up"));
+    REQUIRE(comesTo(runner, 30, 200, 0.5));
+    runner.post(OutputCommand::testRule("look"));
+    REQUIRE(comesTo(runner, 11, 255, 0.5));
+    REQUIRE(at(runner, 30) == std::max(200, parked));
+    runner.post(OutputCommand::manual());
+    CHECK(comesTo(runner, 30, 0, 2.0 + kHandedBack));
+    rest(3.0 + kHandedBack);
+    CHECK(at(runner, 30) == 0);
+    CHECK(at(runner, 11) == 255);
+    runner.setTracking(true);
+    REQUIRE(runner.sync());
+    CHECK(comesTo(runner, 30, parked, 1.0));
+    runner.stop();
+}
+
+TEST_CASE("a TEST of a fade starts where the lamp is parked, every time it is pressed",
+          "[output][dmx][release]") {
+    // The second press began at the light the first had left, and showed nothing.
+    Transports::Config config;
+    config.patch = {made("head", 6, 50)}; // its dimmer 55
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    Rule::Config fade = lighting("fade", {"head"}, Role::Dimmer, 255);
+    fade.dmx.durationSeconds = 2.0;
+    runner.post(OutputCommand::rules({fade, lighting("up", {"head"}, Role::Dimmer, 255)}));
+    if (GENERATE(true, false)) { // after a STOP, and before the first START
+        runner.setTracking(true);
+        runner.setTracking(false);
+    }
+    const std::string first = GENERATE("fade", "up");
+    INFO("after a TEST of " << first);
+    runner.post(OutputCommand::testRule(first));
+    REQUIRE(comesTo(runner, 55, 255, 3.0));
+    runner.post(OutputCommand::testRule("fade"));
+    REQUIRE(runner.sync());
+    rest(0.3);
+    CHECK(at(runner, 55) < 200);
+    CHECK(comesTo(runner, 55, 255, 3.0));
+    runner.stop();
+}
+
+TEST_CASE("a dimmer tested as a TEST's colour is going out comes up over it",
+          "[output][dmx][release]") {
+    // In the half second a colour takes to go back it is nobody's, and the dimmer had none.
+    const bool bare = GENERATE(false, true);
+    INFO((bare ? "a par whose brightness is its colour" : "a par with a dimmer"));
+    Transports::Config config;
+    config.patch = {bare ? made("lamp", 1, 10) : made("lamp", 3, 10)};
+    const int red = bare ? 10 : 11;
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    Rule::Config colour = lighting("colour", {"lamp"}, Role::Dimmer, 0);
+    colour.dmx.effect = EffectKind::Color;
+    colour.dmx.color.kind = takt4::trigger::GeneratorKind::Fixed;
+    colour.dmx.color.fixed = takt4::trigger::Value::ofText("#ff0000");
+    runner.post(
+        OutputCommand::rules({colour, lighting("dim", {"lamp"}, Role::Dimmer, bare ? 255 : 180)}));
+    runner.setTracking(true);
+    runner.setTracking(false);
+    runner.post(OutputCommand::testRule("colour"));
+    REQUIRE(comesTo(runner, red, 255, 0.5));
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (at(runner, red) == 255 && std::chrono::steady_clock::now() < until) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+    }
+    REQUIRE(at(runner, red) > 100); // going out, and not gone
+    runner.post(OutputCommand::testRule("dim"));
+    REQUIRE(runner.sync());
+    rest(0.8);
+    CHECK(at(runner, red) > 60);
+    CHECK(at(runner, red + 1) == 0); // and only that colour
+    if (!bare) {
+        CHECK(at(runner, 10) == 180);
     }
     runner.stop();
 }
@@ -1016,8 +1125,10 @@ TEST_CASE("what a TEST still had to come does not take the lamp back from the ne
     after.delaySeconds = 1.0;
     first.followUps.push_back(after);
     runner.post(OutputCommand::rules({first, lighting("second", {"lamp"}, Role::Dimmer, 120)}));
-    runner.setTracking(true);
-    runner.setTracking(false);
+    if (GENERATE(true, false)) { // after a STOP, and before the first START
+        runner.setTracking(true);
+        runner.setTracking(false);
+    }
     runner.post(OutputCommand::testRule("first"));
     REQUIRE(comesTo(runner, 1, 200, 0.5));
     const bool manual = GENERATE(false, true);
@@ -1060,6 +1171,36 @@ TEST_CASE("a lamp MANUAL lit is the show's, though its rule was tested just befo
     }
     rest(3.0 + kHandedBack);
     CHECK(at(runner, 1) == (then == 1 ? 255 : 0));
+    runner.stop();
+}
+
+TEST_CASE("a look MANUAL puts up over a TEST's light stays, before the first START as well",
+          "[output][dmx][release]") {
+    // The dimmer the TEST had put up went out under the look three seconds later: it was only the
+    // look's after a STOP.
+    Transports::Config config;
+    config.patch = {made("par", 3, 10)}; // its dimmer 10, its red 11
+    FakeBeatSource source;
+    OutputRunner runner(source, config);
+    runner.start();
+    Rule::Config look = lighting("look", {"par"}, Role::Dimmer, 0);
+    look.dmx.effect = EffectKind::Color;
+    look.dmx.color.kind = takt4::trigger::GeneratorKind::Fixed;
+    look.dmx.color.fixed = takt4::trigger::Value::ofText("#ff0000");
+    Rule::Config up = lighting("up", {"par"}, Role::Dimmer, 200);
+    up.trigger = takt4::trigger::Trigger::Bar;
+    runner.post(OutputCommand::rules({look, up}));
+    if (GENERATE(false, true)) {
+        runner.setTracking(true);
+        runner.setTracking(false);
+    }
+    runner.post(OutputCommand::testRule("up"));
+    REQUIRE(comesTo(runner, 10, 200, 0.5));
+    runner.post(OutputCommand::manual());
+    REQUIRE(comesTo(runner, 11, 255, 0.5));
+    rest(3.0 + kHandedBack);
+    CHECK(at(runner, 10) == 200);
+    CHECK(at(runner, 11) == 255);
     runner.stop();
 }
 

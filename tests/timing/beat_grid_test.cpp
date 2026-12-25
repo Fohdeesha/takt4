@@ -218,6 +218,20 @@ TEST_CASE("DOWNBEAT on a followed grid starts the bar on the beat nearest the pr
         CHECK(after[4].beat.event.beatInBar == 1);
         CHECK(grid.state().barsDeclared == 0);
     }
+
+    SECTION("taken by the very reading that crosses the beat, that beat is bar 1") {
+        // It had gone by and not gone out: the one after it was called the 1, a beat late.
+        (void)drive(grid, source, at, static_cast<std::int64_t>(zero + 7.0 * period));
+        grid.snapDownbeat();
+        const std::vector<Sent> after = drive(grid, source, at, at + 5 * kSecond);
+        REQUIRE(after.size() >= 5);
+        CHECK(positionOf(after[0].beat, bpm, zero) == Approx(7.0).margin(1e-5));
+        CHECK(after[0].beat.event.beatInBar == 1);
+        CHECK(after[0].beat.event.barsPlaced == 1);
+        CHECK(after[1].beat.event.beatInBar == 2);
+        CHECK(after[4].beat.event.beatInBar == 1);
+        CHECK(grid.state().bars == barsBefore + 1 + (after.size() - 1) / 4);
+    }
 }
 
 TEST_CASE("DOWNBEAT on a source with no phase puts the beats and the bar under the press",

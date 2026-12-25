@@ -791,7 +791,8 @@ TEST_CASE(
     "[tracking][tempo][bar]") {
     // A window in the decoder is a leaning and no more: it locks on the old tempo again a second
     // later, and was taken for the next record, so a ÷2 or a ×2 went and the beats came twice or
-    // half as fast. And a cue on the first beat 1 after a lock was sent again.
+    // half as fast. And a cue on the first beat 1 after a lock was sent again. (The halving goes
+    // once the decoder is at the halved number itself: the test after this one.)
     TempoTracker::Options with = options();
     with.octaveFold = true;
     with.foldInDecoder = true;
@@ -814,6 +815,7 @@ TEST_CASE(
     const int shift = music.tracker.state().octaveShift;
     REQUIRE(shift == (half ? -1 : 1));
     const std::uint64_t locks = music.tracker.state().locksEarned;
+    const double shown = music.tracker.state().bpm;
     with.minBpm = 48.0;
     with.maxBpm = 96.0;
     music.tracker.setOptions(with);
@@ -828,15 +830,124 @@ TEST_CASE(
     };
     playHalf(round);
     CHECK(music.tracker.state().locked);
-    CHECK(music.tracker.state().octaveShift == shift);
+    CHECK(music.tracker.state().octaveShift == (half && round > 0 ? 0 : shift));
+    CHECK(music.tracker.state().bpm ==
+          Approx(half || round == 0 ? shown : 0.5 * shown).epsilon(0.02));
     CHECK(music.tracker.state().locksEarned == locks);
     // And a record that comes long after at that tempo is the next one.
     if (round == 0 && before == 40) {
-        music.play(120);
+        music.play(200); // a minute and a half
         playHalf(40);
         CHECK(music.tracker.state().octaveShift == 0);
         CHECK(music.tracker.state().locksEarned == locks + 1);
     }
+}
+
+TEST_CASE("a BPM window moved round the number a halving or a doubling made takes over from it",
+          "[tracking][tempo][bar]") {
+    // A record at 130 halved, and the window then moved round its 65: the decoder came down to 65
+    // by itself a minute later, the halving stayed on top, and the outputs went to 33.
+    const bool half = GENERATE(true, false);
+    const int before = GENERATE(0, 13, 40); // the beats the decoder stays where it was for
+    const bool pressedAgain = GENERATE(false, true);
+    const bool onBeats = before != 0 && GENERATE(false, true);
+    INFO((half ? "halved" : "doubled")
+         << ", there after " << before << " beats"
+         << (pressedAgain ? ", pressed again after the move" : "")
+         << (onBeats ? ", the lock taken back on the beats" : ", the lock earned"));
+    TempoTracker::Options with = options();
+    with.octaveFold = true;
+    with.foldInDecoder = true;
+    with.minBpm = half ? 100.0 : 48.0;
+    with.maxBpm = half ? 200.0 : 96.0;
+    Music music(with);
+    music.filterLate = 2;
+    const auto play = [&music](int beats, bool everyOther) {
+        for (int i = 0; i < beats; ++i) {
+            if (everyOther) {
+                music.wait(45, 46);
+                ++music.beat; // the one between, let pass
+                music.call(46);
+            } else {
+                music.play(1);
+            }
+        }
+    };
+    const auto press = [&] {
+        if (half) {
+            music.tracker.halve();
+        } else {
+            music.tracker.redouble();
+        }
+    };
+    music.play(1); // so that every other is the music's 1 and 3
+    play(40, !half);
+    REQUIRE(music.tracker.state().locked);
+    press();
+    while ((music.beat - 1) % 4 != 0) {
+        play(1, !half);
+    }
+    music.tracker.snapDownbeat(); // on the music's own 1
+    play(40, !half);
+    const std::uint64_t locks = music.tracker.state().locksEarned;
+    with.minBpm = half ? 48.0 : 100.0;
+    with.maxBpm = half ? 96.0 : 200.0;
+    music.tracker.setOptions(with);
+    REQUIRE_FALSE(music.tracker.state().locked);
+    if (pressedAgain) {
+        press();
+    }
+    const double shown = music.tracker.state().bpm;
+    play(before, !half);
+    if (half && (music.beat - 1) % 2 != 0) {
+        music.play(1);
+    }
+    CHECK(music.tracker.state().octaveShift == (half ? -1 : 1) * (pressedAgain ? 2 : 1));
+    if (onBeats) {
+        REQUIRE(music.tracker.state().locked);
+        with.lockAfter = with.relockAfter = 100000; // out of reach: `relockOnBeats` it is
+        music.tracker.setOptions(with);
+    }
+    play(half ? 40 : 80, half); // and the decoder is at the window's tempo
+    CHECK(music.tracker.state().locked);
+    CHECK(music.tracker.state().octaveShift == (pressedAgain ? (half ? -1 : 1) : 0));
+    CHECK(music.tracker.state().locksEarned == locks);
+    for (const Music::Heard& one : music.heard) {
+        if (one.beat > music.beat - 40) {
+            CHECK(one.event.bpm == Approx(shown).epsilon(0.02));
+        }
+    }
+    music.heard.clear();
+    play(half ? 32 : 64, half);
+    CHECK(downbeatsOf(music) == std::vector<int>{1});
+    // The beats at the number's rate, or at the decoder's own where that is slower.
+    REQUIRE(music.heard.size() >= 2);
+    const double seconds = music.heard.back().event.time - music.heard.front().event.time;
+    const double rate = 60.0 * static_cast<double>(music.heard.size() - 1) / seconds;
+    CHECK(rate == Approx(std::min(shown, bpmOf(half ? 46 : 23))).epsilon(0.02));
+}
+
+TEST_CASE("a beat called early leaves the operator's bar where it was", "[tracking][tempo][bar]") {
+    // Six tenths of a beat after the last, it was read as the end of half time, and the beats since
+    // the press were counted twice.
+    const int since = GENERATE(1, 2, 3, 4);
+    INFO(since << " beats after the press");
+    Music music;
+    music.play(41);
+    while ((music.beat - 1) % 4 != 0) {
+        music.play(1);
+    }
+    music.tracker.snapDownbeat();
+    music.filterLate = 2;
+    music.play(since - 1);
+    music.wait(13); // of the 22 there are
+    music.call();
+    music.wait(31);
+    music.call();
+    music.play(8);
+    music.heard.clear();
+    music.play(16);
+    CHECK(downbeatsOf(music) == std::vector<int>{1});
 }
 
 TEST_CASE("a DOWNBEAT pressed early in a record whose beats are an octave under its number stays",

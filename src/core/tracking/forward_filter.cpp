@@ -307,7 +307,7 @@ void ForwardFilter::findHalfWay() {
 }
 
 void ForwardFilter::leanFromHalfTime() noexcept {
-    if (windowed_ || anyHold_) {
+    if (windowChooses_ || anyHold_) {
         return;
     }
     const std::size_t kept = recentLevel_.size();
@@ -325,7 +325,7 @@ void ForwardFilter::leanFromHalfTime() noexcept {
 }
 
 void ForwardFilter::setTempoWindow(double minBpm, double maxBpm, bool enabled) noexcept {
-    windowed_ = enabled;
+    windowChooses_ = enabled && (minBpm > 0.5 * kDrumAndBassLow || maxBpm < kDrumAndBassHigh);
     for (std::size_t i = 0; i < intervals_.size(); ++i) {
         const double bpm = bpmOfInterval(i);
         const bool inside = !enabled || (bpm >= minBpm && bpm <= maxBpm);

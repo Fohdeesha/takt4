@@ -852,13 +852,26 @@ TEST_CASE("drum and bass is called at its own tempo, and a slow beat at its own"
         }
     }
 
-    SECTION("a window or a hold is the operator's word on it") {
+    SECTION("a window that holds both tempi says nothing of which") {
+        const auto music = withOffBeats(87.0, 0.75);
+        for (const auto& [low, high] : {std::pair{50.0, 215.0}, std::pair{80.0, 180.0}}) {
+            INFO("a window of " << low << " to " << high);
+            ForwardFilter filter;
+            filter.setTempoWindow(low, high, true);
+            CHECK(tempoOf(filter, music) == Approx(174.0).margin(1.0));
+        }
+    }
+
+    SECTION("one that shuts either out, or a hold, is the operator's word on it") {
         const auto music = withOffBeats(87.0, 0.75);
         ForwardFilter windowed;
-        windowed.setTempoWindow(50.0, 215.0, true); // both tempi are inside it
+        windowed.setTempoWindow(86.0, 176.0, true); // 87 and 174, and not the tempi round them
         windowed.reset();                           // and it outlives a reset
         CHECK(tempoOf(windowed, music) == Approx(87.0).margin(0.5));
-        windowed.setTempoWindow(50.0, 215.0, false);
+        windowed.setTempoWindow(60.0, 120.0, true);
+        windowed.reset();
+        CHECK(tempoOf(windowed, music) == Approx(87.0).margin(0.5));
+        windowed.setTempoWindow(60.0, 120.0, false);
         windowed.reset();
         CHECK(tempoOf(windowed, music) == Approx(174.0).margin(1.0));
 
