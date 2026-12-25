@@ -685,6 +685,39 @@ TEST_CASE("a DOWNBEAT pressed while the beats are called at a wrong tempo is rig
     CHECK(wrongs == 0);
 }
 
+TEST_CASE("a DOWNBEAT is counted from when the bar goes by it", "[tracking][tempo][bar]") {
+    // What puts another program's bar over on the operator's. Counted at the press, a beat still
+    // numbered in the old bar was taken for the new one's first.
+    Music music;
+    music.play(41);
+    CHECK(music.tracker.state().barsPlaced == 0);
+    music.tracker.snapDownbeat(); // on the beat just called
+    CHECK(music.tracker.state().barsPlaced == 1);
+    CHECK(music.tracker.state().beatInBar == 1);
+    music.heard.clear();
+    music.play(2);
+    REQUIRE(music.heard.size() == 2);
+    CHECK(music.heard[0].event.barsPlaced == 1);
+    music.wait(15); // and nearer the next than the last
+    music.tracker.snapDownbeat();
+    CHECK(music.tracker.state().barsPlaced == 1);
+    CHECK(music.tracker.state().beatInBar == 3);
+    music.wait(7);
+    music.call();
+    REQUIRE(music.heard.size() == 3);
+    CHECK(music.heard[2].event.beatInBar == 1);
+    CHECK(music.heard[2].event.barsPlaced == 2);
+    CHECK(music.tracker.state().barsPlaced == 2);
+    // One pressed on what is beat 1 already is a press all the same.
+    music.tracker.snapDownbeat();
+    CHECK(music.tracker.state().barsPlaced == 3);
+    // And one a silence takes away never was.
+    music.wait(15);
+    music.tracker.snapDownbeat();
+    music.silence(10);
+    CHECK(music.tracker.state().barsPlaced == 3);
+}
+
 TEST_CASE("a DOWNBEAT from long before the next record is not that record's",
           "[tracking][tempo][bar]") {
     Music music;

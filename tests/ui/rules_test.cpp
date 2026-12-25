@@ -476,6 +476,21 @@ TEST_CASE("a chip's name is never cut short: its column is as wide as the rule's
     CHECK(width() >= 72.0f);
 }
 
+TEST_CASE("no trigger's name is cut short in its box", "[ui][trigger]") {
+    // "beat 1 after a lock or DOWNBEAT" read "beat 1 after a loc..." and never said DOWNBEAT.
+    Rig rig;
+    RulesController editor(rig.runner, {});
+    auto& window = editor.window();
+    editor.add();
+    for (std::size_t i = 0; i < takt4::trigger::kTriggers.size(); ++i) {
+        INFO(takt4::trigger::labelOf(takt4::trigger::kTriggers[i]));
+        editor.pickTrigger(static_cast<int>(i));
+        editor.tick();
+        (void)takt4::tests::render(window, 960, 900);
+        CHECK(window.get_trigger_name_whole());
+    }
+}
+
 TEST_CASE("three Resolume layers, from one pick", "[ui][trigger]") {
     // What the preset is for: clips triggered at random, over OSC, on all three of Resolume's
     // layers. One pick in the rig picker, and the three rules that come out are checked against
@@ -5445,6 +5460,14 @@ TEST_CASE("nothing in the rule editor runs off its pane at the window's narrowes
              editor.tick();
              REQUIRE(std::string(window.get_rule_rate()) == "now every 64 beats");
              REQUIRE(window.get_beat_of_bar_shown());
+         }},
+        {"the first beat 1 after a lock or DOWNBEAT, the longest name a trigger has",
+         [&] {
+             fresh();
+             editor.pickTrigger(static_cast<int>(std::find(takt4::trigger::kTriggers.begin(),
+                                                           takt4::trigger::kTriggers.end(),
+                                                           takt4::trigger::Trigger::LockDownbeat) -
+                                                 takt4::trigger::kTriggers.begin()));
          }},
         {"a hue sweep",
          [&] {

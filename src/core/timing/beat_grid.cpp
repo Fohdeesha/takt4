@@ -113,6 +113,7 @@ void BeatGrid::goQuiet() noexcept {
     state_.noSignal = true;
     coasting_ = false;
     haveGood_ = false;
+    barOwed_ = false;
     // Whatever comes back is followed from wherever it is then.
     haveLast_ = false;
     indexKnown_ = false;
@@ -143,6 +144,10 @@ void BeatGrid::snap(std::int64_t at, const Grid& grid) noexcept {
     const double scaled = scale();
     const double period = 60.0 * kMicrosPerSecond / (grid.bpm * scaled);
     const bool lastIsNearer = sent_ && static_cast<double>(at - lastSentAt_) < 0.5 * period;
+    barOwed_ = !lastIsNearer;
+    if (lastIsNearer) {
+        ++state_.barsPlaced;
+    }
     if (!grid.anchored && !grid.onBeats) {
         // No phase of the source's own — a MIDI clock that has had no Start — so the operator,
         // pressing on a beat they can hear, is the only one who knows where the beats are. The
@@ -186,6 +191,10 @@ engine::EngineBeat BeatGrid::send(std::int64_t k, std::int64_t moment,
         if (barSet_ && beatInBarOf(j) == 1) {
             ++state_.bars;
         }
+    }
+    if (barOwed_) {
+        barOwed_ = false;
+        ++state_.barsPlaced;
     }
     // With no bar known, say so with 0 rather than guess one, as the tracker does.
     state_.beatInBar = barSet_ ? beatInBarOf(k) : 0;
@@ -381,6 +390,7 @@ std::optional<engine::EngineBeat> BeatGrid::advance(const GridReading& reading) 
         beat->event.locked = state_.locked;
         beat->event.acquired = state_.acquired;
         beat->event.locksEarned = state_.locksEarned;
+        beat->event.barsPlaced = state_.barsPlaced;
         beat->event.confidence = state_.confidence;
         beat->event.contrast = state_.contrast;
         beat->state = state_;

@@ -555,6 +555,8 @@ export component Pick inherits Rectangle {
     /// The entry the box shows: `model[current-index]`, or nothing for an index off the list.
     out property <string> shown: root.current-index >= 0 && root.current-index < root.model.length
         ? root.model[root.current-index] : "";
+    /// How wide the box has to be to show that entry whole, for a row with the room to give it.
+    out property <length> whole-width: entry-shown.preferred-width + root.pad-left + root.pad-right;
     /// The entry lit in the open list: the pointer's, or the keyboard's.
     private property <int> lit;
     private property <length> item-height: 30px;
@@ -598,7 +600,7 @@ export component Pick inherits Rectangle {
         ink: root.locked ? Wf.field-edge : Wf.off-edge;
     }
 
-    Text {
+    entry-shown := Text {
         x: root.pad-left;
         width: max(0px, parent.width - self.x - (root.usable ? root.pad-right : root.pad-left));
         height: parent.height;

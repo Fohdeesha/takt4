@@ -1630,6 +1630,7 @@ trigger::Context OutputRunner::contextAt(double now) const {
     // a run whose input has gone has none: see `overRun_`.
     context.acquired = state.acquired && !over;
     context.locksEarned = state.locksEarned;
+    context.barsPlaced = state.barsPlaced;
     context.meter = state.beatsPerBar;
     context.beatInBar = state.beatInBar;
     context.beats = state.beats;
@@ -1678,6 +1679,7 @@ void OutputRunner::fireBeat(const ScheduledBeat& beat, double now) {
     context.locked = beat.event.locked;
     context.acquired = beat.event.acquired;
     context.locksEarned = beat.event.locksEarned;
+    context.barsPlaced = beat.event.barsPlaced;
     context.meter = beat.event.beatsPerBar;
     context.beatInBar = beat.event.beatInBar;
     context.beats = beat.beats;

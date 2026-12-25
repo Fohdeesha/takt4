@@ -181,8 +181,11 @@ TEST_CASE("DOWNBEAT on a followed grid starts the bar on the beat nearest the pr
         CHECK(grid.state().bars == barsBefore + 1);
         CHECK(grid.state().barsDeclared == 1);
         CHECK(grid.state().declaredBar == grid.state().bars);
+        CHECK(grid.state().barsPlaced == 1);
         const std::vector<Sent> after = drive(grid, source, at, at + 5 * kSecond);
         REQUIRE(after.size() >= 5);
+        CHECK(after[0].beat.event.barsPlaced == 1);
+        CHECK(after[4].beat.event.barsPlaced == 1);
         // The beat after it is beat 2, carries the snap to the outputs, and the grid is unmoved.
         CHECK(after[0].beat.event.beatInBar == 2);
         CHECK(after[0].beat.event.snapped);
@@ -200,9 +203,12 @@ TEST_CASE("DOWNBEAT on a followed grid starts the bar on the beat nearest the pr
         at += 1000;
         CHECK(grid.state().beatInBar == 3); // nothing has moved yet
         CHECK(grid.state().barsDeclared == 0);
+        CHECK(grid.state().barsPlaced == 0);
         const std::vector<Sent> after = drive(grid, source, at, at + 5 * kSecond);
         REQUIRE(after.size() >= 5);
         CHECK(after[0].beat.event.beatInBar == 1);
+        CHECK(after[0].beat.event.barsPlaced == 1);
+        CHECK(after[4].beat.event.barsPlaced == 1);
         CHECK(after[0].beat.event.downbeat);
         CHECK(after[0].beat.event.snapped);
         CHECK(after[0].beat.state.bars == barsBefore + 1);

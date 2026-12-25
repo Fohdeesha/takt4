@@ -543,7 +543,7 @@ std::string describeWhen(const Rule::Config& rule, double rate) {
         text = "every downbeat";
         break;
     case trigger::Trigger::LockDownbeat:
-        text = "once after each lock, on its first beat 1";
+        text = "once after each lock or DOWNBEAT press, on the next beat 1";
         break;
     case trigger::Trigger::Euclid:
         text = std::to_string(rule.pulses) + " in " + counted(every, "beat", "beats") + " · " +

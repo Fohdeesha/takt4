@@ -349,6 +349,7 @@ TempoTracker::Gap TempoTracker::calledGap() const noexcept {
 void TempoTracker::placeBar(std::uint64_t place, std::uint64_t named,
                             std::uint64_t between) noexcept {
     operatorBar_ = true;
+    ++state_.barsPlaced;
     operatorPlace_ = place;
     operatorHalved_ = 1;
     operatorLeft_ = 0;
@@ -1750,6 +1751,7 @@ std::optional<BeatEvent> TempoTracker::process(const TrackedFrame& frame) noexce
     event.locked = state_.locked;
     event.acquired = state_.acquired;
     event.locksEarned = locksBefore_;
+    event.barsPlaced = state_.barsPlaced;
     event.confidence = state_.confidence;
     event.contrast = state_.contrast;
     return event;

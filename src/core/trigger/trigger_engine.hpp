@@ -338,8 +338,8 @@ public:
     static bool beatSatisfies(const Rule& rule, const Context& context) noexcept;
     /// `Trigger::LockDownbeat` at a beat. **Not at a bar a DOWNBEAT press declares**: that press
     /// comes up to half a beat after the beat it names, and what this rule is for — starting
-    /// something else's bar over — would start it that much late, with nothing to put it right
-    /// until the next lock. It goes on the beat 1 after, on time.
+    /// something else's bar over — would start it that much late. It goes on the beat 1 after, on
+    /// time.
     void onBeatAfterLock(Rule& rule, const Context& context);
 
 private:

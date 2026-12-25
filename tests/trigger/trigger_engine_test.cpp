@@ -803,6 +803,7 @@ TEST_CASE("a rule on the first beat 1 after a lock fires once a lock, on that be
     TriggerEngine engine(sink);
     engine.setRules({simple("resync", Trigger::LockDownbeat)});
     std::uint64_t locks = 0;
+    std::uint64_t placed = 0; // by DOWNBEAT
     bool acquired = false;
     bool locked = false;
     std::uint64_t beats = 0;
@@ -812,6 +813,7 @@ TEST_CASE("a rule on the first beat 1 after a lock fires once a lock, on that be
         at.locked = locked;
         at.acquired = acquired;
         at.locksEarned = locks;
+        at.barsPlaced = placed;
         return at;
     };
     // The rounds between two beats, then the beat.
@@ -911,6 +913,75 @@ TEST_CASE("a rule on the first beat 1 after a lock fires once a lock, on that be
         CHECK(sink.sent.size() == 1);
         beat(1);
         CHECK(sink.sent.size() == 2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a DOWNBEAT puts the bar somewhere else: the next beat 1, once a press") {
+        // The bar a lock was taken with can be the wrong one. The press put takt4's right, and the
+        // other end's bar stayed wrong until the next lock.
+        beat(2);
+        beat(3);
+        ++placed; // on the 3 just gone, which is beat 1
+        engine.onBarDeclared(context(1));
+        engine.advance(context(1));
+        CHECK(sink.sent.size() == 1);
+        beat(2);
+        beat(3);
+        beat(4);
+        CHECK(sink.sent.size() == 1);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+        ++placed; // on a beat 1 that was one already
+        beat(2);
+        beat(1);
+        beat(1);
+        CHECK(sink.sent.size() == 3);
+    }
+    SECTION("a DOWNBEAT on the beat to come goes with that beat") {
+        beat(2);
+        engine.advance(context(2));
+        ++placed; // counted with the beat, which is the bar's first
+        ++beats;
+        now += 0.5;
+        engine.onBeat(context(1));
+        CHECK(sink.sent.size() == 2);
+        beat(2);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a beat 1 of the bar before the press is not the press's") {
+        // Fired ahead on a prediction made before the press, a round after the state that has it.
+        ++placed;
+        engine.advance(context(2));
+        Context old = context(1);
+        old.barsPlaced = placed - 1;
+        engine.onBeat(old);
+        CHECK(sink.sent.size() == 1);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a DOWNBEAT and a lock before the same beat 1 are one") {
+        lock();
+        beat(3);
+        ++placed;
+        beat(4);
+        beat(1);
+        beat(1);
+        CHECK(sink.sent.size() == 2);
+    }
+    SECTION("a DOWNBEAT pressed in the hunt after a silence is the next lock's, once") {
+        locked = false;
+        acquired = false;
+        beat(2);
+        ++placed;
+        beat(3);
+        beat(1);
+        CHECK(sink.sent.size() == 1);
+        lock();
+        beat(4);
+        beat(1);
         beat(1);
         CHECK(sink.sent.size() == 2);
     }

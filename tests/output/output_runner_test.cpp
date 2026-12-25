@@ -22,6 +22,7 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
 #include <algorithm>
@@ -4409,6 +4410,98 @@ TEST_CASE("a lock taken on beat 3 is resynced on the next beat 1, and a pin let 
     CHECK(beat(1, true, true) == 1); // a new one, earned on a beat 1
     CHECK(beat(2, true) == 1);
     CHECK(beat(1, true) == 2);
+    runner.stop();
+}
+
+TEST_CASE("a DOWNBEAT pressed on a wrong bar starts Resolume's over on the next beat 1",
+          "[output][trigger][bar]") {
+    // The tracker's own beats and presses, through the output thread to the wire: the bar a lock
+    // was taken with is two beats out, and the press put takt4's right and left Resolume's where it
+    // was.
+    LoopbackReceiver resolume;
+    Transports::Config config;
+    takt4::output::OutputTarget target;
+    target.name = "resolume";
+    target.host = "127.0.0.1";
+    target.port = resolume.port();
+    config.outputs = {target};
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, config);
+    Rule::Config resync;
+    resync.id = "resync";
+    resync.trigger = takt4::trigger::Trigger::LockDownbeat;
+    resync.address = "/composition/tempocontroller/resync";
+    runner.post(OutputCommand::rules({resync}));
+    runner.start();
+    runner.setTracking(true);
+    takt4::tracking::TempoTracker::Options options;
+    options.octaveFold = false;
+    options.lockAfter = 5;
+    takt4::tracking::TempoTracker tracker(0.02, options);
+    std::uint64_t frame = 0;
+    int called = 0;
+    // `frames` on, the last of them with a beat on it when `beat`, and the filter's downbeat every
+    // fourth. What went out to Resolume meanwhile.
+    const auto play = [&](int frames, bool beat) {
+        for (int i = 0; i < frames; ++i) {
+            takt4::tracking::TrackedFrame at;
+            at.frameIndex = frame++;
+            at.intervalFrames = 23;
+            at.refinedIntervalFrames = 23.0;
+            at.bpm = 60.0 / (23.0 * 0.02);
+            at.tempoAgreement = 0.9;
+            at.beatsPerBar = 4;
+            if (beat && i + 1 == frames) {
+                at.emitted = called++ % 4 == 0 ? takt4::tracking::TrackedFrame::Emitted::Downbeat
+                                               : takt4::tracking::TrackedFrame::Emitted::Beat;
+            }
+            if (const std::optional<takt4::tracking::BeatEvent> event = tracker.process(at)) {
+                takt4::engine::EngineBeat sent;
+                sent.event = *event;
+                sent.state = tracker.state();
+                REQUIRE(source.push(sent));
+            }
+        }
+        source.publish(tracker.state());
+        waitForRounds(runner, 3);
+        int resyncs = 0;
+        while (resolume.ready(0)) {
+            resyncs += resolume.receive().find("tempocontroller/resync") != std::string::npos;
+        }
+        return resyncs;
+    };
+    int first = 0;
+    for (int i = 0; i < 24; ++i) {
+        first += play(23, true);
+    }
+    REQUIRE(tracker.state().locked);
+    REQUIRE(first == 1); // the lock's own
+    while (tracker.state().beatInBar != 3) {
+        REQUIRE(play(23, true) == 0);
+    }
+    const bool after = GENERATE(true, false);
+    INFO("pressed " << (after ? "just after the music's beat 1" : "just before the next"));
+    if (after) {
+        CHECK(play(4, false) == 0);
+        tracker.snapDownbeat();
+        CHECK(play(1, false) == 0); // not on the press, which is late by however long it took
+        CHECK(play(18, true) == 0);
+    } else {
+        CHECK(play(19, false) == 0);
+        tracker.snapDownbeat();
+        CHECK(play(1, false) == 0);
+        CHECK(play(3, true) == 1); // that beat is the bar's first, and on time
+        REQUIRE(tracker.state().beatInBar == 1);
+        CHECK(play(23, true) == 0);
+    }
+    REQUIRE(tracker.state().beatInBar == 2);
+    CHECK(play(23, true) == 0);
+    CHECK(play(23, true) == 0);
+    CHECK(play(23, true) == (after ? 1 : 0));
+    REQUIRE(tracker.state().beatInBar == 1);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(play(23, true) == 0); // once
+    }
     runner.stop();
 }
 

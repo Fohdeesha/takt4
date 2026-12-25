@@ -105,7 +105,7 @@ std::string_view labelOf(Trigger trigger) noexcept {
     case Trigger::Euclid:
         return "euclidean pattern";
     case Trigger::LockDownbeat:
-        return "first beat 1 after a lock";
+        return "beat 1 after a lock or DOWNBEAT";
     }
     return "";
 }
@@ -169,7 +169,7 @@ bool takesCooldown(Trigger trigger) noexcept {
     case Trigger::Bar:
     case Trigger::Downbeat:
     case Trigger::Euclid:
-    case Trigger::LockDownbeat: // once a lock already
+    case Trigger::LockDownbeat: // once a lock or a press already
         return false;
     }
     return false;
@@ -893,23 +893,24 @@ void Rule::changeNotSent() noexcept {
 }
 
 void Rule::watchLock(const Context& context) noexcept {
+    const std::uint64_t count = context.locksEarned + context.barsPlaced;
     if (!context.acquired) {
         // Hunting: nothing earned yet, and what comes will be one more than this.
-        locksSeen_ = context.locksEarned;
+        locksSeen_ = count;
         lockWaiting_ = false;
         return;
     }
     // Only upwards: the beat a lock is earned on carries the count from before it, and may reach
     // the rules a round after the state that says so.
-    if (locksSeen_ && context.locksEarned > *locksSeen_) {
+    if (locksSeen_ && count > *locksSeen_) {
         lockWaiting_ = true;
     }
-    locksSeen_ = std::max(locksSeen_.value_or(context.locksEarned), context.locksEarned);
+    locksSeen_ = std::max(locksSeen_.value_or(count), count);
 }
 
 bool Rule::lockWaitsFor(const Context& context) const noexcept {
     return lockWaiting_ && context.locked && context.beatInBar == 1 &&
-           context.locksEarned >= locksSeen_.value_or(0);
+           context.locksEarned + context.barsPlaced >= locksSeen_.value_or(0);
 }
 
 void Rule::forgetLock() noexcept {

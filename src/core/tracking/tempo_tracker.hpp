@@ -40,6 +40,11 @@ struct TempoState {
     /// the operator lets a pin go: that is the same record, and nothing was found. What a rule on
     /// the first beat 1 after a lock watches (`trigger::Trigger::LockDownbeat`).
     std::uint64_t locksEarned = 0;
+    /// **How many bars the operator has placed** since the run started: one for each DOWNBEAT,
+    /// moved or not, from when `beatInBar` goes by it — at the press where that names the beat just
+    /// gone, on the beat itself where that is still to come. The same rule watches it: what keeps a
+    /// bar of its own is started over on the operator's as it is on a lock's.
+    std::uint64_t barsPlaced = 0;
     /// The input has had no signal for a while (`BeatEngine::Options::noSignalSeconds`). The
     /// lock is dropped with it and `acquired` cleared; the tempo shown is the last one, held.
     bool noSignal = false;
@@ -129,6 +134,8 @@ struct BeatEvent {
     bool acquired = false;
     /// `TempoState::locksEarned` **before** this beat: a lock earned on it is the next beat's.
     std::uint64_t locksEarned = 0;
+    /// `TempoState::barsPlaced` as `beatInBar` goes by it: a bar placed on this beat is counted.
+    std::uint64_t barsPlaced = 0;
     double confidence = 0.0;
     double contrast = 0.0; ///< `TempoState::contrast` at this beat
     /// True on the first beat published under a snap's new bar phase. Link's

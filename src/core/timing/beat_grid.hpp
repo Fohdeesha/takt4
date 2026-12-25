@@ -207,6 +207,9 @@ private:
     bool snapPending_ = false;
     /// A snap whose new bar has not reached the outputs yet: the next beat sent carries it.
     bool snapUnsent_ = false;
+    /// A DOWNBEAT named the beat still to come: a bar placed (`TempoState::barsPlaced`) once that
+    /// beat is sent.
+    bool barOwed_ = false;
 
     /// When the last `kBeatRateGaps + 1` beats were sent, oldest first.
     std::array<std::int64_t, kBeatRateGaps + 1> sentAt_{};

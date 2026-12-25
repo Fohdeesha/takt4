@@ -50,11 +50,12 @@ enum class Trigger : std::uint8_t {
     /// typing two numbers, and they are locked to the tracker's own beat rather than to a
     /// clock of their own.
     Euclid,
-    /// **The first beat 1 after a lock is earned**, once a lock (`tracking::TempoState::
-    /// locksEarned`), about that beat's own moment: what a host's "resync" wants, which starts
-    /// its bar over wherever it is told to. On `LockChange` it went out as the lock was taken, and
-    /// a lock lands on any beat of the bar — one of the nine tried in ten landed on a 1 less than
-    /// half the time.
+    /// **The first beat 1 after a lock is earned, or after DOWNBEAT is pressed**, once for each
+    /// (`tracking::TempoState::locksEarned`, `barsPlaced`), about that beat's own moment: what a
+    /// host's "resync" wants, which starts its bar over wherever it is told to. On `LockChange` it
+    /// went out as the lock was taken, and a lock lands on any beat of the bar — one of the nine
+    /// tried in ten landed on a 1 less than half the time. And the bar a lock is taken with can be
+    /// the wrong one: the press that put takt4's right left the host's wrong until the next lock.
     LockDownbeat,
 };
 
@@ -945,11 +946,11 @@ public:
     /// one still wanting its beat 1 — taken as sent, neither was ever said.
     void changeNotSent() noexcept;
 
-    /// `Trigger::LockDownbeat`: keeps up with the locks earned. Called every round and at every
-    /// beat, whether or not the rule is enabled. One already held when the rule first looks — a
-    /// rule added mid-set — is where things are, and is owed nothing.
+    /// `Trigger::LockDownbeat`: keeps up with the locks earned and the bars DOWNBEAT has placed.
+    /// Called every round and at every beat, whether or not the rule is enabled. One already held
+    /// when the rule first looks — a rule added mid-set — is where things are, and is owed nothing.
     void watchLock(const Context& context) noexcept;
-    /// Whether this beat is the first beat 1 after a lock nothing has been sent for yet. It goes on
+    /// Whether this beat is the first beat 1 after one nothing has been sent for yet. It goes on
     /// being so until it is taken (`takeChange`): a condition that does not hold on that beat is
     /// tried again on the next beat 1.
     bool lockWaitsFor(const Context& context) const noexcept;
@@ -1089,8 +1090,8 @@ private:
     double lastBpmSeen_ = -1.0;
     double lastBpmMuted_ = 0.0; ///< the last a muted fire was about; 0 for none
     int lastLockedSeen_ = -1;
-    /// The locks earned as last looked at, or nothing before the first look; and whether the last
-    /// of them still wants its beat 1. See `watchLock`.
+    /// The locks earned and the bars placed by hand, together, as last looked at, or nothing before
+    /// the first look; and whether the last of them still wants its beat 1. See `watchLock`.
     std::optional<std::uint64_t> locksSeen_;
     bool lockWaiting_ = false;
     int lastIntensitySeen_ = -1;

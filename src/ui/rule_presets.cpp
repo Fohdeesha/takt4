@@ -115,10 +115,11 @@ std::vector<Rule::Config> rigPresetRules(std::size_t index) {
 
         Rule::Config resync;
         resync.id = "resync";
-        resync.name = "Resync Resolume on the first beat 1 after a lock";
+        resync.name = "Resync Resolume after a lock or DOWNBEAT";
         resync.enabled = true;
         // Resolume starts its bar over wherever this reaches it ("press Resync on the first beat of
-        // the new phrase"), and a lock is taken on any beat of the bar.
+        // the new phrase"), and a lock is taken on any beat of the bar — with the wrong bar now and
+        // then, which a DOWNBEAT puts right here and in Resolume both.
         resync.trigger = trigger::Trigger::LockDownbeat;
         resync.address = "/composition/tempocontroller/resync";
         resync.value.kind = GeneratorKind::Fixed;

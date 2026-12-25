@@ -245,7 +245,8 @@ TEST_CASE("rule presets: the picker follows the address", "[ui][trigger]") {
     REQUIRE(tempo.size() == 2);
     CHECK(tempo[1].address == "/composition/tempocontroller/resync");
     CHECK(tempo[1].trigger == takt4::trigger::Trigger::LockDownbeat);
-    CHECK(rule_text::describeWhen(tempo[1], 1.0) == "once after each lock, on its first beat 1");
+    CHECK(rule_text::describeWhen(tempo[1], 1.0) ==
+          "once after each lock or DOWNBEAT press, on the next beat 1");
     CHECK(std::string_view(rule_presets::kRigPresets[rule_presets::kLiberationPreset - 1])
               .rfind("Liberation", 0) == 0);
     CHECK(rule_presets::rigPresetRules(0).empty());

@@ -799,6 +799,13 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         window.set_trigger_takes_cooldown(true);
         window.set_beat_of_bar_shown(false); // nothing of the bar for a burst (`publishSelected`)
         window.set_when_summary(slint::SharedString("onset · at most once every 250 ms"));
+    } else if (state == "lock") {
+        // The trigger with the longest name: its box grows to hold it (`Pick::whole-width`).
+        window.set_trigger_index(9);
+        window.set_trigger_takes_every(false);
+        window.set_beat_of_bar_shown(false);
+        window.set_when_summary(
+            slint::SharedString("once after each lock or DOWNBEAT press, on the next beat 1"));
     } else if (state == "beat") {
         // A bar rule on beat 3 of every bar, sent half a beat late: the "and" of 3.
         window.set_every(1);

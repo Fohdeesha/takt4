@@ -1267,6 +1267,8 @@ export component RulesWindow inherits Window {
   /// at the pane's edge, which no pixel outside it shows.
   out property <length> body-least-width: sheets.min-width;
   out property <length> body-width: sheets.width;
+  /// And whether the box says the whole of the trigger's name.
+  out property <bool> trigger-name-whole: trigger-box.width >= trigger-box.whole-width;
   /// Whether the "send to" list is open — what a test finds the field by, where a popup can open
   /// above its field or below it as Slint finds room.
   out property <bool> routing-open;
@@ -1651,11 +1653,13 @@ export component RulesWindow inherits Window {
                   height: 34px;
                   spacing: 10px;
 
-                  Pick {
+                  trigger-box := Pick {
                     model: root.trigger-names;
                     current-index: root.trigger-index;
                     enabled: !root.none;
-                    width: 170px;
+                    // Whole where there is no count beside it to need the room: "beat 1 after a
+                    // lock or DOWNBEAT" lost the half that says what fires it.
+                    width: root.trigger-takes-every ? 170px : max(170px, self.whole-width);
                     horizontal-stretch: 0;
                     selected(index) => {
                       root.trigger-picked(index);
