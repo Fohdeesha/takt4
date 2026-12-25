@@ -670,6 +670,9 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
         }
         setMono(mono);
     });
+    window_->on_input_gain_changed([this](float db) { setInputGainDb(static_cast<double>(db)); });
+    window_->on_input_gain_typed(
+        [this](const slint::SharedString& text) { setInputGainTyped(std::string(text)); });
     window_->on_toggle_run([this] { requestToggleRun(); });
     window_->on_rescan_clicked([this] { rescanDevices(); });
     window_->on_messages_opened([this] { publishMessages(); });
@@ -888,6 +891,7 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
         [this](const std::vector<fixtures::FixtureProfile>& library) { library_ = library; });
 
     publishControlLimits(*window_);
+    setInputGainDb(settings.machine.inputGainDb);
     window_->set_tap_needs(static_cast<int>(taps_.options().needTaps));
 
     publishPortLists();
@@ -1743,6 +1747,7 @@ std::string WindowController::applyMachine(const settings::MachineSettings& mach
     // **The input**, found by name as a launch finds it — and left alone when it is the one in
     // use, so importing this rig's own file interrupts nothing. Another one, while listening, is
     // listened to instead: stopped, switched, started again on it, as STOP, a pick and START would.
+    setInputGainDb(machine.inputGainDb);
     const settings::MachineSettings now = currentSettings().machine;
     const bool sameInput = now.deviceName == machine.deviceName &&
                            now.hostApiName == machine.hostApiName &&
@@ -2116,6 +2121,31 @@ void WindowController::keepPickForRescan() {
     rescanKeep_->hostApiName = devices_[static_cast<std::size_t>(device_)].hostApiName;
     rescanKeep_->channel = channel_;
     rescanKeep_->mono = mono_;
+}
+
+void WindowController::setInputGainDb(double db) {
+    double clamped = audio::clampInputGainDb(db);
+    if (std::abs(clamped) < 1e-9) {
+        clamped = 0.0;
+    }
+    if (clamped != inputGainDb_) {
+        musicLevel_.reset();
+    }
+    inputGainDb_ = clamped;
+    tracker_.setInputGainDb(clamped);
+    window_->set_input_gain_db(static_cast<float>(clamped));
+}
+
+void WindowController::setInputGainTyped(const std::string& text) {
+    const std::optional<double> db = readDecibels(text);
+    if (!db) {
+        const int shown = static_cast<int>(std::lround(inputGainDb_));
+        setStatus("\"" + text + "\" is not a number of decibels, so the gain was left at " +
+                      (shown > 0 ? "+" : "") + std::to_string(shown) + " dB.",
+                  true);
+        return;
+    }
+    setInputGainDb(*db);
 }
 
 void WindowController::setMono(bool mono) {
@@ -3977,6 +4007,7 @@ settings::Settings WindowController::currentSettings() const {
     } else {
         out.machine.mono = mono_;
     }
+    out.machine.inputGainDb = inputGainDb_;
     // **The snapshot, not the live transports.** SAVE and EXPORT are pressed while a set is
     // running, and `OutputRunner::transports()` hands back references the output thread
     // replaces whole — a vector of targets, an optional port. Copying one while that thread

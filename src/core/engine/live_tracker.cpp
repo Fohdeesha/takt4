@@ -224,6 +224,14 @@ void LiveTracker::readyForRun() {
     engine_->start();
 }
 
+void LiveTracker::setInputGainDb(double db) noexcept {
+    const double clamped = audio::clampInputGainDb(db);
+    options_.stream.inputGainDb = clamped;
+    if (stream_) {
+        stream_->setGainDb(clamped);
+    }
+}
+
 bool LiveTracker::setMeters(const std::array<std::uint8_t, 4>& meters) {
     if (!validMeters(meters) || engine_->decoderKind() != tracking::Decoder::Forward) {
         return false;
@@ -397,6 +405,9 @@ LiveTracker::Progress LiveTracker::pollStart(std::string& error) {
     {
         const std::lock_guard<std::mutex> lock(opening_->slot->mutex);
         stream_ = std::move(opening_->slot->stream);
+    }
+    if (stream_) {
+        stream_->setGainDb(options_.stream.inputGainDb);
     }
     current_ = Running{opening_->device, opening_->selection};
     opening_.reset();

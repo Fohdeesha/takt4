@@ -363,4 +363,8 @@ std::string shortVersionLabel(std::string_view version, std::string_view commit)
 /// caller says so rather than guessing. Not clamped: that is the caller's, against its own limit.
 std::optional<double> readMilliseconds(std::string_view text);
 
+/// A number of decibels as somebody typed it into a reading (`Reading`): "12", "+12", "-6.5",
+/// "12 dB", "12db", with spaces anywhere around it. Not clamped.
+std::optional<double> readDecibels(std::string_view text);
+
 } // namespace takt4::ui

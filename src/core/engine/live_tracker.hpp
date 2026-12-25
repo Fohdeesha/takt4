@@ -243,6 +243,11 @@ public:
     BeatEngine& engine() noexcept { return *engine_; }
     const BeatEngine& engine() const noexcept { return *engine_; }
 
+    /// Software input gain in dB (`audio::kMinInputGainDb` to `audio::kMaxInputGainDb`). Takes
+    /// effect immediately while a stream is running, and is carried onto every stream opened after.
+    void setInputGainDb(double db) noexcept;
+    double inputGainDb() const noexcept { return options_.stream.inputGainDb; }
+
     /// The bar lengths beat detection models (`BeatEngine::setMeters`): put in place now while
     /// the engine is stopped, and otherwise as the run stops — **never under a run**, whose
     /// decoder would be pulled out from under its thread. False for a list `validMeters` refuses,

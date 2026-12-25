@@ -672,6 +672,7 @@ json documentOf(const Settings& settings) {
              {"hostApiName", settings.machine.hostApiName},
              {"channel", settings.machine.channel},
              {"mono", settings.machine.mono},
+             {"inputGainDb", settings.machine.inputGainDb},
              {"midiClockPort", clockPort},
              {"midiControlPort", settings.machine.midiControlPort},
              {"midiBindings", bindings},
@@ -744,6 +745,8 @@ Settings fromDocument(const json& document) {
             settings.machine.mono = false;
             settings.machine.stereoFromMono = true;
         }
+        read(machine, "inputGainDb", settings.machine.inputGainDb);
+        settings.machine.inputGainDb = audio::clampInputGainDb(settings.machine.inputGainDb);
         read(machine, "midiClockPort", settings.machine.midiClockPort);
         read(machine, "midiControlPort", settings.machine.midiControlPort);
         read(machine, "oscControlEnabled", settings.machine.oscControlEnabled);

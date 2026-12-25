@@ -577,6 +577,12 @@ export component MainWindow inherits Window {
   in-out property <float> latency-default-ms: 0;
   /// How far a single output's delay slider goes, in milliseconds — `kMaxOutputDelaySeconds`.
   in-out property <float> output-delay-limit-ms: 1000;
+  /// Software input gain in dB (`audio::kMinInputGainDb` to `audio::kMaxInputGainDb`), live while
+  /// listening to audio. Right-click resets to 0 dB.
+  in-out property <float> input-gain-db;
+  in-out property <float> input-gain-min-db: -24;
+  in-out property <float> input-gain-max-db: 36;
+  in-out property <float> input-gain-default-db: 0;
 
   // --- the two displays that carry the window ------------------------------------
   in-out property <[TracePoint]> trace;
@@ -781,6 +787,8 @@ export component MainWindow inherits Window {
   callback device-picked(int);
   callback channel-picked(int);
   callback input-mono-toggled(bool);
+  callback input-gain-changed(float);
+  callback input-gain-typed(string);
   callback toggle-run();
   /// START or STOP has been pressed and is being carried out, or has only just been — an ASIO
   /// driver can take seconds to open, and the window cannot draw while it does. The button
@@ -1610,6 +1618,43 @@ export component MainWindow inherits Window {
                   font-size: 14px;
                   horizontal-alignment: right;
                   vertical-alignment: center;
+                }
+              }
+
+              if !root.following: Rectangle { height: 4px; }
+
+              if !root.following: HorizontalLayout {
+                height: 24px;
+                spacing: 12px;
+                Text {
+                  text: "gain";
+                  width: 64px;
+                  color: Wf.ink;
+                  font-size: 14px;
+                  font-weight: 700;
+                  vertical-alignment: center;
+                }
+                Track {
+                  value: root.input-gain-db;
+                  minimum: root.input-gain-min-db;
+                  maximum: root.input-gain-max-db;
+                  step: 1;
+                  has-default: true;
+                  default-value: root.input-gain-default-db;
+                  moved(v) => {
+                    root.input-gain-db = v;
+                    root.input-gain-changed(v);
+                  }
+                }
+                Reading {
+                  width: 80px;
+                  align: right;
+                  text: round(root.input-gain-db) == 0 ? "0 dB"
+                    : (round(root.input-gain-db) > 0 ? "+" : "") + round(root.input-gain-db) + " dB";
+                  value-text: round(root.input-gain-db) == 0 ? "0" : round(root.input-gain-db);
+                  committed(text) => {
+                    root.input-gain-typed(text);
+                  }
                 }
               }
 
