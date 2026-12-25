@@ -142,6 +142,28 @@ public:
         /// 1 are all within 0.006 of the best.
         double nonBeatDivisor = 0.59;
         double downbeatScale = 0.81;
+        /// **What drum and bass at half its tempo pays**, in nats, for each beat with something
+        /// heard half-way through it: what a tempo half of 168 to 178 BPM has to earn over its
+        /// double to be the one called. Zero is nothing.
+        ///
+        /// Scored for what the network says of every beat (`nonBeatDivisor`), half of all drum and
+        /// bass was called at 84 to 89: of GiantSteps' 139 previews of it the tempo was right on
+        /// 0.88 at madmom's divisor and on 0.51 at the network's own. The two tempi are the same
+        /// music to the activations, but for beats in between that are a little weaker, so what
+        /// tells them apart is what music there is at each: with every beat of 168 to 178 heard,
+        /// nearly all of it is drum and bass. With it the tempo is right on 0.86 of those, and on
+        /// 0.88 of all 664 (0.80 without); over the 23 tracks of the electronic harness beat F is
+        /// 0.860 either way, and downbeat F 0.677 to 0.681.
+        ///
+        /// **Only where something was heard** (`offBeatLevel`). Charged on every beat, a plain
+        /// click at 86 was read at 172 and one at 84.5 drifted to 83; a slow beat with quiet
+        /// off-beats, or none, is left alone.
+        ///
+        /// Not under a window (`setTempoWindow`) nor a hold (`holdTempo`), which are the operator's
+        /// own word on the tempo, nor while coasting, when nothing is argued.
+        double halfTimeLean = 5.0;
+        /// What counts as something heard there: P(beat) or P(downbeat) at this or above.
+        double offBeatLevel = 0.5;
         /// Per-frame weight on a tempo outside the operator's window. 0.97 is what the
         /// prototype used: over a hundred frames an octave outside is down twenty times.
         double windowPenalty = 0.97;
@@ -312,6 +334,10 @@ private:
 
     void buildStateSpace();
     void buildTransitions();
+    /// The states where half of drum and bass's tempo has just had its half-way point.
+    void findHalfWay();
+    /// Takes `Options::halfTimeLean` from them, in `next_`, if something was heard there.
+    void leanFromHalfTime() noexcept;
     void combineWeights() noexcept;
     /// One frame's transition, `posterior_` into `next_`; `keepTempo` wraps every beat into
     /// the tempo it ended on instead of through the tempo-change rows.
@@ -353,6 +379,13 @@ private:
     /// Whether the hold weighs anything: all that is weighed while coasting (`weigh`).
     bool anyHold_ = false;
     double heldBpm_ = 0.0;
+    bool windowed_ = false; ///< a window is in force
+
+    // `Options::halfTimeLean`: the states that pay it, the weight it comes to, and how many
+    // frames back from there an off-beat is looked for.
+    std::vector<std::size_t> pastHalfWay_;
+    double halfTimeWeight_ = 1.0;
+    std::size_t halfWayFrames_ = 0;
 
     // Working storage, sized once.
     std::vector<double> posterior_;

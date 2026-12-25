@@ -145,14 +145,16 @@ void printUsage(std::ostream& out) {
         << "                      the waltz back)\n"
         << "      --decoder-fps N forward only: its frame rate, default 100\n"
         << "      --meter-margin M, --meter-change P, --meter-floor S, --floor E,\n"
-        << "      --predict F, --min-beat B, --non-beat-divisor D, --downbeat-scale S\n"
+        << "      --predict F, --min-beat B, --non-beat-divisor D, --downbeat-scale S,\n"
+        << "      --half-time-lean N\n"
         << "                      forward only, for tuning: the meter's incumbent margin,\n"
         << "                      the probability of a meter change at a bar, the least\n"
         << "                      share a meter's chain is kept at, the share of the\n"
         << "                      posterior spread uniformly each frame, how many\n"
         << "                      frames ahead the mean-phase rule commits a beat, the\n"
-        << "                      least share of a beat between two beats called, and the\n"
-        << "                      two numbers the activations are scored with\n"
+        << "                      least share of a beat between two beats called, the two\n"
+        << "                      numbers the activations are scored with, and what half of\n"
+        << "                      drum and bass's tempo has to earn a beat over the whole\n"
         << "      --hold BPM      pin the decoder to this tempo and track phase only\n"
         << "                      (forward only; the particle filter cannot)\n"
         << "      --no-pulse-wait lock without first hearing a beat: noise, a pad or a\n"
@@ -869,6 +871,8 @@ TrackArgs parseTrackArgs(const std::vector<std::string_view>& args) {
             out.forward.nonBeatDivisor = parseDouble(value(), arg);
         } else if (arg == "--downbeat-scale") {
             out.forward.downbeatScale = parseDouble(value(), arg);
+        } else if (arg == "--half-time-lean") {
+            out.forward.halfTimeLean = parseDouble(value(), arg);
         } else if (arg == "--hold") {
             out.holdBpm = parseDouble(value(), arg);
             if (!(out.holdBpm > 0.0)) {

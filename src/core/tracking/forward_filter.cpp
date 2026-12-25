@@ -24,6 +24,9 @@ const double kDensityFloor = std::exp(-30.0);
 /// A softmax over three classes sums to one; the two carried here to at most 0.999 so the
 /// non-beat density stays positive, as the prototype clipped them.
 constexpr double kActivationCeiling = 0.999;
+/// Drum and bass, for `Options::halfTimeLean`: where nine in ten of it is.
+constexpr double kDrumAndBassLow = 168.0;
+constexpr double kDrumAndBassHigh = 178.0;
 
 } // namespace
 
@@ -46,6 +49,11 @@ ForwardFilter::ForwardFilter(Options options) : options_(options) {
     if (!(options_.nonBeatDivisor > 0.0) || !(options_.downbeatScale > 0.0) ||
         !std::isfinite(options_.nonBeatDivisor) || !std::isfinite(options_.downbeatScale)) {
         throw std::invalid_argument("ForwardFilter: the scales of the densities are positive");
+    }
+    if (!(options_.halfTimeLean >= 0.0) || !std::isfinite(options_.halfTimeLean) ||
+        !(options_.offBeatLevel >= 0.0) || !(options_.offBeatLevel <= 1.0)) {
+        throw std::invalid_argument("ForwardFilter: the leaning is nats a beat, none or more, and "
+                                    "its off-beat an activation, 0 to 1");
     }
     if (!(options_.windowPenalty > 0.0) || !(options_.windowPenalty <= 1.0) ||
         !(options_.holdPenalty > 0.0) || !(options_.holdPenalty <= 1.0)) {
@@ -87,6 +95,7 @@ ForwardFilter::ForwardFilter(Options options) : options_(options) {
     intervalMass_.assign(n, 0.0);
     patternMass_.assign(patterns_.size(), 0.0);
     beatMarginal_.assign(statesPerBeat_, 0.0);
+    findHalfWay();
     reset();
 }
 
@@ -269,7 +278,54 @@ void ForwardFilter::combineWeights() noexcept {
     }
 }
 
+void ForwardFilter::findHalfWay() {
+    pastHalfWay_.clear();
+    halfWayFrames_ = 0;
+    for (std::size_t i = 0; i < intervals_.size(); ++i) {
+        const double twice = 2.0 * bpmOfInterval(i);
+        if (twice < kDrumAndBassLow || twice > kDrumAndBassHigh) {
+            continue;
+        }
+        // A beat zone past half-way, so that a beat there has been and gone; and what is looked
+        // back over from there is a zone either side of it.
+        const std::uint32_t interval = intervals_[i];
+        const std::uint32_t zone =
+            (interval + options_.observationLambda - 1) / options_.observationLambda;
+        const std::uint32_t phase = std::min(interval / 2 + zone, interval - 1);
+        halfWayFrames_ =
+            std::max<std::size_t>(halfWayFrames_, 2 * interval / options_.observationLambda);
+        for (const Pattern& pattern : patterns_) {
+            for (std::uint32_t beat = 0; beat < pattern.meter; ++beat) {
+                pastHalfWay_.push_back(pattern.offset +
+                                       static_cast<std::size_t>(beat) * statesPerBeat_ +
+                                       firstOfInterval_[i] + phase);
+            }
+        }
+    }
+    halfWayFrames_ = std::min(halfWayFrames_, recentLevel_.size());
+    halfTimeWeight_ = std::exp(-options_.halfTimeLean);
+}
+
+void ForwardFilter::leanFromHalfTime() noexcept {
+    if (windowed_ || anyHold_) {
+        return;
+    }
+    const std::size_t kept = recentLevel_.size();
+    double loudest = 0.0;
+    for (std::size_t back = 1; back <= halfWayFrames_; ++back) {
+        loudest = std::max(loudest, recentLevel_[(recentAt_ + kept - back) % kept]);
+    }
+    if (loudest < options_.offBeatLevel) {
+        return;
+    }
+    // Every state passes that point once a beat, so each beat pays once.
+    for (const std::size_t state : pastHalfWay_) {
+        next_[state] *= halfTimeWeight_;
+    }
+}
+
 void ForwardFilter::setTempoWindow(double minBpm, double maxBpm, bool enabled) noexcept {
+    windowed_ = enabled;
     for (std::size_t i = 0; i < intervals_.size(); ++i) {
         const double bpm = bpmOfInterval(i);
         const bool inside = !enabled || (bpm >= minBpm && bpm <= maxBpm);
@@ -479,6 +535,9 @@ TrackedFrame ForwardFilter::process(float beatActivation, float downbeatActivati
     coasting_ = coasting;
 
     transition(coasting);
+    if (!coasting) {
+        leanFromHalfTime();
+    }
     weigh(coasting ? nullptr : density);
     if (heard) {
         lastEvidence_ = counter_;

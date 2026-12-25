@@ -78,6 +78,37 @@ Run track(ForwardFilter& filter, const std::vector<std::pair<float, float>>& act
     return run;
 }
 
+/// Fifteen seconds of a beat as the network shows one, every fourth a downbeat, with another
+/// half-way between each two that reaches `between`.
+std::vector<std::pair<float, float>> withOffBeats(double bpm, double between) {
+    const double period = 6000.0 / bpm; // frames, at 100 a second
+    std::vector<std::pair<float, float>> out;
+    for (int f = 0; f < 1500; ++f) {
+        const double beat = std::round(f / period);
+        const double offBeat = std::floor(f / period) + 0.5;
+        const auto peak = [&](double at, double height) {
+            return height * std::max(0.0, 1.0 - std::abs(f - at * period) / 4.0);
+        };
+        const double level = std::max({0.03, peak(beat, 0.9), peak(offBeat, between)});
+        const bool downbeat = std::fmod(beat, 4.0) == 0.0 && peak(beat, 0.9) > 0.0;
+        out.emplace_back(static_cast<float>(level * (downbeat ? 0.3 : 0.95)),
+                         static_cast<float>(level * (downbeat ? 0.7 : 0.05)));
+    }
+    return out;
+}
+
+/// What the filter calls the tempo over the last five seconds of it: between two whole-frame
+/// intervals one frame alone says one or the other.
+double tempoOf(ForwardFilter& filter, const std::vector<std::pair<float, float>>& activations) {
+    constexpr std::size_t kLast = 500;
+    double sum = 0.0;
+    for (std::size_t f = 0; f < activations.size(); ++f) {
+        const double bpm = filter.process(activations[f].first, activations[f].second).bpm;
+        sum += f + kLast >= activations.size() ? bpm : 0.0;
+    }
+    return sum / static_cast<double>(kLast);
+}
+
 } // namespace
 
 TEST_CASE("the forward filter's state space is madmom's bar-pointer model at 100 fps",
@@ -772,6 +803,76 @@ TEST_CASE("a frame the network knows nothing about is evidence for no tempo",
     CHECK(was > 0.1);
 }
 
+TEST_CASE("drum and bass is called at its own tempo, and a slow beat at its own",
+          "[tracking][forward]") {
+    // Scored by the network's own numbers, half of all drum and bass was called at half its tempo:
+    // every other beat of it is a little weaker, and that was enough.
+    ForwardFilter::Options even;
+    even.halfTimeLean = 0.0;
+
+    SECTION("with every beat heard, the weaker ones too") {
+        for (const double bpm : {170.0, 174.0, 176.0}) {
+            INFO(bpm << " BPM, every other beat weaker");
+            const auto music = withOffBeats(bpm / 2.0, 0.75);
+            ForwardFilter filter;
+            CHECK(tempoOf(filter, music) == Approx(bpm).margin(1.0));
+            ForwardFilter without(even);
+            CHECK(tempoOf(without, music) == Approx(bpm / 2.0).margin(1.0));
+        }
+    }
+
+    SECTION("in a bar of three and four as well") {
+        ForwardFilter::Options both;
+        both.meters = {3, 4, 0, 0};
+        ForwardFilter filter(both);
+        CHECK(tempoOf(filter, withOffBeats(87.0, 0.75)) == Approx(174.0).margin(1.0));
+    }
+
+    SECTION("a slow beat with nothing between, or little, keeps its tempo") {
+        for (const double bpm : {85.0, 87.0, 88.0}) {
+            for (const double between : {0.0, 0.45}) {
+                INFO(bpm << " BPM, " << between << " between its beats");
+                const auto music = withOffBeats(bpm, between);
+                ForwardFilter filter;
+                ForwardFilter without(even);
+                const double called = tempoOf(filter, music);
+                CHECK(called == Approx(bpm).margin(1.0));
+                CHECK(called == Approx(tempoOf(without, music)).margin(0.01));
+            }
+        }
+    }
+
+    SECTION("and a slow tempo outside its half is not charged for its off-beats") {
+        for (const double bpm : {80.0, 95.0}) {
+            INFO(bpm << " BPM");
+            const auto music = withOffBeats(bpm, 0.75);
+            ForwardFilter filter;
+            ForwardFilter without(even);
+            CHECK(tempoOf(filter, music) == Approx(tempoOf(without, music)).margin(0.01));
+        }
+    }
+
+    SECTION("a window or a hold is the operator's word on it") {
+        const auto music = withOffBeats(87.0, 0.75);
+        ForwardFilter windowed;
+        windowed.setTempoWindow(50.0, 215.0, true); // both tempi are inside it
+        windowed.reset();                           // and it outlives a reset
+        CHECK(tempoOf(windowed, music) == Approx(87.0).margin(0.5));
+        windowed.setTempoWindow(50.0, 215.0, false);
+        windowed.reset();
+        CHECK(tempoOf(windowed, music) == Approx(174.0).margin(1.0));
+
+        ForwardFilter held;
+        ForwardFilter heldEven(even);
+        held.holdTempo(84.0); // its edge: one interval the leaning would charge, one it would not
+        heldEven.holdTempo(84.0);
+        const auto slow = withOffBeats(84.0, 0.75);
+        for (const auto& [beat, down] : slow) {
+            REQUIRE(held.process(beat, down).bpm == heldEven.process(beat, down).bpm);
+        }
+    }
+}
+
 TEST_CASE("nonsensical forward filter options are refused", "[tracking][forward]") {
     ForwardFilter::Options bad;
     bad.fps = 0;
@@ -793,6 +894,17 @@ TEST_CASE("nonsensical forward filter options are refused", "[tracking][forward]
         CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
         bad = {};
         bad.downbeatScale = scale;
+        CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
+    }
+    for (const double lean : {-1.0, std::numeric_limits<double>::quiet_NaN(),
+                              std::numeric_limits<double>::infinity()}) {
+        bad = {};
+        bad.halfTimeLean = lean;
+        CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
+    }
+    for (const double level : {-0.1, 1.1, std::numeric_limits<double>::quiet_NaN()}) {
+        bad = {};
+        bad.offBeatLevel = level;
         CHECK_THROWS_AS(ForwardFilter(bad), std::invalid_argument);
     }
     bad = {};
