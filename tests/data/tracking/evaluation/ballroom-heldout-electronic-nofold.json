@@ -59,8 +59,8 @@
       "files": 4
     },
     "Waltz": {
-      "Downbeat F-measure": 0.7656042459724589,
-      "F-measure": 0.8053781697636846,
+      "Downbeat F-measure": 0.7574403940141405,
+      "F-measure": 0.7958825806848466,
       "files": 11
     }
   },
@@ -69,67 +69,67 @@
   "summary": {
     "Any Metric Level Continuous": {
       "files": 70,
-      "mean": 0.8695910321168322,
-      "median": 0.9329588014981274
+      "mean": 0.8577440555639733,
+      "median": 0.9323938297467149
     },
     "Any Metric Level Total": {
       "files": 70,
-      "mean": 0.9093739190756744,
+      "mean": 0.9050821324309466,
       "median": 0.9333333333333333
     },
     "Cemgil": {
       "files": 70,
-      "mean": 0.8726076216560977,
+      "mean": 0.8711139921074446,
       "median": 0.9245900505574571
     },
     "Cemgil Best Metric Level": {
       "files": 70,
-      "mean": 0.8726076216560977,
+      "mean": 0.8711139921074446,
       "median": 0.9245900505574571
     },
     "Correct Metric Level Continuous": {
       "files": 70,
-      "mean": 0.8695017464025465,
-      "median": 0.9329588014981274
+      "mean": 0.8576547698496876,
+      "median": 0.9323938297467149
     },
     "Correct Metric Level Total": {
       "files": 70,
-      "mean": 0.9093739190756744,
+      "mean": 0.9050821324309466,
       "median": 0.9333333333333333
     },
     "Downbeat F-measure": {
       "files": 70,
-      "mean": 0.9024675404131176,
+      "mean": 0.9011846493910962,
       "median": 0.9622507122507122
     },
     "F-measure": {
       "files": 70,
-      "mean": 0.9350625183247884,
+      "mean": 0.9335703543266851,
       "median": 0.9649122807017544
     },
     "Goto": {
       "files": 70,
-      "mean": 0.8,
+      "mean": 0.7857142857142857,
       "median": 1.0
     },
     "Information gain": {
       "files": 70,
-      "mean": 0.5925047131831601,
+      "mean": 0.5907526513996256,
       "median": 0.5985136034968737
     },
     "P-score": {
       "files": 70,
-      "mean": 0.9282977392477694,
-      "median": 0.9344242713807931
+      "mean": 0.9275876650082834,
+      "median": 0.9340659340659341
     },
     "Tempo accuracy 1": {
       "files": 70,
-      "mean": 1.0,
+      "mean": 0.9857142857142858,
       "median": 1.0
     },
     "Tempo accuracy 2": {
       "files": 70,
-      "mean": 1.0,
+      "mean": 0.9857142857142858,
       "median": 1.0
     }
   },
