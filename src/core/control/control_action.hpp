@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -128,8 +129,51 @@ std::optional<ControlTarget> targetOf(std::string_view verb);
 /// (`PanicRelease`), a button of its own.
 bool takesArgument(ControlAction action) noexcept;
 
+/// The five that ask the tracker, about what it is hearing at the press: a tap, DOWNBEAT, ÷2, ×2
+/// and the pin.
+bool actsOnTheMusic(ControlAction action) noexcept;
+
 /// A short label for a UI list or a console listing.
 std::string_view labelOf(ControlAction action) noexcept;
+
+/// What came of an order from a control surface: carried out, or why not. `OscControl` tells its
+/// sender (`/status/refused`), who hears nothing otherwise and cannot see takt4's window.
+enum class Outcome : std::uint8_t {
+    /// Carried out — or a button let go of, which asks for nothing.
+    Done,
+    /// It needs a number and came without one: `lock`, `bar`, a rule's `enable`, `mute`, `rate`.
+    NoValue,
+    /// A NaN or an infinity, which nobody means.
+    NotFinite,
+    /// `bar` with something other than a whole number from 1 up.
+    NotABar,
+    /// `bar` with a 0, which is a button let go of. Nothing was asked for, so nothing is said of
+    /// it; and it is not `Done`, or it would be counted as acted on.
+    LetGo,
+    /// What came with it is of no type takt4 reads: a double, say.
+    Unreadable,
+    /// A tap or a pin while the tempo is Link's, a MIDI clock's or the CDJs'.
+    Following,
+    /// A press that acts on what takt4 hears, with nothing to be heard: it is stopped, its input is
+    /// gone or still being opened, or what it follows is not there yet.
+    NothingHeard,
+    /// No rule has the id it names.
+    NoSuchRule,
+    /// `manual` under PANIC.
+    Panicked,
+    /// More than takt4 takes at once.
+    Busy,
+    /// Nothing here to carry it out: a surface wired to no rules.
+    NotWired,
+    /// Under `/ctl/`, and nothing takt4 knows.
+    Unknown,
+    /// Not under `/ctl/` at all: another program's, which is none of takt4's to answer.
+    NotOurs,
+};
+
+/// Why, for whoever sent it: "no rule has this id". Empty where there is nothing to say: `Done`,
+/// `LetGo` and `NotOurs`.
+std::string_view reasonFor(Outcome outcome) noexcept;
 
 /// One control surface's route in: the actions it can ask for, and nothing else.
 ///
@@ -160,6 +204,14 @@ public:
     void setRuleControl(RuleControl* rules) noexcept { rules_ = rules; }
     RuleControl* ruleControl() const noexcept { return rules_; }
 
+    /// **Whether takt4 is hearing anything now**, its input or what it follows, asked on the
+    /// surface's own thread at each press that acts on it: a tap, DOWNBEAT, ÷2, ×2, a pin, a bar's
+    /// number. While it is not, those are refused here and go no further. START would drop them;
+    /// but passed on, three taps while stopped, or while the input was still being opened, moved
+    /// the BPM window of the run after. Set before the surface listens, and to stay callable until
+    /// it has stopped; not set, as in a test of the actions alone, every press is passed on.
+    void setHearing(std::function<bool()> hearing) { hearing_ = std::move(hearing); }
+
     /// Acts on one target, reading this object's own steady clock for anything that needs
     /// a time. False when the action needed an argument and was not given one, or needed a
     /// rule control and has none; true otherwise — including a tap that only counts towards
@@ -170,12 +222,16 @@ public:
     /// driven and what lets a test tap out a tempo without spending it in real time.
     bool apply(const ControlTarget& target, std::optional<double> argument, double nowSeconds);
 
+    /// The same again, saying why it was not carried out. **What is refused has not been passed
+    /// on**, to the tracker or the rules: a sender told so may well ask again.
+    Outcome order(const ControlTarget& target, std::optional<double> argument, double nowSeconds);
+
     /// `/ctl/bar <n>`: the bar playing is bar `n` (`RuleControl::setBar`). A whole number, 1 or
     /// more, as an int or a float with nothing after the point; anything else is refused rather
     /// than rounded, and so is the address where nothing is wired to the rules. Not a
     /// `ControlAction`: each of those is offered to a MIDI pad, whose value would be a bar number
     /// nobody meant.
-    bool setBar(std::optional<double> argument);
+    Outcome setBar(std::optional<double> argument);
 
     /// Seconds since this surface was created, on its own steady clock.
     double nowSeconds() const noexcept;
@@ -184,8 +240,11 @@ public:
     void resetTaps() noexcept { taps_.reset(); }
 
 private:
+    bool hearing() const { return !hearing_ || hearing_(); }
+
     engine::BeatSource& beats_;
     RuleControl* rules_ = nullptr;
+    std::function<bool()> hearing_;
     tracking::TapTempo taps_;
     const std::chrono::steady_clock::time_point started_ = std::chrono::steady_clock::now();
 };

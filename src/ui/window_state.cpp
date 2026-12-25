@@ -352,7 +352,7 @@ TimingView describeTiming(const TimingFacts& facts) {
     // Waiting for the source: started, and nothing to follow — never heard since START, or gone
     // for longer than the coast.
     view.waiting = !facts.state.locked && !facts.coasting;
-    view.waitingWord = link ? "no peers" : "no clock";
+    view.waitingWord = link ? remote::StateWord("no peers") : remote::StateWord("no clock");
     view.stripBeat = static_cast<int>(facts.state.beatInBar);
     if (view.stripBeat > 0) {
         view.stripLabel =
@@ -534,7 +534,7 @@ void publishTimingView(MainWindow& window, const TimingView& view) {
     window.set_timing_problem(shown(view.problem));
     window.set_timing_waiting(view.waiting);
     window.set_timing_wait_tone(static_cast<int>(view.wait));
-    window.set_timing_waiting_word(shown(view.waitingWord));
+    window.set_timing_waiting_word(shown(std::string(std::string_view(view.waitingWord))));
     window.set_timing_coasting(view.coasting);
     window.set_strip_beat(view.stripBeat);
     window.set_strip_ticks(view.stripTicks);

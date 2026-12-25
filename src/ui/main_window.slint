@@ -687,6 +687,8 @@ export component MainWindow inherits Window {
   in-out property <bool> osc-remote-setup;
   /// The word the tempo panel says the state in — "locked", "hunting", "no audio", "coasting" — and
   /// the remote status says it in too (`/status/state`), so the two cannot say different things.
+  /// **Not to be reworded for looks**: show controllers go by these, and the README lists them
+  /// (`remote::kStateWords`). A panel that should read otherwise needs a text of its own.
   out property <string> lock-word: !root.running ? "stopped"
     : root.following ? (root.timing-waiting ? root.timing-waiting-word
                         : root.timing-coasting ? "coasting"

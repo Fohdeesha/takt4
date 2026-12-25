@@ -63,11 +63,23 @@ std::string OscControl::lastMessage() const {
 }
 
 bool OscControl::dispatch(std::string_view address, std::optional<double> argument) {
+    return order(address, argument) == Outcome::Done;
+}
+
+bool OscControl::isOurs(std::string_view address) const {
     // Every control address hangs off `<prefix>/ctl/`. A message for another app's
     // namespace is not ours to act on, however familiar the tail looks.
     const std::string base = config_.prefix + "/ctl/";
-    if (address.size() <= base.size() || address.compare(0, base.size(), base) != 0) {
-        return false;
+    return address.size() > base.size() && address.starts_with(base);
+}
+
+std::string_view OscControl::verbOf(std::string_view address) const {
+    return address.substr(config_.prefix.size() + 5); // "/ctl/"
+}
+
+Outcome OscControl::order(std::string_view address, std::optional<double> argument) {
+    if (!isOurs(address)) {
+        return Outcome::NotOurs;
     }
 
     // Which leaves the verb, which is the whole of what this surface knows. What each one
@@ -75,14 +87,27 @@ bool OscControl::dispatch(std::string_view address, std::optional<double> argume
     // shared with the MIDI bindings so the two surfaces cannot drift apart. `rule/<id>/enable`
     // is the one verb that carries a name as well; `targetOf` is what splits it out. `bar` is
     // this surface's alone: see `ControlSurface::setBar`.
-    if (address.substr(base.size()) == "bar") {
+    const std::string_view verb = verbOf(address);
+    if (verb == "bar") {
         return surface_.setBar(argument);
     }
-    const std::optional<ControlTarget> target = targetOf(address.substr(base.size()));
-    if (!target) {
-        return false;
+    const std::optional<ControlTarget> target = targetOf(verb);
+    return target ? surface_.order(*target, argument, surface_.nowSeconds()) : Outcome::Unknown;
+}
+
+void OscControl::sayRefused(const remote::Endpoint& to, std::string_view address, Outcome outcome) {
+    const std::string_view why = reasonFor(outcome);
+    if (why.empty() || address.ends_with("/refused")) {
+        return;
     }
-    return surface_.apply(*target, argument);
+    {
+        const std::lock_guard<std::mutex> lock(replyMutex_);
+        if (!refusals_.take()) {
+            repliesHeld_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    (void)reply(to, remote::refusedMessage(config_.prefix, address, why));
 }
 
 bool OscControl::dispatchRemote(std::span<const std::byte> packet, const remote::Endpoint& from) {
@@ -92,23 +117,39 @@ bool OscControl::dispatchRemote(std::span<const std::byte> packet, const remote:
 
 void OscControl::handle(std::span<const std::byte> packet) noexcept {
     const std::optional<OscView> message = parseOsc(packet);
-    if (!message) {
+    // One it cannot read may still have an address that says it was meant for takt4: it has a value
+    // of a type takt4 does not know, or one cut short.
+    const std::string_view address = message ? message->address() : addressOf(packet);
+    if (address.empty()) {
         // Not an OSC message at all. Counted, because a control surface pointed at
         // the wrong port looks exactly like a broken one otherwise.
         ignored_.fetch_add(1, std::memory_order_relaxed);
         return;
     }
 
-    bool acted = false;
-    bool remote = false;
+    Outcome outcome = Outcome::Unknown;
     try {
-        remote = handleRemote(*message, receiver_->lastFrom());
-        acted = remote || dispatch(message->address(), message->number(0));
+        const remote::Endpoint from = receiver_->lastFrom();
+        if (message) {
+            outcome =
+                handleRemote(*message, from) ? Outcome::Done : order(address, message->number(0));
+        } else if (isOurs(address)) {
+            // **PANIC takes anything**, and what cannot be read is that too: a halt is the last
+            // thing to be turned away for the type of a value it has no use for.
+            const std::optional<ControlTarget> target = targetOf(verbOf(address));
+            outcome = target && target->action == ControlAction::Panic
+                          ? order(address, std::nullopt)
+                          : Outcome::Unreadable;
+        } else {
+            outcome = Outcome::NotOurs;
+        }
+        sayRefused(from, address, outcome);
     } catch (...) {
-        // Nothing in dispatch throws today, and a control surface must not be able to
+        // Nothing in there throws today, and a control surface must not be able to
         // take the process down by sending something unexpected if one ever does.
-        acted = false;
+        outcome = Outcome::Unknown;
     }
+    const bool acted = outcome == Outcome::Done;
 
     if (acted) {
         handled_.fetch_add(1, std::memory_order_relaxed);
@@ -117,8 +158,12 @@ void OscControl::handle(std::span<const std::byte> packet) noexcept {
     }
     try {
         const std::lock_guard<std::mutex> lock(lastMutex_);
-        last_ = std::string(message->address()) + (acted ? "" : "  (not understood)") + "  from " +
-                receiver_->lastSender();
+        const bool unknown = outcome == Outcome::Unknown || outcome == Outcome::NotOurs;
+        last_ = std::string(address) +
+                (unknown                      ? "  (not understood)"
+                 : reasonFor(outcome).empty() ? ""
+                                              : "  (refused)") +
+                "  from " + receiver_->lastSender();
     } catch (...) {
         // No memory for the line: the counts above still say it came.
     }
@@ -173,19 +218,26 @@ bool OscControl::reply(const remote::Endpoint& to, std::span<const std::byte> pa
     }
     {
         const std::lock_guard<std::mutex> lock(replyMutex_);
-        const auto now = std::chrono::steady_clock::now();
-        if (replyRefilled_ != std::chrono::steady_clock::time_point{}) {
-            const double seconds = std::chrono::duration<double>(now - replyRefilled_).count();
-            replyTokens_ = std::min(kRepliesPerSecond, replyTokens_ + seconds * kRepliesPerSecond);
-        }
-        replyRefilled_ = now;
-        if (replyTokens_ < 1.0) {
+        if (!replies_.take()) {
             repliesHeld_.fetch_add(1, std::memory_order_relaxed);
             return false;
         }
-        replyTokens_ -= 1.0;
     }
     return receiver_->sendTo(to, packet);
+}
+
+bool OscControl::Allowance::take() noexcept {
+    const auto now = std::chrono::steady_clock::now();
+    if (filled_ != std::chrono::steady_clock::time_point{}) {
+        const double seconds = std::chrono::duration<double>(now - filled_).count();
+        left_ = std::min(perSecond_, left_ + seconds * perSecond_);
+    }
+    filled_ = now;
+    if (left_ < 1.0) {
+        return false;
+    }
+    left_ -= 1.0;
+    return true;
 }
 
 void OscControl::answer(const remote::Command& command, bool ok, std::string_view note) {
@@ -272,6 +324,33 @@ bool OscControl::handleRemote(const OscView& message, const remote::Endpoint& fr
         }
         for (const remote::Packet& packet :
              remote::presetMessages(config_.prefix, settings::listPresets(folder))) {
+            (void)reply(from, packet);
+        }
+        queriesAnswered_.fetch_add(1, std::memory_order_relaxed);
+        if (command.seq) {
+            answer(command, true, "");
+        }
+        return true;
+    }
+    if (verb == "rules") {
+        // From the rules themselves and not by way of the window, with every order before this
+        // one carried out: a mute and this question can come in one datagram.
+        numbered(0);
+        if (released) {
+            return true;
+        }
+        if (surface_.ruleControl() == nullptr) {
+            refuse(command, reasonFor(Outcome::NotWired));
+            return true;
+        }
+        std::vector<remote::Packet> packets =
+            remote::ruleMessages(config_.prefix, surface_.ruleControl()->ruleRows());
+        if (static_cast<double>(packets.size()) > kRepliesPerSecond / 2.0) {
+            // More than a second's replies will carry, and the count that ends them would be the
+            // one held back: several to a datagram instead.
+            packets = remote::bundlesOf(packets);
+        }
+        for (const remote::Packet& packet : packets) {
             (void)reply(from, packet);
         }
         queriesAnswered_.fetch_add(1, std::memory_order_relaxed);

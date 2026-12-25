@@ -720,6 +720,47 @@ TEST_CASE("a push button that sends 1 then 0 taps once a press", "[control]") {
     }
 }
 
+TEST_CASE("a pad pressed while nothing is heard reaches nothing", "[control]") {
+    // Pads are pressed between sets as much as during them, and while a driver takes its seconds
+    // over opening: three taps on one moved the BPM window of the run after.
+    auto engine = makeEngine();
+    MidiControl control(*engine, inputs(), offline());
+    bool heard = false;
+    control.setHearing([&heard] { return heard; });
+    for (const auto& [number, action] : {std::pair{std::uint8_t{36}, ControlAction::Tap},
+                                         {std::uint8_t{37}, ControlAction::Lock}}) {
+        MidiBinding pad;
+        pad.number = number;
+        pad.target = action;
+        REQUIRE(control.bind(pad));
+    }
+    const auto press = [&control](std::uint8_t number, std::uint8_t velocity) {
+        CHECK(control.dispatch(MidiEvent{MidiEvent::Kind::Note, 1, number, velocity}));
+    };
+    const double window = engine->tempoOptions().minBpm;
+    /// Taps until the BPM window has moved, `most` times over at the most.
+    const auto tapped = [&](int most) {
+        for (int i = 0; i < most && engine->tempoOptions().minBpm == window; ++i) {
+            press(36, 100);
+            press(36, 0);
+            (void)engine->step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(250)); // 240 BPM
+        }
+        return engine->tempoOptions().minBpm != window;
+    };
+    CHECK_FALSE(tapped(4));
+    CHECK(control.refused() == 4); // the presses, and not the pad coming up again
+    // A pad held for the lock: refused going down, and nothing is pinned to let go of.
+    press(37, 100);
+    CHECK(control.refused() == 5);
+    press(37, 0);
+    CHECK(control.refused() == 5);
+
+    heard = true;
+    CHECK(tapped(40));
+    CHECK(control.refused() == 5);
+}
+
 namespace {
 
 /// Rules whose PANIC blocks until the test lets it go — a message that is still being handled
@@ -733,11 +774,14 @@ public:
         }
         ++panics;
     }
-    void setRuleEnabled(std::string_view, bool) override {}
-    void setRuleMuted(std::string_view, bool) override {}
-    void setRuleRate(std::string_view, double, bool) override {}
-    void fireManual() override {}
+    bool setRuleEnabled(std::string_view, bool) override { return true; }
+    bool setRuleMuted(std::string_view, bool) override { return true; }
+    bool setRuleRate(std::string_view, double, bool) override { return true; }
+    bool fireManual() override { return true; }
     void setBar(std::int64_t) override {}
+    bool hasRule(std::string_view) const override { return true; }
+    bool halted() const override { return false; }
+    std::vector<takt4::remote::RuleRow> ruleRows() override { return {}; }
 
     std::atomic<bool> inside{false};
     std::atomic<bool> release{false};

@@ -146,8 +146,8 @@ You can *control* takt4 over OSC as well, tick **listen** on the OSC row under *
 address                       send           does
 /takt4/ctl/tap                nothing or 1   tap the tempo
 /takt4/ctl/downbeat           nothing or 1   the one is now
-/takt4/ctl/tempo/halve        nothing or 1   ÷2
-/takt4/ctl/tempo/double       nothing or 1   ×2
+/takt4/ctl/tempo/halve        nothing or 1   ÷2 (two steps at most)
+/takt4/ctl/tempo/double       nothing or 1   ×2 (two steps at most)
 /takt4/ctl/lock               1 or 0         pin the lock (1), or let it go (0)
 /takt4/ctl/panic              anything       panic
 /takt4/ctl/panic/release      nothing or 1   release
@@ -156,7 +156,7 @@ address                       send           does
 /takt4/ctl/rule/<id>/enable   1 or 0         switch a rule on (1) or off (0)
 /takt4/ctl/rule/<id>/mute     1 or 0         mute (1) or unmute (0) a rule
 /takt4/ctl/rule/<id>/double   nothing or 1   fire half as often
-/takt4/ctl/rule/<id>/halve    nothing or 1   fire twice as often
+/takt4/ctl/rule/<id>/halve    nothing or 1   fire twice as often (every time at most)
 /takt4/ctl/rule/<id>/rate     a number       multiply its count, 0.0625 to 64 (2 = half as often), for a fader
 /takt4/ctl/rule/<id>/reset    nothing or 1   back to the count it was written with
 ```
@@ -165,7 +165,8 @@ address                       send           does
 - **nothing or 1** is a button: 0 does nothing, so a pad that sends 1 then 0 presses once (**panic** fires on anything)
 - **1 or 0** is a switch, never a toggle
 - `<id>` is the rule's id, shown beside its name in the rule editor, or `all`
-- **tap** and **lock** are ignored while following Link, a MIDI clock or the CDJs
+- **tap** and **lock** are refused while following Link, a MIDI clock or the CDJs
+- Anything sent to `/takt4/ctl/` that can't be carried out gets `/takt4/status/refused` back, with the address and why: a missing value, a rule that isn't there, a tap while stopped. It goes to the address and port the message came from. The 0 a button sends when you let go is fine, and a press past the last step just does nothing
 - From this computer, send to `127.0.0.1`, not `localhost` (IPv4 only)
 - With **allow other machines** ticked, allow **Public** networks when Windows asks
 
@@ -175,12 +176,13 @@ Every output ticked for the global messages also gets takt4's status:
 
 - Once a second: `/takt4/status/alive` (counts up), bundled with the whole status below
 - Anything that changes goes out again within 0.1 s (the levels, load and timers just once a second)
+- No `/takt4/status/alive` for 3 seconds means takt4 is gone
 - `/takt4/status/log`: whatever the status line says, as a level (`info` or `warning`) and the text
 
 ```
 /takt4/status/...
 running, locked, hunting     0 or 1
-state                        the word on the tempo panel
+state                        one word, all of them below
 bpm, confidence, contrast
 level                        input level, dBFS
 music_level                  music level over the last ~20 s, dBFS (-120 until 10 s heard). Locks slower below about -17
@@ -194,7 +196,47 @@ loaded_preset                the last preset loaded or saved
 preset_modified              1 once a show setting has changed since
 audio/host, audio/device, audio/channel, audio/mono, audio/rate
 latency_ms, version, uptime_s
+osc_api                      the number of this OSC interface, 1. Goes up if something here changes, not if something is added
 ui_age_ms                    how long since the window last updated the status
+```
+
+What `state` can say:
+
+```
+stopped         takt4 is stopped (if running is 1: the MIDI clock it follows is)
+hunting         finding the tempo
+locked          on the beat
+holding         not sure right now, keeping the last tempo
+no beat         nothing with a beat in it yet
+no signal       the input is silent
+no audio        the input is gone
+following       on the beat of Link, the MIDI clock or the CDJs
+coasting        they dropped out, the beats carry on for 4 seconds
+waiting         nothing from them yet
+joining         joining the Link session, or the CDJs
+no peers        Link: nobody there
+not reached     Link: somebody there, but takt4 can't get through
+cannot listen   Link: takt4 can't hear the network
+no clock        MIDI clock: none coming in
+measuring       MIDI clock: ticking, working out the tempo
+unplugged       MIDI clock: its device is gone
+no CDJs         CDJs: none there
+no network      CDJs: takt4 can't listen for them
+no number       CDJs: every player number is taken
+no deck         CDJs: none to follow (none is playing, or none is on air)
+not playing     CDJs: no beats from the deck you picked
+no beats        CDJs: a deck is playing, but no beats from it yet
+pick a deck     CDJs: more than one is playing and none is the master
+no beat grid    CDJs: the master's track hasn't got one
+```
+
+Every rule's state goes out too, once a second and when it changes. Same address as the order, with `status` instead of `ctl`, so a button can light up from it (not for `all`):
+
+```
+/takt4/status/rule/<id>/name      its name
+/takt4/status/rule/<id>/enable    1 or 0
+/takt4/status/rule/<id>/mute      1 or 0
+/takt4/status/rule/<id>/rate      2 = half as often, 1 = as written
 ```
 
 ### Asking takt4 things
@@ -206,8 +248,11 @@ ask                        get back
 /takt4/ctl/status          the whole status, one bundle
 /takt4/ctl/audio/devices   /takt4/status/audio/device (host, device, inputs) for each input, then /takt4/status/audio/devices (count)
 /takt4/ctl/outputs         /takt4/status/output (id, name, kind, host, port, on, delay ms, global, problem) for each, then /takt4/status/outputs (count)
+/takt4/ctl/rules           /takt4/status/rule (id, name, on, muted, rate) for each, then /takt4/status/rules (count)
 /takt4/ctl/presets         /takt4/status/preset (name) for each, then /takt4/status/presets (count)
 ```
+
+After loading a preset, wait for its `/takt4/reply` (below) before you ask, or you get the old show.
 
 ### Remote setup
 

@@ -13,6 +13,8 @@
 #include "core/timing/external_beats.hpp"
 #include "core/tracking/state_space.hpp"
 
+#include "support/fake_beat_source.hpp"
+#include "support/fake_grid_source.hpp"
 #include "support/loopback_receiver.hpp"
 #include "support/osc_messages.hpp"
 #include "support/recording_rules.hpp"
@@ -22,6 +24,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
@@ -705,10 +708,28 @@ TEST_CASE("following a grid from somewhere else, a tap or a lock from a control 
         CHECK_FALSE(control.dispatch("/takt4/ctl/tap", std::nullopt));
     }
     CHECK_FALSE(control.dispatch("/takt4/ctl/lock", 1.0));
-    CHECK_FALSE(control.dispatch("/takt4/ctl/lock", 0.0));
-    // What a followed grid does take is still taken.
+    // Let go of, it is as it should be: nothing is pinned there.
+    CHECK(control.dispatch("/takt4/ctl/lock", 0.0));
+    CHECK(beats.commandsRefused() == 0);
+    // What a followed grid does take is still taken: a ÷2 is kept for when there is something to
+    // halve. A DOWNBEAT is not, with nothing there yet: it points at no beat, the grid drops it,
+    // and it was counted as acted on.
     CHECK(control.dispatch("/takt4/ctl/tempo/halve", std::nullopt));
+    CHECK_FALSE(control.dispatch("/takt4/ctl/downbeat", std::nullopt));
+    const auto clock = [] {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    };
+    takt4::testing::FakeGridSource source(clock, 120.0, static_cast<double>(clock()));
+    beats.start(source, takt4::timing::BeatGrid::Options{});
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+    while (std::chrono::steady_clock::now() < until && !beats.state().acquired) {
+        std::this_thread::sleep_for(std::chrono::milliseconds{2});
+    }
+    REQUIRE(beats.state().acquired);
     CHECK(control.dispatch("/takt4/ctl/downbeat", std::nullopt));
+    beats.stop();
 }
 
 // --- remote status and control ------------------------------------------------------------------
@@ -734,6 +755,344 @@ std::optional<takt4::remote::Command> commandFor(takt4::remote::CommandQueue& co
 }
 
 } // namespace
+
+TEST_CASE("an order that is not carried out is answered to whoever sent it, saying why",
+          "[control][remote]") {
+    // A wrong address, a missing value, a rule the show no longer has, a tap while Link leads: each
+    // was counted in the window and heard of nowhere else, and a show controller cannot see it.
+    auto engine = makeEngine();
+    takt4::timing::ExternalBeats followed;
+    takt4::testing::RecordingRules rules;
+    rules.setRules({{"intro", "Intro clip", true, false, 1.0}});
+    std::atomic<bool> listening{true};
+    takt4::testing::LoopbackReceiver sender;
+
+    // One order sent, and the address and reason it was refused with; a pair of nothing when not.
+    using Said = std::pair<std::string, std::string>;
+    const auto refusal = [&sender](OscControl& control, OscMessage message) {
+        REQUIRE(sender.send(control.port(), message.packet()));
+        const std::vector<takt4::testing::OscMsg> back = nextFrom(sender);
+        if (back.size() != 1 || back[0].address != "/takt4/status/refused" ||
+            back[0].args.size() != 2) {
+            return Said{};
+        }
+        return Said{back[0].args[0].s, back[0].args[1].s};
+    };
+    const auto with = [](const char* address, float value) {
+        OscMessage message(address);
+        message.addFloat(value);
+        return message;
+    };
+    const auto starts = [](const Said& said, const char* address, const char* why) {
+        INFO("refused " << said.first << ": " << said.second);
+        return said.first == address && said.second.rfind(why, 0) == 0;
+    };
+
+    SECTION("each reason, by name") {
+        OscControl control(*engine, localConfig(kAnyPort), &rules);
+        control.setHearing([&listening] { return listening.load(); });
+        control.start();
+        REQUIRE(control.running());
+        CHECK(starts(refusal(control, with("/takt4/ctl/lokc", 1.0f)), "/takt4/ctl/lokc",
+                     "takt4 has no such address"));
+        CHECK(control.lastMessage().find("(not understood)") != std::string::npos);
+        CHECK(starts(refusal(control, OscMessage("/takt4/ctl/lock")), "/takt4/ctl/lock",
+                     "it needs a number"));
+        OscMessage text("/takt4/ctl/rule/intro/mute");
+        text.addString("1");
+        CHECK(starts(refusal(control, text), "/takt4/ctl/rule/intro/mute", "it needs a number"));
+        CHECK(starts(refusal(control, with("/takt4/ctl/rule/outro/mute", 1.0f)),
+                     "/takt4/ctl/rule/outro/mute", "no rule has this id"));
+        CHECK(rules.mutes().empty());
+        CHECK(control.lastMessage().find("(refused)") != std::string::npos);
+        CHECK(starts(refusal(control, with("/takt4/ctl/rule/intro/rate",
+                                           std::numeric_limits<float>::quiet_NaN())),
+                     "/takt4/ctl/rule/intro/rate", "its value is not a number"));
+        CHECK(starts(refusal(control, with("/takt4/ctl/bar", -1.0f)), "/takt4/ctl/bar",
+                     "a bar is a whole number"));
+        CHECK(starts(refusal(control, with("/takt4/ctl/bar", 2.5f)), "/takt4/ctl/bar",
+                     "a bar is a whole number"));
+        // Under PANIC nothing fires, by hand either; let go of, it does.
+        rules.panic(true);
+        CHECK(starts(refusal(control, OscMessage("/takt4/ctl/manual")), "/takt4/ctl/manual",
+                     "panic is on"));
+        CHECK(rules.manuals() == 0);
+        rules.panic(false);
+
+        // With nothing being heard, the presses that act on it: the next run would drop them.
+        listening = false;
+        for (const char* const press : {"/takt4/ctl/tap", "/takt4/ctl/downbeat",
+                                        "/takt4/ctl/tempo/halve", "/takt4/ctl/tempo/double"}) {
+            CHECK(starts(refusal(control, OscMessage(press)), press, "takt4 hears nothing now"));
+        }
+        CHECK(starts(refusal(control, with("/takt4/ctl/lock", 1.0f)), "/takt4/ctl/lock",
+                     "takt4 hears nothing now"));
+        CHECK(starts(refusal(control, with("/takt4/ctl/bar", 5.0f)), "/takt4/ctl/bar",
+                     "takt4 hears nothing now"));
+        // Without its value it would be no better for a START, and is told that.
+        CHECK(starts(refusal(control, OscMessage("/takt4/ctl/lock")), "/takt4/ctl/lock",
+                     "it needs a number"));
+        CHECK(starts(refusal(control, OscMessage("/takt4/ctl/bar")), "/takt4/ctl/bar",
+                     "it needs a number"));
+        CHECK(control.handled() == 0);
+        CHECK(control.ignored() == 16);
+        control.stop();
+    }
+
+    SECTION("following a source from somewhere else") {
+        OscControl control(followed, localConfig(kAnyPort), &rules);
+        control.start();
+        CHECK(starts(refusal(control, OscMessage("/takt4/ctl/tap")), "/takt4/ctl/tap",
+                     "takt4 is following"));
+        CHECK(starts(refusal(control, with("/takt4/ctl/lock", 1.0f)), "/takt4/ctl/lock",
+                     "takt4 is following"));
+        // The same button coming up again: told once, not twice.
+        CHECK(refusal(control, with("/takt4/ctl/lock", 0.0f)) == Said{});
+        control.stop();
+    }
+
+    SECTION("nothing is said of what was carried out, let go of, or not takt4's") {
+        OscControl control(*engine, localConfig(kAnyPort), &rules);
+        control.setHearing([&listening] { return listening.load(); });
+        control.start();
+        const auto send = [&](OscMessage message) {
+            REQUIRE(sender.send(control.port(), message.packet()));
+        };
+        // A button on a TouchOSC page or a Stream Deck sends 1 as it goes down and 0 as it comes
+        // up.
+        send(OscMessage("/takt4/ctl/tap"));
+        send(with("/takt4/ctl/tap", 0.0f));
+        send(with("/takt4/ctl/downbeat", 1.0f));
+        send(with("/takt4/ctl/downbeat", 0.0f));
+        send(with("/takt4/ctl/lock", 1.0f));
+        send(with("/takt4/ctl/lock", 0.0f));
+        send(with("/takt4/ctl/bar", 5.0f));
+        send(with("/takt4/ctl/rule/intro/mute", 1.0f));
+        send(with("/takt4/ctl/rule/all/enable", 0.0f));
+        send(with("/takt4/ctl/rule/outro/double", 0.0f)); // let go of: the press was refused
+        send(OscMessage("/takt4/ctl/panic"));
+        send(with("/takt4/ctl/panic/release", 0.0f));
+        // A "this is bar 1" button, let go of.
+        send(with("/takt4/ctl/bar", 0.0f));
+        // Stopped, letting go still asks for nothing, and a rule is not the music's. (Once all of
+        // those have been read: they came while it listened.)
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+        while (std::chrono::steady_clock::now() < until && control.handled() < 12) {
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+        REQUIRE(control.handled() == 12);
+        listening = false;
+        send(with("/takt4/ctl/tap", 0.0f));
+        send(with("/takt4/ctl/tempo/halve", 0.0f));
+        send(with("/takt4/ctl/lock", 0.0f));
+        send(with("/takt4/ctl/rule/intro/enable", 1.0f));
+        send(OscMessage("/takt4/ctl/panic"));
+        // Two programs with each other's port must not refuse each other's refusals for ever; and
+        // what is not under /ctl/ is somebody else's.
+        send(OscMessage("/takt4/ctl/refused"));
+        send(OscMessage("/takt4/ctl/status/refused"));
+        send(OscMessage("/takt4/status/refused"));
+        send(OscMessage("/takt4/bpm"));
+        send(OscMessage("/composition/layers/1/clear"));
+        send(OscMessage("/other/ctl/tap"));
+        // And then one that is refused: the first thing said, and the only one.
+        CHECK(starts(refusal(control, OscMessage("/takt4/ctl/last")), "/takt4/ctl/last",
+                     "takt4 has no such address"));
+        CHECK(rules.panics() == std::vector<bool>{true, true});
+        CHECK(rules.mutes().size() == 1);
+        CHECK(rules.enables().size() == 2);
+        CHECK(nextFrom(sender).empty());
+        control.stop();
+    }
+
+    SECTION("what takt4 cannot read, sent to it") {
+        // A double, as some senders make of every number: no type takt4 takes, and so the whole
+        // message came to nothing, without a word.
+        OscControl control(*engine, localConfig(kAnyPort), &rules);
+        control.start();
+        const auto withDouble = [](const std::string& address) {
+            std::vector<std::byte> bytes;
+            for (const std::string& part : {address, std::string(",d")}) {
+                for (const char c : part) {
+                    bytes.push_back(static_cast<std::byte>(c));
+                }
+                bytes.resize((bytes.size() / 4 + 1) * 4, std::byte{0});
+            }
+            bytes.resize(bytes.size() + 8, std::byte{0});
+            return bytes;
+        };
+        REQUIRE(sender.send(control.port(), withDouble("/other/ctl/lock")));
+        REQUIRE(sender.send(control.port(), withDouble("/takt4/ctl/refused")));
+        // But a halt is a halt, whatever comes with it.
+        REQUIRE(sender.send(control.port(), withDouble("/takt4/ctl/panic")));
+        REQUIRE(sender.send(control.port(), withDouble("/takt4/ctl/lock")));
+        const std::vector<takt4::testing::OscMsg> back = nextFrom(sender);
+        REQUIRE(back.size() == 1);
+        CHECK(back[0].address == "/takt4/status/refused");
+        CHECK(back[0].args.at(0).s == "/takt4/ctl/lock");
+        CHECK(back[0].args.at(1).s.rfind("takt4 reads int, float", 0) == 0);
+        CHECK(nextFrom(sender).empty());
+        CHECK(rules.panics() == std::vector<bool>{true});
+        CHECK(control.handled() == 1);
+        CHECK(control.ignored() == 3);
+        CHECK(control.lastMessage().rfind("/takt4/ctl/lock  (refused)", 0) == 0);
+        control.stop();
+    }
+
+    SECTION("what is refused goes no further") {
+        // A sender told so may ask again: three taps refused while stopped, and then START with a
+        // BPM window on, moved the window all the same.
+        takt4::testing::FakeBeatSource beats;
+        OscControl control(beats, localConfig(kAnyPort), &rules);
+        control.setHearing([&listening] { return listening.load(); });
+        listening = false;
+        for (int tap = 0; tap < 4; ++tap) {
+            CHECK_FALSE(control.dispatch("/takt4/ctl/tap", std::nullopt));
+            std::this_thread::sleep_for(std::chrono::milliseconds{300});
+        }
+        CHECK_FALSE(control.dispatch("/takt4/ctl/downbeat", 1.0));
+        CHECK_FALSE(control.dispatch("/takt4/ctl/tempo/halve", 1.0));
+        CHECK_FALSE(control.dispatch("/takt4/ctl/tempo/double", std::nullopt));
+        CHECK_FALSE(control.dispatch("/takt4/ctl/lock", 1.0));
+        CHECK_FALSE(control.dispatch("/takt4/ctl/bar", 17.0));
+        CHECK(beats.posted().empty());
+        CHECK(rules.bars().empty());
+        // Nor do those taps count towards a tempo once it hears something.
+        listening = true;
+        CHECK(control.dispatch("/takt4/ctl/tap", std::nullopt));
+        CHECK(beats.posted().empty());
+        CHECK(control.dispatch("/takt4/ctl/downbeat", 1.0));
+        CHECK(control.dispatch("/takt4/ctl/bar", 17.0));
+        CHECK(beats.posted().size() == 1);
+        CHECK(rules.bars() == std::vector<std::int64_t>{17});
+    }
+
+    SECTION("an order there is no room for") {
+        OscControl control(*engine, localConfig(kAnyPort), &rules);
+        control.start();
+        rules.setFull(true);
+        for (const char* const order :
+             {"/takt4/ctl/rule/intro/mute", "/takt4/ctl/rule/intro/enable",
+              "/takt4/ctl/rule/intro/rate", "/takt4/ctl/rule/all/double",
+              "/takt4/ctl/rule/all/reset", "/takt4/ctl/manual"}) {
+            CHECK(starts(refusal(control, with(order, 1.0f)), order, "busy"));
+        }
+        rules.setFull(false);
+        CHECK(refusal(control, with("/takt4/ctl/rule/intro/mute", 1.0f)) == Said{});
+        CHECK(rules.mutes().size() == 1);
+        control.stop();
+    }
+
+    SECTION("a button for the lock let go of while stopped, all night") {
+        // Its presses are refused, and each release was kept for a run to come: sixty-four of
+        // them filled the queue, and from there on it was "busy".
+        OscControl control(*engine, localConfig(kAnyPort), &rules);
+        control.setHearing([] { return false; });
+        for (int i = 0; i < 100; ++i) {
+            CHECK_FALSE(control.dispatch("/takt4/ctl/lock", 1.0));
+            CHECK(control.dispatch("/takt4/ctl/lock", 0.0));
+        }
+        CHECK(engine->commandsDropped() == 0);
+    }
+
+    SECTION("a fader on a dead address does not use up the answers to questions") {
+        OscControl control(*engine, localConfig(kAnyPort), &rules);
+        control.start();
+        for (int n = 0; n < 150; ++n) {
+            REQUIRE(sender.send(control.port(), with("/takt4/ctl/rule/outro/rate", 1.0f).packet()));
+        }
+        // The question after them, answered whole: a message for the one rule, and how many.
+        REQUIRE(sender.send(control.port(), OscMessage("/takt4/ctl/rules").packet()));
+        int refused = 0;
+        std::vector<std::string> answered;
+        for (std::vector<takt4::testing::OscMsg> back = nextFrom(sender); !back.empty();
+             back = nextFrom(sender)) {
+            if (back[0].address == "/takt4/status/refused") {
+                ++refused;
+            } else {
+                answered.push_back(back[0].address);
+            }
+        }
+        CHECK(answered == std::vector<std::string>{"/takt4/status/rule", "/takt4/status/rules"});
+        CHECK(refused >= 40);
+        CHECK(refused < 150);
+        CHECK(control.repliesHeld() == 150u - static_cast<unsigned>(refused));
+        control.stop();
+    }
+}
+
+TEST_CASE("a show controller asks for the rules and is told how each stands", "[control][remote]") {
+    auto engine = makeEngine();
+    takt4::testing::RecordingRules rules;
+    rules.setRules({{"intro", "Intro clip", true, true, 0.5}, {"drop", "Drop", false, false, 1.0}});
+    takt4::testing::LoopbackReceiver sender;
+    OscControl control(*engine, localConfig(kAnyPort), &rules);
+    control.start();
+    OscMessage ask("/takt4/ctl/rules");
+    ask.addInt(6);
+    REQUIRE(sender.send(control.port(), ask.packet()));
+    const std::vector<takt4::testing::OscMsg> intro = nextFrom(sender);
+    REQUIRE(intro.size() == 1);
+    CHECK(intro[0].address == "/takt4/status/rule");
+    REQUIRE(intro[0].args.size() == 5);
+    CHECK(intro[0].args[0].s == "intro");
+    CHECK(intro[0].args[1].s == "Intro clip");
+    CHECK(intro[0].args[2].i == 1);
+    CHECK(intro[0].args[3].i == 1);
+    CHECK(intro[0].args[4].f == Approx(0.5f));
+    CHECK(nextFrom(sender).at(0).args.at(0).s == "drop");
+    const std::vector<takt4::testing::OscMsg> count = nextFrom(sender);
+    REQUIRE(count.size() == 1);
+    CHECK(count[0].address == "/takt4/status/rules");
+    CHECK(count[0].args[0].i == 2);
+    const std::vector<takt4::testing::OscMsg> reply = nextFrom(sender);
+    REQUIRE(reply.size() == 1);
+    CHECK(reply[0].address == "/takt4/reply");
+    CHECK(reply[0].args[0].i == 6);
+    CHECK(control.queriesAnswered() == 1);
+    // A button let go of asks nothing.
+    OscMessage released("/takt4/ctl/rules");
+    released.addInt(0);
+    REQUIRE(sender.send(control.port(), released.packet()));
+    CHECK(nextFrom(sender).empty());
+
+    // More rules than takt4 sends replies a second: all of them, and the count that ends them,
+    // several to a datagram.
+    std::vector<takt4::remote::RuleRow> many;
+    for (int k = 1; k <= 400; ++k) {
+        many.push_back({"r" + std::to_string(k), "Rule " + std::to_string(k), true, false, 1.0});
+    }
+    rules.setRules(many);
+    REQUIRE(sender.send(control.port(), OscMessage("/takt4/ctl/rules").packet()));
+    std::vector<std::string> named;
+    std::optional<std::int32_t> ended;
+    while (!ended) {
+        const std::vector<takt4::testing::OscMsg> some = nextFrom(sender);
+        REQUIRE_FALSE(some.empty());
+        for (const takt4::testing::OscMsg& message : some) {
+            if (message.address == "/takt4/status/rules") {
+                ended = message.args.at(0).i;
+            } else {
+                named.push_back(message.args.at(0).s);
+            }
+        }
+    }
+    CHECK(ended == 400);
+    REQUIRE(named.size() == 400);
+    CHECK(named.front() == "r1");
+    CHECK(named.back() == "r400");
+    CHECK(control.repliesHeld() == 0);
+    control.stop();
+
+    // With no rules behind it at all, it says so rather than "none".
+    OscControl alone(*engine, localConfig(kAnyPort));
+    alone.start();
+    REQUIRE(sender.send(alone.port(), OscMessage("/takt4/ctl/rules").packet()));
+    const std::vector<takt4::testing::OscMsg> refused = nextFrom(sender);
+    REQUIRE(refused.size() == 1);
+    CHECK(refused[0].address == "/takt4/status/refused");
+    alone.stop();
+}
 
 TEST_CASE("a remote query is answered to whoever asked, and a change waits for remote setup",
           "[control][remote]") {

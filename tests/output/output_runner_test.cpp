@@ -4355,6 +4355,199 @@ TEST_CASE("the output thread never waits on the window for its log lines", "[out
     CHECK(heard);
 }
 
+namespace {
+
+/// A rule with nothing about it but its id and its name.
+Rule::Config namedRule(const std::string& id, const std::string& name) {
+    Rule::Config rule;
+    rule.id = id;
+    rule.name = name;
+    rule.trigger = takt4::trigger::Trigger::Manual;
+    rule.address = "/fire/" + id;
+    return rule;
+}
+
+/// What `datagrams` say of the rules: each address after `/takt4/status/rule/`, with its value.
+std::vector<std::string> ruleStatesIn(const std::vector<Datagram>& datagrams) {
+    const std::string base = "/takt4/status/rule/";
+    std::vector<std::string> out;
+    for (const Datagram& datagram : datagrams) {
+        for (const takt4::testing::OscMsg& message : datagram.messages) {
+            if (message.address.rfind(base, 0) != 0) {
+                continue;
+            }
+            const takt4::testing::OscArg& value = message.args.at(0);
+            out.push_back(message.address.substr(base.size()) + "=" +
+                          (value.type == 's' ? value.s
+                           : value.type == 'i'
+                               ? std::to_string(value.i)
+                               : std::to_string(static_cast<int>(value.f * 100.0f))));
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("each rule's state goes to the monitor once a second, and at once when it changes",
+          "[output][remote]") {
+    // A button on a control surface lights up from what is so and not from what was pressed: it
+    // hears of every change, and again each second, so that one datagram lost is made good.
+    using Strings = std::vector<std::string>;
+    LoopbackReceiver monitor;
+    LoopbackReceiver unticked;
+    Transports::Config config;
+    config.outputs = {monitorTarget(monitor), monitorTarget(unticked)};
+    config.outputs[1].name = "unticked";
+    config.outputs[1].sendsNamespace = false;
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, config);
+    takt4::remote::StatusBoard board;
+    takt4::remote::LogQueue logs;
+    runner.setRemote(&board, &logs);
+    board.publish(takt4::remote::Status{});
+    runner.start();
+    waitForHeartbeat(monitor);
+    // No rules, and nothing about any.
+    CHECK(ruleStatesIn(datagramsAt(monitor, 200)).empty());
+
+    runner.post(OutputCommand::rules({namedRule("a", "Clips"), namedRule("b", "Lights")}));
+    const Strings both{"a/name=Clips",  "a/enable=1", "a/mute=0", "a/rate=100",
+                       "b/name=Lights", "b/enable=1", "b/mute=0", "b/rate=100"};
+    CHECK(ruleStatesIn(datagramsAt(monitor, 300)) == both);
+
+    // With every heartbeat, and never in its datagram: that one stays the size it was, or a
+    // receiver with a small buffer would lose it to a show with many rules.
+    waitForHeartbeat(monitor);
+    (void)datagramsAt(monitor, 300); // what follows the one just heard
+    const std::vector<Datagram> second = datagramsAt(monitor, 1100);
+    CHECK(ruleStatesIn(second) == both);
+    for (const Datagram& datagram : second) {
+        if (takt4::testing::findOsc(datagram.messages, "/takt4/status/alive") != nullptr) {
+            CHECK(ruleStatesIn({datagram}).empty());
+        }
+    }
+
+    // Between them, a change at once and nothing else: by an order, and by an edit.
+    const auto after = [&](const auto& change) {
+        waitForHeartbeat(monitor);
+        (void)datagramsAt(monitor, 200);
+        const auto asked = std::chrono::steady_clock::now();
+        change();
+        const std::vector<Datagram> soon = datagramsAt(monitor, 400);
+        for (const Datagram& datagram : soon) {
+            CHECK(std::chrono::duration<double>(datagram.at - asked).count() < 0.3);
+        }
+        return ruleStatesIn(soon);
+    };
+    CHECK(after([&] { runner.setRuleMuted("b", true); }) == Strings{"b/mute=1"});
+    CHECK(after([&] { runner.setRuleRate("a", 2.0, true); }) == Strings{"a/rate=200"});
+    CHECK(after([&] { runner.setRuleEnabled("all", false); }) ==
+          Strings{"a/enable=0", "b/enable=0"});
+    CHECK(after([&] { runner.setRuleMuted("b", true); }).empty()); // it was so already
+    CHECK(after([&] { runner.setRuleMuted("gone", true); }).empty());
+    // A name alone, which the editor gave it and is not told again.
+    const std::uint64_t seen = runner.liveRulesVersion();
+    CHECK(after([&] {
+              Rule::Config renamed = namedRule("a", "Clips, slowly");
+              Rule::Config lights = namedRule("b", "Lights");
+              runner.post(OutputCommand::rules({renamed, lights}));
+          }) == Strings{"a/name=Clips, slowly"});
+    CHECK(runner.liveRulesVersion() == seen);
+    // Another show: its rules, all of them, and the last one's not any more.
+    CHECK(after([&] { runner.post(OutputCommand::rules({namedRule("c", "Encore")}, true)); }) ==
+          Strings{"c/name=Encore", "c/enable=1", "c/mute=0", "c/rate=100"});
+    waitForHeartbeat(monitor);
+    (void)datagramsAt(monitor, 300); // so that just one more comes in the next 1.1 s
+    CHECK(ruleStatesIn(datagramsAt(monitor, 1100)) ==
+          Strings{"c/name=Encore", "c/enable=1", "c/mute=0", "c/rate=100"});
+    runner.stop();
+    CHECK(datagramsAt(unticked, 50).empty());
+}
+
+TEST_CASE("an order for a rule is called unknown only once no rule set on its way could have it",
+          "[output][remote]") {
+    // What a sender is told: refused must never be said of an order that was carried out. Asked
+    // here while the output thread is held between two rounds, as it can be for a moment whenever a
+    // show is loaded and a controller goes straight on to its rules.
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, Transports::Config{});
+    runner.post(OutputCommand::rules({namedRule("a", "Clips")}));
+    runner.start();
+    REQUIRE(runner.sync());
+    CHECK(runner.hasRule("a"));
+    CHECK(runner.hasRule("all"));
+    CHECK_FALSE(runner.hasRule("b"));
+    CHECK_FALSE(runner.halted());
+    runner.inspect([&](const auto&, const auto&, const auto&) {
+        runner.post(OutputCommand::rules({namedRule("b", "Lights")}));
+        CHECK(runner.hasRule("b")); // on its way
+        runner.setRuleMuted("b", true);
+        // PANIC as the order after it will find it, carried out or not.
+        runner.panic(true);
+        CHECK(runner.halted());
+        CHECK_FALSE(runner.panicked());
+        runner.panic(false);
+        CHECK_FALSE(runner.halted());
+        // And START, and STOP.
+        runner.setTracking(true);
+        CHECK(runner.trackingPosted());
+        CHECK_FALSE(runner.tracking());
+        runner.setTracking(false);
+        CHECK_FALSE(runner.trackingPosted());
+        return 0;
+    });
+    REQUIRE(runner.sync());
+    CHECK(runner.hasRule("b"));
+    CHECK_FALSE(runner.hasRule("a"));
+    const std::vector<takt4::remote::RuleRow> rules = runner.ruleRows();
+    REQUIRE(rules.size() == 1);
+    CHECK(rules[0] == takt4::remote::RuleRow{"b", "Lights", true, true, 1.0});
+
+    // Asked in one breath with an order, as one datagram can: the answer is after the order, where
+    // it was from before it nearly every time.
+    int before = 0;
+    for (int k = 0; k < 60; ++k) {
+        const bool on = k % 2 == 1;
+        runner.setRuleMuted("b", on);
+        before += runner.ruleRows().at(0).muted == on ? 0 : 1;
+    }
+    CHECK(before == 0);
+    runner.stop();
+}
+
+TEST_CASE("an order the output thread has no room for is not taken, and says so",
+          "[output][remote]") {
+    // Held up by a driver, it leaves its orders waiting, and past so many a press is turned away:
+    // counted, and its sender none the wiser.
+    takt4::testing::FakeBeatSource source;
+    OutputRunner runner(source, Transports::Config{});
+    runner.post(OutputCommand::rules({namedRule("a", "Clips")}));
+    runner.start();
+    REQUIRE(runner.sync());
+    runner.inspect([&](const auto&, const auto&, const auto&) {
+        std::size_t taken = 0;
+        while (taken < 3 * OutputRunner::kMaxPendingCommands &&
+               runner.setRuleMuted("a", taken % 2 == 0)) {
+            ++taken;
+        }
+        CHECK(taken == OutputRunner::kMaxPendingCommands);
+        CHECK_FALSE(runner.setRuleEnabled("a", false));
+        CHECK_FALSE(runner.setRuleRate("a", 2.0, true));
+        CHECK_FALSE(runner.fireManual());
+        // A halt always is.
+        CHECK(runner.post(OutputCommand::panic(true)));
+        return 0;
+    });
+    REQUIRE(runner.sync());
+    CHECK(runner.panicked());
+    // Not carried out later, either.
+    CHECK(runner.ruleRows().at(0) == takt4::remote::RuleRow{"a", "Clips", true, false, 1.0});
+    CHECK(runner.setRuleMuted("a", true));
+    CHECK(runner.ruleRows().at(0).muted);
+    runner.stop();
+}
+
 TEST_CASE("a lock taken on beat 3 is resynced on the next beat 1, and a pin let go of on none",
           "[output][trigger]") {
     // From the beats as the tracker calls them, through the output thread: what the Resolume preset
@@ -4611,6 +4804,22 @@ TEST_CASE("bars are counted from the first locked downbeat after START or no sig
         beats = 0;
         trackerBars = 0;
         inBar = 2; // the new run's first beat called is a beat 3
+        for (int i = 0; i < 3; ++i) {
+            beat(true);
+        }
+        CHECK(heardBars() == std::vector<std::pair<int, int>>{{1, 1}});
+    }
+    SECTION("a bar named as the input went is not the next run's, which counts from 1") {
+        // Named against the count of the run that was ending. The run after it, which an input
+        // opened again begins with no START, said no bar and fired no "every four bars" for as
+        // many bars as that one had counted.
+        runner.post(OutputCommand::inputLost());
+        runner.setBar(2);
+        REQUIRE(runner.sync());
+        source.start();
+        beats = 0;
+        trackerBars = 0;
+        inBar = 2;
         for (int i = 0; i < 3; ++i) {
             beat(true);
         }

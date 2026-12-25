@@ -37,6 +37,27 @@ std::vector<Packet> deviceMessages(std::string_view prefix, const Status& status
 /// each output, then `/status/outputs i count`.
 std::vector<Packet> outputMessages(std::string_view prefix, const Status& status);
 
+/// `/status/rule s id s name i on i muted f rate` for each rule, then `/status/rules i count`: the
+/// answer to `/ctl/rules`.
+std::vector<Packet> ruleMessages(std::string_view prefix, const std::vector<RuleRow>& rules);
+
+/// **A rule's state as it goes out by itself**: `/status/rule/<id>/name s`, `…/enable i`, `…/mute
+/// i` and `…/rate f` — the order's own address with `status` for `ctl`, a value each, since a
+/// button on a control surface can match an address and not an argument. Every value with `before`
+/// null, otherwise those that differ from it. Nothing for an id that cannot stand in an address,
+/// which no order can name either.
+std::vector<Packet> ruleStateMessages(std::string_view prefix, const RuleRow& rule,
+                                      const RuleRow* before);
+
+/// Every rule's state, in as few bundles as hold them at `kBundleBytes` each and with no rule
+/// split between two. **Never in the heartbeat's own bundle**: a receiver whose buffer that
+/// snapshot fits must go on hearing it, however many rules a show has.
+std::vector<Packet> ruleStateBundles(std::string_view prefix, const std::vector<RuleRow>& rules);
+/// What an ordinary network carries whole. A datagram cut up on the way is lost with any piece.
+inline constexpr std::size_t kBundleBytes = 1400;
+/// `messages`, in their order, in as few bundles as hold them at `kBundleBytes` each.
+std::vector<Packet> bundlesOf(const std::vector<Packet>& messages);
+
 /// `/status/preset s name` for each show preset, then `/status/presets i count`.
 std::vector<Packet> presetMessages(std::string_view prefix, const std::vector<std::string>& names);
 

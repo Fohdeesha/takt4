@@ -348,12 +348,13 @@ public:
 
     /// **takt4's own status, to the outputs taking its global messages** (`remote`):
     /// `/status/alive i n` and the whole `remote::Status` once a second, as one
-    /// bundle, and each value that moves in between, loose; and the lines the window says
-    /// (`/status/log`). From this thread because it runs for the application's whole life whatever
-    /// the audio and the window are doing — so a heartbeat that stops means takt4 has, and one
-    /// still coming with "running, not locked" is a quiet room, not a dead takt4. Sent now, past
-    /// every output's delay: it is about takt4, not about a beat. Both must outlive the runner, or
-    /// be set to null before it stops; set before `start()`.
+    /// bundle, and each value that moves in between, loose; how each rule stands, the same way
+    /// (`sendRuleStates`); and the lines the window says (`/status/log`). From this thread because
+    /// it runs for the application's whole life whatever the audio and the window are doing — so a
+    /// heartbeat that stops means takt4 has, and one still coming with "running, not locked" is a
+    /// quiet room, not a dead takt4. Sent now, past every output's delay: it is about takt4, not
+    /// about a beat. Both must outlive the runner, or be set to null before it stops; set before
+    /// `start()`.
     void setRemote(const remote::StatusBoard* board, remote::LogQueue* logs) noexcept {
         board_ = board;
         logs_ = logs;
@@ -403,6 +404,8 @@ public:
     void setTracking(bool on) { post(OutputCommand::tracking(on)); }
     /// Whether the last `setTracking` said the tracker was listening. Any thread.
     bool tracking() const noexcept { return tracking_.load(std::memory_order_relaxed); }
+    /// The same of the last one posted, carried out or not: what an order posted now will find.
+    bool trackingPosted() const noexcept { return trackingPosted_.load(std::memory_order_acquire); }
 
     bool running() const noexcept { return running_.load(std::memory_order_acquire); }
 
@@ -554,21 +557,16 @@ public:
         return snapshotVersion_.load(std::memory_order_acquire);
     }
 
-    /// One rule's live switches as the output thread has them: the three things a control
-    /// surface can change behind the rule editor. See `liveRules`.
-    struct LiveRule {
-        std::string id;
-        bool enabled = true;
-        bool muted = false;
-        double rate = 1.0;
-        bool operator==(const LiveRule&) const noexcept = default;
-    };
+    /// One rule as the output thread has it: its name, and the three things a control surface can
+    /// change behind the rule editor. See `liveRules`.
+    using LiveRule = remote::RuleRow;
     /// Every rule's live switches, copied under a lock after any command that could change one.
     /// The editor reads this so that a rule a Stream Deck muted or switched off shows as muted
     /// or off there too — it used to go on showing what the editor itself had last set, and the
     /// next edit it made put the rule back.
     std::vector<LiveRule> liveRules() const;
-    /// Moves whenever `liveRules` would give a different answer, so a redraw can skip the copy.
+    /// Moves whenever `liveRules` would give a different answer, so a redraw can skip the copy —
+    /// but for a name on its own, which the editor reading this gave the rule itself.
     std::uint64_t liveRulesVersion() const noexcept {
         return liveVersion_.load(std::memory_order_acquire);
     }
@@ -613,7 +611,10 @@ public:
     /// before its next round, so it has happened within a millisecond. Applied
     /// immediately on the calling thread when the runner is not running, which is what
     /// lets an app be configured before it is started.
-    void post(OutputCommand command);
+    ///
+    /// False for one that was not taken: a press that can be done without, with
+    /// `kMaxPendingCommands` waiting already.
+    bool post(OutputCommand command);
 
     /// `post`, and wait for the output thread to have applied it: what went wrong applying
     /// **this** command, empty for nothing — or no answer at all when it has not been applied
@@ -657,6 +658,9 @@ public:
     /// `sync` unanswered at the window's 250 ms, and a test failed waiting on a command that did
     /// nothing.
     static constexpr std::chrono::milliseconds kWaitForSync{5000};
+    /// How long `ruleRows` waits, on the control socket's thread: a round or two is what it takes,
+    /// and a tap behind the question must not wait long for an output thread that is held up.
+    static constexpr std::chrono::milliseconds kWaitForRules{50};
 
     /// `/ctl/panic` and `/ctl/rule/<id>/enable`, for a `control::ControlSurface`.
     ///
@@ -665,16 +669,19 @@ public:
     /// for exactly that reason. A rule id that names nothing is applied to nothing and is
     /// not an error; see `RuleControl`.
     void panic(bool engaged) override { post(OutputCommand::panic(engaged)); }
-    void setRuleEnabled(std::string_view id, bool enabled) override {
-        post(OutputCommand::ruleEnabled(std::string(id), enabled));
+    bool setRuleEnabled(std::string_view id, bool enabled) override {
+        return post(OutputCommand::ruleEnabled(std::string(id), enabled));
     }
-    void setRuleMuted(std::string_view id, bool muted) override {
-        post(OutputCommand::ruleMuted(std::string(id), muted));
+    bool setRuleMuted(std::string_view id, bool muted) override {
+        return post(OutputCommand::ruleMuted(std::string(id), muted));
     }
-    void setRuleRate(std::string_view id, double factor, bool relative) override {
-        post(OutputCommand::ruleRate(std::string(id), factor, relative));
+    bool setRuleRate(std::string_view id, double factor, bool relative) override {
+        return post(OutputCommand::ruleRate(std::string(id), factor, relative));
     }
-    void fireManual() override { post(OutputCommand::manual()); }
+    bool fireManual() override { return post(OutputCommand::manual()); }
+    bool hasRule(std::string_view id) const override;
+    bool halted() const override { return panicPosted_.load(std::memory_order_acquire); }
+    std::vector<remote::RuleRow> ruleRows() override;
     /// **takt4 is crashing**: tells the output thread to let go of the rig as PANIC does — the
     /// lights held as they are, the lasers disarmed — and to send that at once, before the process
     /// is ended. A crash used to say nothing to anybody: a laser went on playing its last clip and
@@ -1052,9 +1059,14 @@ private:
     mutable std::mutex snapshotMutex_;
     Snapshot snapshot_;
     std::atomic<std::uint64_t> snapshotVersion_{0};
-    /// See `liveRules`.
+    /// See `liveRules`. A list never changed once it is here, only replaced by the next, so that
+    /// `liveMutex_` is held for no longer than it takes to copy a pointer: the output thread takes
+    /// it too, and must not wait while the window or the control socket copies every name.
+    /// Replaced by whoever applies commands, under `ownerMutex_`, and read there without this lock.
+    std::shared_ptr<const std::vector<LiveRule>> currentRules() const;
     mutable std::mutex liveMutex_;
-    std::vector<LiveRule> live_;
+    std::shared_ptr<const std::vector<LiveRule>> live_ =
+        std::make_shared<const std::vector<LiveRule>>();
     std::atomic<std::uint64_t> liveVersion_{0};
     /// See `liveRulesCurrent`: the rule sets posted, numbered as they are queued (under
     /// `commandMutex_`), the one the rules were last replaced with (the output thread's, like
@@ -1062,6 +1074,11 @@ private:
     std::uint64_t rulesPosted_ = 0;
     std::uint64_t rulesApplied_ = 0;
     std::uint64_t liveGeneration_ = 0;
+    /// The last PANIC or RELEASE posted: what an order queued now will find. `panicked_` is what
+    /// has been carried out.
+    std::atomic<bool> panicPosted_{false};
+    /// The last START or STOP posted, likewise; `tracking_` is what has been carried out.
+    std::atomic<bool> trackingPosted_{false};
     /// See `levelsOf`. A universe and its 512 bytes, copied off the output thread at
     /// `kMirrorHz` so a patch editor can show a fade happening.
     struct MirroredUniverse {
@@ -1096,6 +1113,14 @@ private:
 
     /// See `setRemote`. The rest is the thread's own.
     void sendRemoteStatus(double now);
+    /// **How each rule stands** (`remote::ruleStateMessages`), to the outputs taking the global
+    /// messages: every one a moment after each heartbeat, in datagrams of their own, and between
+    /// them what an order or an edit has changed — or all of them again when the show has other
+    /// rules now. One that is gone is simply not said any more.
+    void sendRuleStates();
+    std::shared_ptr<const std::vector<LiveRule>> sentRules_ =
+        std::make_shared<const std::vector<LiveRule>>();
+    bool allRulesDue_ = false;
     const remote::StatusBoard* board_ = nullptr;
     remote::LogQueue* logs_ = nullptr;
     double nextStatusLook_ = 0.0;

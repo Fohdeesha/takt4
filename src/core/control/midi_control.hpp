@@ -7,12 +7,14 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace takt4::control {
@@ -89,6 +91,8 @@ public:
 
     /// Where the two rule actions go. See the constructor.
     void setRuleControl(RuleControl* rules) noexcept { surface_.setRuleControl(rules); }
+    /// See `ControlSurface::setHearing`. Set before `start`, and to stay callable until `stop`.
+    void setHearing(std::function<bool()> hearing) { surface_.setHearing(std::move(hearing)); }
 
     /// Arms learn mode for `target`. The next note or CC that arrives is bound to it.
     ///

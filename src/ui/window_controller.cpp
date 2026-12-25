@@ -601,6 +601,9 @@ WindowController::WindowController(engine::LiveTracker& tracker, const settings:
     meters_ = settings.preset.meters;
     remembered_ = settings.machine;
     tracker_.setHostTimeSource(&runner_.hostTimeClock());
+    // Before anything below opens the port or the socket either surface listens on.
+    control_.setHearing([this] { return hearing(); });
+    oscControl_.setHearing([this] { return hearing(); });
     midiPorts_ = output::listMidiOutputPorts();
     midiInputPorts_ = output::listMidiInputPorts();
 
@@ -2328,6 +2331,14 @@ bool WindowController::running() const noexcept {
     return session_.wanted() || tracker_.running() || followed_.running();
 }
 
+bool WindowController::hearing() const noexcept {
+    // **By what the outputs have been told**, which is once an input has opened or a source is
+    // followed, and until STOP. Not by the engine, which runs from before that, for the seconds a
+    // driver can take: START puts the bars back to 1 after them. Told, and not yet acted on: an
+    // order that comes now is carried out behind that one.
+    return runner_.trackingPosted() && !inputGone_.load(std::memory_order_acquire);
+}
+
 // --- what the input's session needs of the window ----------------------------------------------
 
 const std::vector<audio::InputDevice>& WindowController::SessionHost::inputs() const {
@@ -2348,6 +2359,9 @@ void WindowController::SessionHost::inputOpened() {
 }
 
 void WindowController::SessionHost::letGoOfTheRig() {
+    // Ahead of the driver, which can take seconds over closing it: see `hearing`. Until
+    // `inputTrouble` says it is back.
+    window->inputGone_.store(true, std::memory_order_release);
     window->runner_.post(output::OutputCommand::inputLost());
 }
 
@@ -2376,6 +2390,7 @@ void WindowController::SessionHost::inputTrouble(const std::string& now,
         window->raiseTrouble(StatusLine::Trouble::Input, now);
     }
     window->window_->set_input_lost(window->session_.lost());
+    window->inputGone_.store(window->session_.lost(), std::memory_order_release);
     window->publishInputTrouble();
 }
 
@@ -5358,6 +5373,11 @@ void WindowController::redraw() {
         return;
     }
     if (!tracker_.running()) {
+        if (session_.phase() == InputSession::Phase::Restarting) {
+            // Begun afresh with the input still to open: "locked" stood here, and went out as
+            // `/status/state`, for the seconds a driver can take.
+            publishState();
+        }
         // The outputs keep going through an outage, so what they are doing is still shown.
         if (runner_.running()) {
             publishOutputs();

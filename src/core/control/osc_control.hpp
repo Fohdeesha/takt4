@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -41,6 +42,15 @@ namespace takt4::control {
 /// `/ctl/lock <0|1>` **pins** the lock rather than setting it, because a `setLocked(true)`
 /// the hysteresis unwinds 75 frames later would not be a lock at all. The argument is
 /// required and is not a toggle; `TempoTracker::setLockPinned` carries the reasoning.
+///
+/// **Every order that is not carried out is answered**, `/status/refused` with its address and
+/// why, to the address and port it came from: a sender cannot see this window, and a wrong
+/// address, a rule the show no longer has or a TAP while Link leads used to be counted here and
+/// heard of nowhere else. Only what comes in under `<prefix>/ctl/`, where nothing takt4 sends ever
+/// goes; never a button let go of, which asks for nothing; and never an address that ends in
+/// `/refused` — two programs with each other's port by mistake would refuse each other's
+/// refusals for ever. (A ÷2, a ×2 or a rule's `halve` past its last step is taken, and changes
+/// nothing: whether there is a step left is only known where it is carried out.)
 class OscControl final : public remote::Replies {
 public:
     struct Config {
@@ -94,6 +104,9 @@ public:
     /// "any free one" — and 0 when nothing is listening. A UI has to show this rather than
     /// the request, or an operator points their Stream Deck at a port nobody is on.
     std::uint16_t port() const noexcept { return receiver_ ? receiver_->port() : 0; }
+
+    /// See `ControlSurface::setHearing`. Set before `start`, and to stay callable until `stop`.
+    void setHearing(std::function<bool()> hearing) { surface_.setHearing(std::move(hearing)); }
 
     /// Messages that matched an address and were acted on.
     std::uint64_t handled() const noexcept { return handled_.load(std::memory_order_relaxed); }
@@ -152,7 +165,8 @@ public:
     std::uint64_t remoteRefused() const noexcept {
         return remoteRefused_.load(std::memory_order_relaxed);
     }
-    /// Replies not sent because the sender was asking for more than `kRepliesPerSecond`.
+    /// Replies not sent because the sender was asking for more than `kRepliesPerSecond`, or was
+    /// refused more often than `kRefusalsPerSecond`.
     std::uint64_t repliesHeld() const noexcept {
         return repliesHeld_.load(std::memory_order_relaxed);
     }
@@ -161,11 +175,34 @@ public:
     /// a datagram per device or per output, and a sender could otherwise have takt4 send far more
     /// than it was sent — at an address it never was (UDP's source can be forged).
     static constexpr double kRepliesPerSecond = 200.0;
+    /// And how many of them say that an order was not carried out. A fader aimed at a rule that is
+    /// gone sends more than this, and must not use up what the answers to questions go by.
+    static constexpr double kRefusalsPerSecond = 50.0;
     /// How long since the window last wrote the status before a command is refused as "busy": a
     /// modal dialog stops the window's redraws, and a command would wait behind it unanswered.
     static constexpr double kWindowAwaySeconds = 2.0;
 
 private:
+    /// So many a second, and that many at once after a second's rest. Under `replyMutex_`.
+    class Allowance {
+    public:
+        explicit Allowance(double perSecond) noexcept : perSecond_(perSecond), left_(perSecond) {}
+        bool take() noexcept;
+
+    private:
+        double perSecond_;
+        double left_;
+        std::chrono::steady_clock::time_point filled_{};
+    };
+
+    /// Whether `address` is under `<prefix>/ctl/`, where everything meant for takt4 is.
+    bool isOurs(std::string_view address) const;
+    /// What comes after that, of one that is.
+    std::string_view verbOf(std::string_view address) const;
+    /// What came of the message at `address`: the control surface's own verbs.
+    Outcome order(std::string_view address, std::optional<double> argument);
+    /// Tells `to` that `address` was not carried out, and why.
+    void sayRefused(const remote::Endpoint& to, std::string_view address, Outcome outcome);
     void run() noexcept;
     /// One message — a datagram, or one of a bundle's — acted on and counted.
     void handle(std::span<const std::byte> packet) noexcept;
@@ -198,10 +235,9 @@ private:
     std::atomic<std::uint64_t> commandsQueued_{0};
     std::atomic<std::uint64_t> remoteRefused_{0};
     std::atomic<std::uint64_t> repliesHeld_{0};
-    /// The reply allowance (`kRepliesPerSecond`): tokens, and when they were last topped up.
     std::mutex replyMutex_;
-    double replyTokens_ = kRepliesPerSecond;
-    std::chrono::steady_clock::time_point replyRefilled_{};
+    Allowance replies_{kRepliesPerSecond};
+    Allowance refusals_{kRefusalsPerSecond};
 };
 
 } // namespace takt4::control

@@ -12,6 +12,7 @@
 //     by the window, between its redraws, through the functions its buttons call
 //     (`CommandQueue`); and the verdict on each, sent back to whoever asked (`Replies`).
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -23,6 +24,53 @@
 #include <vector>
 
 namespace takt4::remote {
+
+/// **The number of takt4's OSC interface**, sent as `/status/osc_api`: what a program reads to know
+/// that what it was written for still holds. It goes up only when something old changes — an
+/// address, its arguments, what they mean, when they go — and never for something added.
+inline constexpr std::int32_t kOscApi = 1;
+
+/// **Every word `/status/state` can be**, as the README lists them with what each means: the tempo
+/// panel's own words, which a program goes by to say why there are no beats. So one changed or
+/// taken out, for looks or for anything else, is a change of the interface (`kOscApi`), and a new
+/// one goes into the README's list with it; a test holds the two lists and the window's words to
+/// each other.
+inline constexpr std::array<std::string_view, 25> kStateWords{
+    // Listening to the audio. ("stopped" while running is a followed MIDI clock's.)
+    "stopped", "hunting", "locked", "holding", "no beat", "no signal", "no audio",
+    // Following Link, a MIDI clock or the CDJs.
+    "following", "coasting", "waiting", "joining",
+    // Following, and what there is nothing of yet: Link, a MIDI clock, the CDJs.
+    "no peers", "not reached", "cannot listen", "no clock", "measuring", "unplugged", "no CDJs",
+    "no network", "no number", "no deck", "not playing", "no beats", "pick a deck", "no beat grid"};
+
+/// One of `kStateWords`, looked for as the code is compiled: a word that is not on the list does
+/// not build. What a followed source's waiting is said in (`ui::TimingView::waitingWord`), so none
+/// can be made up beside the list.
+class StateWord {
+public:
+    constexpr StateWord() = default;
+    consteval StateWord(const char* word) // NOLINT(google-explicit-constructor)
+        : word_(listed(word)) {}
+    constexpr operator std::string_view() const noexcept { // NOLINT(google-explicit-constructor)
+        return word_;
+    }
+    friend constexpr bool operator==(const StateWord& a, std::string_view b) noexcept {
+        return a.word_ == b;
+    }
+
+private:
+    static consteval std::string_view listed(std::string_view word) {
+        for (const std::string_view one : kStateWords) {
+            if (one == word) {
+                return one;
+            }
+        }
+        throw "not one of kStateWords: list it there, and in the README";
+    }
+
+    std::string_view word_;
+};
 
 /// Where a datagram came from, or goes: an IPv4 address and port, in host order.
 struct Endpoint {
@@ -54,6 +102,19 @@ struct OutputRow {
     bool operator==(const OutputRow&) const = default;
 };
 
+/// One rule, as `/takt4/ctl/rules` lists it and `/status/rule/<id>/…` says it: what a control
+/// surface can change, as it is in force. In the show's order, whether or not it can fire.
+struct RuleRow {
+    /// `trigger::Rule::Config::id`, which an order names the rule by: never its name.
+    std::string id;
+    std::string name;
+    bool enabled = true;
+    bool muted = false;
+    /// The multiplier on how often it fires: 2 is half as often, 1 as it was written.
+    double rate = 1.0;
+    bool operator==(const RuleRow&) const = default;
+};
+
 /// One audio input, as `/takt4/ctl/audio/devices` lists it.
 struct DeviceRow {
     std::string host;
@@ -70,9 +131,7 @@ struct Status {
     bool locked = false;
     /// Running, and no lock: the tracker searching, or the source not there yet.
     bool hunting = false;
-    /// The word the window's tempo panel says the state in: "stopped", "no beat" (heard nothing
-    /// with a beat in it yet, so no lock is taken), "hunting", "locked", "holding", "no signal",
-    /// "no audio"; following, "following", "coasting", "waiting" or what the source is waiting for.
+    /// The word the window's tempo panel says the state in: one of `kStateWords`.
     std::string state;
     double confidence = 0.0;
     /// `TempoState::contrast`: how plainly the beats stand out from the music between them.

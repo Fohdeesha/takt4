@@ -147,6 +147,16 @@ private:
     std::size_t hop_ = 0;
 };
 
+/// The window as a START on `input` leaves it, with no stream behind it: for what asks whether
+/// takt4 is listening, as a press on a pad or from a show controller does.
+void assumeListening(WindowController& controller, const InputDevice& input) {
+    controller.assumeRunningOn({input, takt4::audio::ChannelSelection::single(0)},
+                               controller.secondsNow());
+    controller.systemSleeps(false); // tells the outputs, as the end of a START does
+    REQUIRE(controller.settleOutputs());
+    REQUIRE(controller.outputs().tracking());
+}
+
 /// The same ranking the window itself uses, so a test picks what the window picked.
 /// Runs the window as its redraw timer and event loop would — `tick`, then whatever Slint timer
 /// has come due — until `done` says so, or ten seconds have passed.
@@ -1532,6 +1542,11 @@ TEST_CASE("a learned control reaches the tracker through the window", "[ui]") {
     WindowController controller(tracker);
     SyntheticRun run(tracker);
     REQUIRE(run.untilLocked());
+    InputDevice input;
+    input.name = "takt4 test - an input";
+    input.maxInputChannels = 2;
+    input.defaultSampleRate = 48000.0;
+    assumeListening(controller, input);
 
     controller.window().invoke_learn_action_picked(2); // halve
     REQUIRE(takt4::control::kControlActions[2] == ControlAction::TempoHalve);
@@ -4127,6 +4142,90 @@ TEST_CASE("an outage tells the outputs, which let go of the rig", "[ui]") {
     CHECK(controller.outputs().inputsLost() == 1);
 }
 
+TEST_CASE("a press from a show controller or a pad counts only while the input is there",
+          "[ui][remote]") {
+    // The engine runs from before an input opens until after it has closed — seconds, with a slow
+    // driver — and between the tries at one that has gone. What was pressed then was taken for a
+    // run it had nothing to do with: a bar's number was put back to 1 by the START it came in, or
+    // kept every bar of the next run from being said, and three taps moved its BPM window.
+    std::atomic<bool> slow{true};
+    LiveTracker tracker(kWeights, kStateSpace);
+    tracker.setDeviceListHook([](std::vector<InputDevice>& list) { list = {motuAt(0)}; });
+    tracker.setAudioJobHook([&slow](const char* what) {
+        while (std::string_view(what) == "open" && slow) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    takt4::settings::Settings saved;
+    saved.machine.deviceName = motuAt(0).name;
+    saved.machine.hostApiName = motuAt(0).hostApiName;
+    saved.machine.startListening = true;
+    WindowController controller(tracker, saved);
+    const struct LetGo {
+        std::atomic<bool>* slow;
+        ~LetGo() { *slow = false; }
+    } letGo{&slow};
+    takt4::control::MidiBinding pad;
+    pad.number = 36;
+    pad.target = takt4::control::ControlAction::Downbeat;
+    REQUIRE(controller.control().bind(pad));
+    REQUIRE(controller.settleOutputs());
+    const auto counts = [&] {
+        const bool taken = controller.oscControl().dispatch("/takt4/ctl/downbeat", 1.0);
+        CHECK(controller.oscControl().dispatch("/takt4/ctl/bar", 5.0) == taken);
+        const std::uint64_t refused = controller.control().refused();
+        using Event = takt4::control::MidiEvent;
+        CHECK(controller.control().dispatch(Event{Event::Kind::Note, 1, 36, 100}));
+        CHECK((controller.control().refused() == refused) == taken);
+        return taken;
+    };
+    CHECK_FALSE(counts());
+
+    // Being opened, by the START takt4 makes for itself.
+    controller.startAtLaunch();
+    REQUIRE(tracker.starting());
+    REQUIRE(tracker.engine().running());
+    CHECK_FALSE(counts());
+    slow = false; // and refused, by the sandbox
+    waitUntil(controller, [&] { return !tracker.starting(); });
+    REQUIRE_FALSE(tracker.engine().running());
+
+    // Listening.
+    assumeListening(controller, motuAt(0));
+    CHECK(counts());
+
+    // Its driver asks to be reset, and takes its time over opening again.
+    controller.window().set_waiting_for_pulse(false);
+    controller.window().set_locked(true);
+    REQUIRE(std::string(controller.window().get_lock_word()) == "locked");
+    slow = true;
+    takt4::audio::AsioDriverEvents reset;
+    reset.resetRequest = true;
+    controller.superviseInput({}, reset, controller.secondsNow());
+    REQUIRE(tracker.starting());
+    REQUIRE(tracker.engine().running());
+    CHECK_FALSE(counts());
+    // And the panel, whose word a show controller goes by, says so: "locked" stood there.
+    controller.tick();
+    CHECK(std::string(controller.window().get_lock_word()) == "no beat");
+
+    // It does not come back, and is tried again now and then.
+    slow = false;
+    waitUntil(controller, [&] { return controller.window().get_input_lost(); });
+    CHECK(std::string(controller.window().get_lock_word()) == "no audio");
+    slow = true;
+    waitUntil(controller, [&] { return tracker.starting(); });
+    REQUIRE(tracker.engine().running());
+    CHECK_FALSE(counts());
+
+    // STOP, and a run after it.
+    controller.toggleRun();
+    slow = false;
+    CHECK_FALSE(counts());
+    assumeListening(controller, motuAt(0));
+    CHECK(counts());
+}
+
 TEST_CASE("an edit to the outputs leaves an outage's line where it is", "[ui]") {
     // The end of every outputs edit cleared any error on the status line and said "Pick an input
     // and press Start." — next to STOP, mid-outage, so an operator pressed STOP and START to "fix"
@@ -4614,6 +4713,7 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     controller.toggleRun();
     REQUIRE(tracker.running());
     REQUIRE(controller.wantsRunning());
+    CHECK(controller.oscControl().dispatch("/takt4/ctl/downbeat", 1.0));
 
     using Reading = takt4::audio::InputWatchdog::Reading;
     using Verdict = takt4::audio::InputWatchdog::Verdict;
@@ -4627,6 +4727,11 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     CHECK(controller.window().get_input_lost());
     CHECK(controller.window().get_input_level() == 0.0f);
     CHECK(std::string(controller.window().get_status()).find("No audio from") != std::string::npos);
+    // A show controller's DOWNBEAT is for a run the next try will begin afresh: refused, though the
+    // engine is running still.
+    CHECK(tracker.engine().running());
+    CHECK_FALSE(controller.oscControl().dispatch("/takt4/ctl/downbeat", 1.0));
+    CHECK_FALSE(controller.oscControl().dispatch("/takt4/ctl/bar", 17.0));
     // Still running as far as the operator is concerned: STOP is what the button offers.
     CHECK(controller.window().get_running());
 
@@ -4652,6 +4757,7 @@ TEST_CASE("a dead input says NO AUDIO and is brought back", "[ui][hardware]") {
     }
     controller.superviseInput(Reading{}, nothing, 101.2);
     CHECK_FALSE(controller.window().get_input_lost());
+    CHECK(controller.oscControl().dispatch("/takt4/ctl/downbeat", 1.0));
     CHECK(tracker.running());
     CHECK(std::string(controller.window().get_status()).find("Audio is back") != std::string::npos);
     // Said, and not in red: it is fixed, and a red status that asks for nothing stays red until
@@ -13794,6 +13900,171 @@ TEST_CASE("a change that waited behind a busy window is refused, not carried out
     CHECK(refused.verdict == "refused");
     CHECK(refused.note.rfind("busy:", 0) == 0);
     CHECK(controller.timingIndex() == 0);
+}
+
+TEST_CASE("every word the tempo panel can say is one a show controller is told of, and no other",
+          "[ui][remote]") {
+    // `/takt4/status/state` is the panel's own word, and programs go by it to say why there are no
+    // beats. A word changed here for looks changes what they are sent: the list they were given
+    // (`remote::kStateWords`, which the README is held to) has to be every word there is, so each
+    // way the panel can come to its word is tried, from the facts a source is described by.
+    using takt4::ui::describeTiming;
+    using takt4::ui::TimingFacts;
+    using Phase = takt4::timing::LinkFollower::Phase;
+    auto window = MainWindow::create();
+    std::set<std::string> said;
+    const auto say = [&] { said.insert(std::string(window->get_lock_word())); };
+
+    // Listening to the audio: every combination of what the word is worked out from.
+    for (int bits = 0; bits < 64; ++bits) {
+        window->set_timing_index(0);
+        window->set_running((bits & 1) != 0);
+        window->set_input_lost((bits & 2) != 0);
+        window->set_no_signal((bits & 4) != 0);
+        window->set_waiting_for_pulse((bits & 8) != 0);
+        window->set_holding((bits & 16) != 0);
+        window->set_locked((bits & 32) != 0);
+        say();
+    }
+    // Following: every fact a word could turn on, and the panel's own part in it.
+    const auto follow = [&](const TimingFacts& facts) {
+        takt4::ui::publishTimingView(*window, describeTiming(facts));
+        for (const bool acquired : {false, true}) {
+            window->set_running(facts.running);
+            window->set_acquired(acquired);
+            say();
+        }
+    };
+    for (int bits = 0; bits < 128; ++bits) {
+        TimingFacts facts;
+        facts.running = (bits & 1) != 0;
+        facts.coasting = (bits & 2) != 0;
+        facts.state.locked = (bits & 4) != 0;
+        facts.index = 1;
+        facts.canListen = (bits & 8) != 0;
+        facts.peers = (bits & 16) != 0 ? 1 : 0;
+        facts.linkFailedJoins = (bits & 32) != 0 ? 1 : 0;
+        facts.linkRetryIn = (bits & 64) != 0 ? 5.0 : 0.0;
+        for (const Phase phase : {Phase::Listening, Phase::Joining, Phase::Following}) {
+            facts.linkPhase = phase;
+            follow(facts);
+        }
+        facts.index = 2;
+        facts.portLost = (bits & 8) != 0;
+        facts.stopObeyed = (bits & 16) != 0;
+        facts.ticking = (bits & 32) != 0;
+        facts.ready = (bits & 64) != 0;
+        follow(facts);
+    }
+    for (int bits = 0; bits < 512; ++bits) {
+        TimingFacts facts;
+        facts.index = 3;
+        facts.running = (bits & 1) != 0;
+        facts.coasting = (bits & 2) != 0;
+        facts.state.locked = (bits & 4) != 0;
+        facts.cdjProblem = (bits & 8) != 0 ? "a port is in use" : "";
+        facts.cdjJoined = (bits & 16) != 0;
+        facts.cdjNoNumber = (bits & 32) != 0;
+        facts.cdjAwaitingMixer = (bits & 64) != 0;
+        facts.cdjPlayers = (bits & 128) != 0 ? 2 : 0;
+        facts.cdjMasterWithoutBeats = (bits & 256) != 0;
+        for (const std::uint8_t asked : {std::uint8_t{0}, std::uint8_t{2}}) {
+            for (const std::uint8_t followed : {std::uint8_t{0}, std::uint8_t{2}}) {
+                for (const std::size_t leaders : {std::size_t{0}, std::size_t{2}}) {
+                    facts.cdjFollow = asked;
+                    facts.cdjFollowed = followed;
+                    facts.cdjLeaders = leaders;
+                    follow(facts);
+                }
+            }
+        }
+    }
+    CHECK(said == std::set<std::string>(takt4::remote::kStateWords.begin(),
+                                        takt4::remote::kStateWords.end()));
+}
+
+TEST_CASE("a show controller sees its order for a rule arrive, and hears why another did not",
+          "[ui][remote][follow]") {
+    // The whole way round, as a TouchOSC page or a show controller meets it: an order in at the
+    // control port, the rule's state out at a ticked output, and a refusal back to the sender.
+    LiveTracker tracker(kWeights, kStateSpace);
+    takt4::testing::LoopbackReceiver page; // the ticked output
+    takt4::testing::LoopbackReceiver sender;
+    takt4::settings::Settings settings;
+    takt4::output::OutputTarget target;
+    target.name = "page";
+    target.host = "127.0.0.1";
+    target.port = page.port();
+    target.sendsNamespace = true;
+    settings.preset.outputs = {target};
+    WindowController controller(tracker, settings);
+    takt4::trigger::Rule::Config clip;
+    clip.id = "intro";
+    clip.name = "Intro clip";
+    clip.address = "/composition/layers/1/clips/1/connect";
+    controller.setRules({clip});
+    REQUIRE(controller.settleOutputs());
+    controller.window().invoke_osc_control_port_edited(slint::SharedString("0"));
+    controller.window().invoke_osc_control_toggled(true);
+    REQUIRE(controller.oscControl().running());
+    controller.tick();
+
+    const auto send = [&](const char* address, std::optional<float> value = std::nullopt) {
+        takt4::output::OscMessage message(address);
+        if (value) {
+            message.addFloat(*value);
+        }
+        REQUIRE(sender.send(controller.oscControlPort(), message.packet()));
+    };
+    const auto heardOnPage = [&](const std::string& address, int value) {
+        bool heard = false;
+        waitUntil(controller, [&] {
+            while (page.ready(0)) {
+                for (const takt4::testing::OscMsg& message :
+                     takt4::testing::oscMessagesIn(page.receive())) {
+                    heard = heard || (message.address == address && message.args.at(0).i == value);
+                }
+            }
+            return heard;
+        });
+        return heard;
+    };
+    const auto refusal = [&] {
+        std::vector<takt4::testing::OscMsg> back;
+        waitUntil(controller, [&] {
+            if (sender.ready(0)) {
+                back = takt4::testing::oscMessagesIn(sender.receive());
+            }
+            return !back.empty();
+        });
+        return back.size() == 1 && back[0].address == "/takt4/status/refused"
+                   ? back[0].args.at(0).s + ": " + back[0].args.at(1).s
+                   : std::string();
+    };
+    CHECK(heardOnPage("/takt4/status/rule/intro/mute", 0));
+    send("/takt4/ctl/rule/intro/mute", 1.0f);
+    CHECK(heardOnPage("/takt4/status/rule/intro/mute", 1));
+    // And from the window: what is so, whoever did it.
+    controller.editor().window().invoke_rule_muted_changed(false);
+    CHECK(heardOnPage("/takt4/status/rule/intro/mute", 0));
+
+    send("/takt4/ctl/rule/outro/mute", 1.0f);
+    CHECK(refusal().rfind("/takt4/ctl/rule/outro/mute: no rule has this id", 0) == 0);
+    // Stopped, a DOWNBEAT is refused; following, it is taken, and a tap not.
+    send("/takt4/ctl/downbeat");
+    CHECK(refusal().rfind("/takt4/ctl/downbeat: takt4 hears nothing now", 0) == 0);
+    takt4::testing::FakeGridSource source([&controller] { return linkNow(controller); }, 120.0,
+                                          static_cast<double>(linkNow(controller)));
+    controller.followForTests(&source);
+    controller.pickTiming(1);
+    controller.toggleRun();
+    REQUIRE(controller.followed().running());
+    waitUntil(controller, [&] { return controller.followed().state().acquired; });
+    send("/takt4/ctl/downbeat");
+    send("/takt4/ctl/tap");
+    CHECK(refusal().rfind("/takt4/ctl/tap: takt4 is following", 0) == 0);
+    controller.toggleRun();
+    controller.followForTests(nullptr);
 }
 
 TEST_CASE("the status a show controller is sent says what the window shows",

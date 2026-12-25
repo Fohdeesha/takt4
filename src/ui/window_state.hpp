@@ -2,6 +2,7 @@
 
 #include "core/audio/devices.hpp"
 #include "core/engine/beat_engine.hpp"
+#include "core/remote/remote.hpp"
 #include "core/settings/settings.hpp"
 #include "core/timing/link_follower.hpp"
 #include "core/timing/prolink/network.hpp"
@@ -216,8 +217,8 @@ struct TimingView {
     enum class Wait : std::uint8_t { Absent, Coming, Stopped };
     Wait wait = Wait::Absent;
     /// The tempo sheet's word for waiting: "no peers", "no clock", "measuring", "stopped",
-    /// "joining", "no deck".
-    std::string waitingWord;
+    /// "joining", "no deck". Sent to show controllers too, so it is one of a fixed list.
+    remote::StateWord waitingWord;
     bool coasting = false;
     int stripBeat = 0;
     int stripTicks = 0;

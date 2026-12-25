@@ -113,6 +113,14 @@ std::optional<double> OscView::number(std::size_t index) const noexcept {
     return std::nullopt;
 }
 
+std::string_view addressOf(std::span<const std::byte> packet) noexcept {
+    if (packet.empty() || packet.size() % kAlign != 0) {
+        return {};
+    }
+    const std::optional<Part> address = readString(packet, 0);
+    return address && validAddress(address->text) ? address->text : std::string_view{};
+}
+
 std::optional<OscView> parseOsc(std::span<const std::byte> packet) noexcept {
     // A packet that is not a whole number of four-byte words cannot be OSC whatever else
     // is true of it, and checking first means nothing below has to handle a ragged end.

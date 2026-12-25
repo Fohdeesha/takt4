@@ -50,6 +50,40 @@ void add(std::vector<Packet>& out, std::string_view prefix, std::string_view tai
     }
 }
 
+/// Messages gathered into bundles of `kBundleBytes`, those added together staying together.
+class Bundler {
+public:
+    void add(const std::vector<Packet>& together) {
+        std::size_t more = 0;
+        for (const Packet& message : together) {
+            more += message.size() + 4; // its size, in the bundle ahead of it
+        }
+        if (bytes_ + more > kBundleBytes) {
+            close();
+        }
+        bytes_ += more;
+        waiting_.insert(waiting_.end(), together.begin(), together.end());
+    }
+    std::vector<Packet> finish() {
+        close();
+        return std::move(out_);
+    }
+
+private:
+    static constexpr std::size_t kHead = 16; ///< "#bundle" and its time tag
+    void close() {
+        if (!waiting_.empty()) {
+            out_.push_back(bundleOf(waiting_));
+            waiting_.clear();
+        }
+        bytes_ = kHead;
+    }
+
+    std::vector<Packet> out_;
+    std::vector<Packet> waiting_;
+    std::size_t bytes_ = kHead;
+};
+
 /// Moves smaller than these are not a change worth a datagram of its own: the next snapshot
 /// carries them. The tempo's matches the global `/bpm`'s.
 constexpr double kBpmStep = 0.01;
@@ -127,6 +161,9 @@ void values(std::vector<Packet>& out, std::string_view prefix, const Status& s,
     integer("/status/audio/rate", s.audioRate, b.audioRate);
     number("/status/latency_ms", s.latencyMs, b.latencyMs, kLatencyStep);
     text("/status/version", s.version, b.version, 64);
+    if (all) {
+        add(out, prefix, "/status/osc_api", [](output::OscMessage& m) { m.addInt(kOscApi); });
+    }
 }
 
 } // namespace
@@ -187,6 +224,64 @@ std::vector<Packet> outputMessages(std::string_view prefix, const Status& status
     add(out, prefix, "/status/outputs",
         [&](output::OscMessage& m) { m.addInt(static_cast<std::int32_t>(status.outputs.size())); });
     return out;
+}
+
+std::vector<Packet> ruleMessages(std::string_view prefix, const std::vector<RuleRow>& rules) {
+    std::vector<Packet> out;
+    for (const RuleRow& rule : rules) {
+        add(out, prefix, "/status/rule", [&](output::OscMessage& m) {
+            m.addString(rule.id); // whole or not at all: a cut one names no rule
+            m.addString(clipped(rule.name, 64));
+            m.addInt(rule.enabled ? 1 : 0);
+            m.addInt(rule.muted ? 1 : 0);
+            m.addFloat(static_cast<float>(rule.rate));
+        });
+    }
+    add(out, prefix, "/status/rules",
+        [&](output::OscMessage& m) { m.addInt(static_cast<std::int32_t>(rules.size())); });
+    return out;
+}
+
+std::vector<Packet> ruleStateMessages(std::string_view prefix, const RuleRow& rule,
+                                      const RuleRow* before) {
+    std::vector<Packet> out;
+    if (rule.id.empty() || rule.id.find('/') != std::string::npos) {
+        return out; // it would name something else; `OscMessage` refuses what else is not legal
+    }
+    const std::string base = "/status/rule/" + rule.id;
+    if (before == nullptr || rule.name != before->name) {
+        add(out, prefix, base + "/name",
+            [&](output::OscMessage& m) { m.addString(clipped(rule.name, 64)); });
+    }
+    if (before == nullptr || rule.enabled != before->enabled) {
+        add(out, prefix, base + "/enable",
+            [&](output::OscMessage& m) { m.addInt(rule.enabled ? 1 : 0); });
+    }
+    if (before == nullptr || rule.muted != before->muted) {
+        add(out, prefix, base + "/mute",
+            [&](output::OscMessage& m) { m.addInt(rule.muted ? 1 : 0); });
+    }
+    if (before == nullptr || rule.rate != before->rate) {
+        add(out, prefix, base + "/rate",
+            [&](output::OscMessage& m) { m.addFloat(static_cast<float>(rule.rate)); });
+    }
+    return out;
+}
+
+std::vector<Packet> bundlesOf(const std::vector<Packet>& messages) {
+    Bundler bundles;
+    for (const Packet& message : messages) {
+        bundles.add({message});
+    }
+    return bundles.finish();
+}
+
+std::vector<Packet> ruleStateBundles(std::string_view prefix, const std::vector<RuleRow>& rules) {
+    Bundler bundles;
+    for (const RuleRow& rule : rules) {
+        bundles.add(ruleStateMessages(prefix, rule, nullptr));
+    }
+    return bundles.finish();
 }
 
 std::vector<Packet> presetMessages(std::string_view prefix, const std::vector<std::string>& names) {

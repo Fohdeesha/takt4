@@ -123,6 +123,12 @@ bool takesArgument(ControlAction action) noexcept {
            action == ControlAction::RuleMute || action == ControlAction::RuleRate;
 }
 
+bool actsOnTheMusic(ControlAction action) noexcept {
+    return action == ControlAction::Tap || action == ControlAction::Downbeat ||
+           action == ControlAction::TempoHalve || action == ControlAction::TempoDouble ||
+           action == ControlAction::Lock;
+}
+
 std::string_view labelOf(ControlAction action) noexcept {
     switch (action) {
     case ControlAction::Tap:
@@ -157,6 +163,38 @@ std::string_view labelOf(ControlAction action) noexcept {
     return {};
 }
 
+std::string_view reasonFor(Outcome outcome) noexcept {
+    switch (outcome) {
+    case Outcome::NoValue:
+        return "it needs a number with it: see takt4's README";
+    case Outcome::NotFinite:
+        return "its value is not a number";
+    case Outcome::NotABar:
+        return "a bar is a whole number, 1 or more";
+    case Outcome::Following:
+        return "takt4 is following Link, a MIDI clock or the CDJs, and the tempo is theirs";
+    case Outcome::NothingHeard:
+        return "takt4 hears nothing now: it is stopped, or its input or source is not there";
+    case Outcome::Unreadable:
+        return "takt4 reads int, float, boolean and text, and this has something else in it";
+    case Outcome::NoSuchRule:
+        return "no rule has this id: /ctl/rules lists them";
+    case Outcome::Panicked:
+        return "panic is on: no rule fires until it is released";
+    case Outcome::Busy:
+        return "busy: too many at once";
+    case Outcome::NotWired:
+        return "takt4 has no rules here";
+    case Outcome::Unknown:
+        return "takt4 has no such address: see its README";
+    case Outcome::Done:
+    case Outcome::LetGo:
+    case Outcome::NotOurs:
+        break;
+    }
+    return {};
+}
+
 ControlSurface::ControlSurface(engine::BeatSource& beats, RuleControl* rules) noexcept
     : beats_(beats), rules_(rules) {}
 
@@ -164,13 +202,27 @@ double ControlSurface::nowSeconds() const noexcept {
     return std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
 }
 
-bool ControlSurface::setBar(std::optional<double> argument) {
-    if (rules_ == nullptr || !argument || !std::isfinite(*argument) || *argument < 1.0 ||
-        *argument > 2147483647.0 || std::floor(*argument) != *argument) {
-        return false;
+Outcome ControlSurface::setBar(std::optional<double> argument) {
+    if (rules_ == nullptr) {
+        return Outcome::NotWired;
+    }
+    if (!argument) {
+        return Outcome::NoValue;
+    }
+    if (!std::isfinite(*argument)) {
+        return Outcome::NotFinite;
+    }
+    if (*argument == 0.0) {
+        return Outcome::LetGo;
+    }
+    if (*argument < 1.0 || *argument > 2147483647.0 || std::floor(*argument) != *argument) {
+        return Outcome::NotABar;
+    }
+    if (!hearing()) {
+        return Outcome::NothingHeard;
     }
     rules_->setBar(static_cast<std::int64_t>(*argument));
-    return true;
+    return Outcome::Done;
 }
 
 bool ControlSurface::apply(const ControlTarget& target, std::optional<double> argument) {
@@ -179,10 +231,17 @@ bool ControlSurface::apply(const ControlTarget& target, std::optional<double> ar
 
 bool ControlSurface::apply(const ControlTarget& target, std::optional<double> argument,
                            double nowSeconds) {
+    return order(target, argument, nowSeconds) == Outcome::Done;
+}
+
+Outcome ControlSurface::order(const ControlTarget& target, std::optional<double> argument,
+                              double nowSeconds) {
     using engine::Command;
+    // Queued for the tracker or for the rules, or their queue is full.
+    const auto took = [](bool taken) { return taken ? Outcome::Done : Outcome::Busy; };
 
     if (takesArgument(target.action) && !argument) {
-        return false;
+        return Outcome::NoValue;
     }
     // **A value that is not a number is not a message anybody meant**, and is refused rather
     // than read. Every state below is "anything but zero is on", which a NaN satisfies — so
@@ -190,7 +249,7 @@ bool ControlSurface::apply(const ControlTarget& target, std::optional<double> ar
     // that was a NaN cast to an integer. An OSC float can carry either; a MIDI message cannot,
     // so this only ever turns away a broken sender.
     if (argument && !std::isfinite(*argument)) {
-        return false;
+        return Outcome::NotFinite;
     }
 
     // **A button's release is not a second press.** A pad in CC mode sends 127 on the press
@@ -203,7 +262,23 @@ bool ControlSurface::apply(const ControlTarget& target, std::optional<double> ar
     // is what let a push button's own release undo the halt.
     if (!takesArgument(target.action) && target.action != ControlAction::Panic && argument &&
         *argument == 0.0) {
-        return true;
+        return Outcome::Done;
+    }
+
+    if (takesRuleId(target.action)) {
+        if (rules_ == nullptr) {
+            return Outcome::NotWired;
+        }
+        if (target.rule.empty() || !rules_->hasRule(target.rule)) {
+            return Outcome::NoSuchRule;
+        }
+    }
+
+    // A pin let go of where nothing is pinned — nothing heard, or a grid followed from elsewhere —
+    // is as it should be already. A pad held for `lock` sends one each time it is let go of.
+    const bool unpin = target.action == ControlAction::Lock && *argument == 0.0;
+    if (actsOnTheMusic(target.action) && !hearing()) {
+        return unpin ? Outcome::Done : Outcome::NothingHeard; // see `setHearing`
     }
 
     switch (target.action) {
@@ -211,32 +286,37 @@ bool ControlSurface::apply(const ControlTarget& target, std::optional<double> ar
         // Following a grid from somewhere else, a tap means nothing: not acted on, from the first
         // tap — it used to be counted as acted while the follower refused it.
         if (!beats_.takesTempo()) {
-            return false;
+            return Outcome::Following;
         }
         const std::optional<double> tapped = taps_.tap(nowSeconds);
         if (tapped) {
             // A seed, not an override — the same thing
             // the window's TAP and the console's space bar do.
-            return beats_.post(Command::seedTempo(*tapped));
+            return took(beats_.post(Command::seedTempo(*tapped)));
         }
         // The taps before the third say nothing, which is not the same as failing.
-        return true;
+        return Outcome::Done;
     }
     case ControlAction::Downbeat:
-        (void)beats_.post(Command::snapDownbeat());
-        return true;
+        // With a source to follow and nothing of it there yet, the press points at no beat, and
+        // the grid drops it (`timing::BeatGrid::advance`). A ÷2 or a ×2 it keeps.
+        if (!beats_.takesTempo() && !beats_.state().acquired) {
+            return Outcome::NothingHeard;
+        }
+        return took(beats_.post(Command::snapDownbeat()));
     case ControlAction::TempoHalve:
-        (void)beats_.post(Command::halve());
-        return true;
+        return took(beats_.post(Command::halve()));
     case ControlAction::TempoDouble:
-        (void)beats_.post(Command::redouble());
-        return true;
+        return took(beats_.post(Command::redouble()));
     case ControlAction::Lock:
         // Anything a surface spells "true" with: OSC booleans arrive as 1 and 0, a fader
         // sends 1.0, and a MIDI pad sends 1 while held and 0 on its release (`argumentOf`),
         // so a pad pins while it is down — it used to send 1 and nothing, and pinned for good.
         // Refused, as a tap is, by a grid followed from elsewhere.
-        return beats_.post(Command::setLockPinned(*argument != 0.0));
+        if (!beats_.takesTempo()) {
+            return unpin ? Outcome::Done : Outcome::Following;
+        }
+        return took(beats_.post(Command::setLockPinned(!unpin)));
 
     // The two that are not the tracker's. Refused outright where nothing is wired to the
     // rules: an app with no output runner has no rules to halt, and reporting that is what
@@ -244,63 +324,45 @@ bool ControlSurface::apply(const ControlTarget& target, std::optional<double> ar
     // out during a set.
     case ControlAction::Panic:
         if (rules_ == nullptr) {
-            return false;
+            return Outcome::NotWired;
         }
         // Whatever it is sent — see `takesArgument`. It used to read a 0 as "let go", so a
         // TouchOSC push button, which sends 1 and then 0, held the halt only while it was
         // pressed. Letting go is `PanicRelease`.
         rules_->panic(true);
-        return true;
+        return Outcome::Done;
     case ControlAction::PanicRelease:
         if (rules_ == nullptr) {
-            return false;
+            return Outcome::NotWired;
         }
         rules_->panic(false);
-        return true;
+        return Outcome::Done;
     case ControlAction::RuleEnable:
-        if (rules_ == nullptr || target.rule.empty()) {
-            return false;
-        }
-        rules_->setRuleEnabled(target.rule, *argument != 0.0);
-        return true;
+        return took(rules_->setRuleEnabled(target.rule, *argument != 0.0));
     case ControlAction::RuleMute:
-        if (rules_ == nullptr || target.rule.empty()) {
-            return false;
-        }
-        rules_->setRuleMuted(target.rule, *argument != 0.0);
-        return true;
+        return took(rules_->setRuleMuted(target.rule, *argument != 0.0));
     case ControlAction::RuleDouble:
     case ControlAction::RuleHalve:
-        if (rules_ == nullptr || target.rule.empty()) {
-            return false;
-        }
         // Relative, so a button can be pressed twice and mean four times the interval. Bare —
         // these are buttons, not switches. A zero is a release and never reaches here (see the
         // top of this function), and a MIDI note's release is a zero (`argumentOf`).
-        rules_->setRuleRate(target.rule, target.action == ControlAction::RuleDouble ? 2.0 : 0.5,
-                            true);
-        return true;
+        return took(rules_->setRuleRate(
+            target.rule, target.action == ControlAction::RuleDouble ? 2.0 : 0.5, true));
     case ControlAction::RuleRate:
-        if (rules_ == nullptr || target.rule.empty()) {
-            return false;
-        }
         // Absolute: a fader holds a position, and sending it twice must not compound.
-        rules_->setRuleRate(target.rule, *argument, false);
-        return true;
+        return took(rules_->setRuleRate(target.rule, *argument, false));
     case ControlAction::RuleReset:
-        if (rules_ == nullptr || target.rule.empty()) {
-            return false;
-        }
-        rules_->setRuleRate(target.rule, 1.0, false);
-        return true;
+        return took(rules_->setRuleRate(target.rule, 1.0, false));
     case ControlAction::Manual:
         if (rules_ == nullptr) {
-            return false;
+            return Outcome::NotWired;
         }
-        rules_->fireManual();
-        return true;
+        if (rules_->halted()) {
+            return Outcome::Panicked;
+        }
+        return took(rules_->fireManual());
     }
-    return false;
+    return Outcome::Unknown;
 }
 
 } // namespace takt4::control

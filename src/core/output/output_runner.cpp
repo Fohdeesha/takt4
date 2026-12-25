@@ -403,25 +403,59 @@ OutputRunner::Snapshot OutputRunner::snapshot() const {
 }
 
 void OutputRunner::publishLiveRules() {
-    std::vector<LiveRule> now;
-    now.reserve(triggers_.ruleCount());
+    std::vector<LiveRule> rules;
+    rules.reserve(triggers_.ruleCount());
     for (std::size_t i = 0; i < triggers_.ruleCount(); ++i) {
         const trigger::Rule& rule = triggers_.rule(i);
-        now.push_back(LiveRule{rule.id(), rule.enabled(), rule.muted(), rule.rate()});
+        rules.push_back(
+            LiveRule{rule.id(), rule.config().name, rule.enabled(), rule.muted(), rule.rate()});
     }
-    const std::lock_guard<std::mutex> lock(liveMutex_);
-    // Whichever set these came from, even when the switches read the same: that is what says
-    // the set has been got to. See `liveRulesCurrent`.
-    liveGeneration_ = rulesApplied_;
-    if (now != live_) {
-        live_ = std::move(now);
+    // All of it worked out before the lock: see `live_`.
+    const bool changed = rules != *live_;
+    const bool moved = !std::equal(rules.begin(), rules.end(), live_->begin(), live_->end(),
+                                   [](const LiveRule& a, const LiveRule& b) {
+                                       return a.id == b.id && a.enabled == b.enabled &&
+                                              a.muted == b.muted && a.rate == b.rate;
+                                   });
+    std::shared_ptr<const std::vector<LiveRule>> next =
+        changed ? std::make_shared<const std::vector<LiveRule>>(std::move(rules)) : live_;
+    {
+        const std::lock_guard<std::mutex> lock(liveMutex_);
+        // Whichever set these came from, even when the switches read the same: that is what says
+        // the set has been got to. See `liveRulesCurrent`.
+        liveGeneration_ = rulesApplied_;
+        live_.swap(next);
+    }
+    if (moved) {
         liveVersion_.fetch_add(1, std::memory_order_release);
     }
 }
 
-std::vector<OutputRunner::LiveRule> OutputRunner::liveRules() const {
+std::shared_ptr<const std::vector<OutputRunner::LiveRule>> OutputRunner::currentRules() const {
     const std::lock_guard<std::mutex> lock(liveMutex_);
     return live_;
+}
+
+bool OutputRunner::hasRule(std::string_view id) const {
+    if (id == kAllRules || !liveRulesCurrent()) {
+        return true;
+    }
+    const auto rules = currentRules();
+    return std::any_of(rules->begin(), rules->end(),
+                       [id](const LiveRule& rule) { return rule.id == id; });
+}
+
+std::vector<remote::RuleRow> OutputRunner::ruleRows() {
+    // The orders before the question are queued, and the output thread up to a round away from
+    // them: asked in one breath with a mute, the answer said the rule was not muted.
+    OutputCommand nothing;
+    nothing.kind = OutputCommand::Kind::Sync;
+    (void)postAndWait(std::move(nothing), kWaitForRules);
+    return liveRules();
+}
+
+std::vector<OutputRunner::LiveRule> OutputRunner::liveRules() const {
+    return *currentRules();
 }
 
 bool OutputRunner::liveRulesCurrent() const {
@@ -1067,7 +1101,7 @@ void OutputRunner::letGoForCrash() noexcept {
     crashHandled_.store(true, std::memory_order_release);
 }
 
-void OutputRunner::post(OutputCommand command) {
+bool OutputRunner::post(OutputCommand command) {
     // **Queued first, always.** Applying it here would be a command that is lost if the
     // output thread starts between the test and the call, and applied twice if it stops;
     // on the queue it is taken exactly once, by whichever thread gets to it.
@@ -1081,6 +1115,12 @@ void OutputRunner::post(OutputCommand command) {
         if (command.kind == OutputCommand::Kind::Rules) {
             command.generation = ++rulesPosted_;
         }
+        if (command.kind == OutputCommand::Kind::Panic) {
+            panicPosted_.store(command.enabled, std::memory_order_release);
+        }
+        if (command.kind == OutputCommand::Kind::Tracking) {
+            trackingPosted_.store(command.enabled, std::memory_order_release);
+        }
         // **The newest of a run replaces it** — a whole rule set, a whole patch, a preview on the
         // same fixtures, each waiting at the end of the queue and nobody waiting on it. A slider
         // dragged in the rule editor posts the whole set a step, and the colour picker a preview
@@ -1091,19 +1131,20 @@ void OutputRunner::post(OutputCommand command) {
             pending_.back() = std::move(command);
         } else if (pending_.size() >= kMaxPendingCommands && droppable(command)) {
             commandsDropped_.fetch_add(1, std::memory_order_relaxed);
-            return;
+            return false;
         } else {
             pending_.push_back(std::move(command));
         }
     }
     if (running()) {
-        return; // the output thread takes it at the top of its next round, a millisecond off
+        return true; // the output thread takes it at the top of its next round, a millisecond off
     }
     // Nothing is draining it, so this thread is the one that applies it: there is no reason
     // to make an operator press Start before a setting takes, and this is how an app is
     // configured before it is running at all. Under `ownerMutex_` — see its declaration —
     // because there is more than one thread that can be here.
     applyCommands();
+    return true;
 }
 
 std::string OutputRunner::lastError() const {
@@ -1404,6 +1445,12 @@ void OutputRunner::apply(const OutputCommand& command) {
             });
             break;
         case OutputCommand::Kind::Bar: {
+            if (overRun()) {
+                // Sent as the input went, about the run that ended with it. The next one counts its
+                // bars afresh: numbered from where this had got to, it said no bar and fired no
+                // "every 4 bars" until it had counted as many.
+                break;
+            }
             // "This bar is bar n": the bar of the last beat fired — or, before a downbeat has
             // been counted, the one the tracker is in — and the next downbeat starts n + 1.
             const std::int64_t n = std::clamp<std::int64_t>(command.count, 1, 0x7FFFFFFF);
@@ -1495,8 +1542,9 @@ std::optional<std::string> OutputRunner::postAndWait(OutputCommand command,
                             [ticket](const auto& answer) { return answer.first == ticket; });
     };
     if (!answered_.wait_for(lock, wait, [&] { return mine() != answers_.end(); })) {
-        // Not applied yet. Its answer is thrown away when it comes — `lastError` still has it.
-        std::erase_if(answers_, [ticket](const auto& answer) { return answer.first < ticket; });
+        // Not applied yet. Its answer goes uncollected when it comes, and out with the oldest of
+        // sixteen — `lastError` still has it. Only its own: another thread's may be here, given a
+        // moment ago and not yet taken.
         return std::nullopt;
     }
     const auto found = mine();
@@ -1951,6 +1999,7 @@ void OutputRunner::sendRemoteStatus(double now) {
             }
             osc.sendNow(remote::bundleOf(messages));
             heartbeats_.fetch_add(1, std::memory_order_relaxed);
+            allRulesDue_ = true;
         } else if (statusSent_) {
             for (const remote::Packet& message :
                  remote::changedMessages(prefix, sentStatus_, status)) {
@@ -1959,6 +2008,7 @@ void OutputRunner::sendRemoteStatus(double now) {
         }
         sentStatus_ = std::move(status);
         statusSent_ = true;
+        sendRuleStates();
     }
     if (logs_ != nullptr) {
         if (now - logWindowStart_ >= 1.0) {
@@ -1971,6 +2021,33 @@ void OutputRunner::sendRemoteStatus(double now) {
             osc.sendNow(remote::logMessage(prefix, line));
         }
     }
+}
+
+void OutputRunner::sendRuleStates() {
+    if (!allRulesDue_ && live_ == sentRules_) {
+        return; // the very same list, not one like it: nothing has replaced it
+    }
+    const std::vector<LiveRule>& rules = *live_;
+    const std::vector<LiveRule>& before = *sentRules_;
+    OscPublisher& osc = transports_.osc();
+    const std::string& prefix = transports_.oscPrefix();
+    const bool sameRules =
+        std::equal(rules.begin(), rules.end(), before.begin(), before.end(),
+                   [](const LiveRule& a, const LiveRule& b) { return a.id == b.id; });
+    if (allRulesDue_ || !sameRules) {
+        for (const remote::Packet& bundle : remote::ruleStateBundles(prefix, rules)) {
+            osc.sendNow(bundle);
+        }
+        allRulesDue_ = false;
+    } else {
+        for (std::size_t i = 0; i < rules.size(); ++i) {
+            for (const remote::Packet& message :
+                 remote::ruleStateMessages(prefix, rules[i], &before[i])) {
+                osc.sendNow(message);
+            }
+        }
+    }
+    sentRules_ = live_;
 }
 
 } // namespace takt4::output

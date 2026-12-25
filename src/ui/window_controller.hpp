@@ -37,6 +37,7 @@
 #include "main_window.h" // generated from main_window.slint
 
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -1531,6 +1532,14 @@ private:
     /// The follow list as last published: each entry's player (0 the master), and its words.
     std::vector<std::uint8_t> cdjFollowNumbers_;
     std::vector<std::string> cdjFollowWords_;
+
+    /// Whether a press on a control surface has something to act on
+    /// (`control::ControlSurface::setHearing`): takt4 is listening, to an input that is there or to
+    /// the source it follows. Any thread.
+    bool hearing() const noexcept;
+    /// For it: the input has gone, or is being closed and opened again. The engine runs through
+    /// much of both, on a run that is over or has nothing to hear yet.
+    std::atomic<bool> inputGone_{false};
 
     /// The two control surfaces. **Both after `runner_`, so both are destroyed first**,
     /// and that ordering is load-bearing rather than a preference: since their `panic` and

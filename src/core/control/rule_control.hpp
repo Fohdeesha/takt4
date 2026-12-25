@@ -1,7 +1,10 @@
 #pragma once
 
+#include "core/remote/remote.hpp"
+
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace takt4::control {
 
@@ -33,15 +36,16 @@ public:
     /// non-negotiable for live use, and it is a latch.
     virtual void panic(bool engaged) = 0;
 
-    /// `/ctl/rule/<id>/enable <0|1>`.
+    /// `/ctl/rule/<id>/enable <0|1>`. False when it was not taken: as many orders as may be are
+    /// waiting for the rules already. The same from the others here that return a `bool`.
     ///
     /// A rule that is not there is **not an error here.** The implementation is the only
     /// thing that knows what rules exist, and a Stream Deck holding a button for a rule the
-    /// current preset no longer has is an ordinary state of the world — not something a
-    /// surface can report on, since by the time it could the operator has already pressed it.
+    /// current preset no longer has is an ordinary state of the world. A surface that can tell
+    /// its sender so asks `hasRule` first.
     ///
     /// `id` may be `output::kAllRules` — "all" — meaning every rule at once.
-    virtual void setRuleEnabled(std::string_view id, bool enabled) = 0;
+    virtual bool setRuleEnabled(std::string_view id, bool enabled) = 0;
 
     /// `/ctl/rule/<id>/mute <0|1>`, for live per-rule control from a control surface.
     ///
@@ -50,7 +54,7 @@ public:
     /// and stops *sending*, so unmuting rejoins the music in phase. Dropping a layer out for
     /// eight bars is the second one; taking a rule out of the show is the first. See
     /// `trigger::Rule::muted`.
-    virtual void setRuleMuted(std::string_view id, bool muted) = 0;
+    virtual bool setRuleMuted(std::string_view id, bool muted) = 0;
 
     /// `/ctl/rule/<id>/double`, `halve`, `rate <f>` and `reset` — how often the rule
     /// fires, as a multiplier on the interval it was written with.
@@ -60,13 +64,23 @@ public:
     /// fader can hold a position; `reset` is `1.0` absolute. A factor at or below zero is
     /// clamped rather than refused — `trigger::Rule::setRate` says to what, and why a rule
     /// that fires every zero bars is not a thing that may be allowed to exist.
-    virtual void setRuleRate(std::string_view id, double factor, bool relative) = 0;
+    virtual bool setRuleRate(std::string_view id, double factor, bool relative) = 0;
 
     /// `/ctl/manual` — fires every rule whose trigger is "manual hotkey", conditions and all.
-    virtual void fireManual() = 0;
+    virtual bool fireManual() = 0;
     /// `/ctl/bar <n>` — the bar playing is bar `bar`, 1 or more, and the next downbeat starts the
     /// one after: what the rules count bars in and `/takt4/bar` says from then on.
     virtual void setBar(std::int64_t bar) = 0;
+
+    /// Whether an order for the rule `id` would find it, "all" always. **False only when that is
+    /// certain**: while a rule set is still on its way to the rules, an order sent after it may
+    /// find its rule there, and one refused must never be one that was carried out.
+    virtual bool hasRule(std::string_view id) const = 0;
+    /// Whether PANIC holds, as the orders given so far leave it: `fireManual` then fires nothing.
+    virtual bool halted() const = 0;
+    /// Every rule as it stands, for `/ctl/rules`: **with every order given before the question
+    /// carried out**, so it may wait a moment for the rules to get to them.
+    virtual std::vector<remote::RuleRow> ruleRows() = 0;
 
 protected:
     RuleControl() = default;

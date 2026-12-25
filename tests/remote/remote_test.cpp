@@ -6,9 +6,13 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <set>
 #include <string>
 #include <vector>
@@ -16,6 +20,7 @@
 using Catch::Approx;
 using takt4::remote::CommandQueue;
 using takt4::remote::Packet;
+using takt4::remote::RuleRow;
 using takt4::remote::Status;
 using takt4::testing::findOsc;
 using takt4::testing::OscArg;
@@ -152,6 +157,7 @@ TEST_CASE("the status goes as one bundle of every value, and between snapshots o
                                              "/takt4/status/audio/rate",
                                              "/takt4/status/latency_ms",
                                              "/takt4/status/version",
+                                             "/takt4/status/osc_api",
                                              "/takt4/status/uptime_s",
                                              "/takt4/status/ui_age_ms"});
     const auto integer = [&all](const char* address) {
@@ -199,6 +205,9 @@ TEST_CASE("the status goes as one bundle of every value, and between snapshots o
     CHECK(integer("/takt4/status/audio/rate") == 48000);
     CHECK(number("/takt4/status/latency_ms") == Approx(47.0));
     CHECK(text("/takt4/status/version") == "1.6.0");
+    // The number a program goes by to know that what it was written for still holds: to be raised
+    // when something in this file's answers changes, and not for something added.
+    CHECK(integer("/takt4/status/osc_api") == 1);
     CHECK(integer("/takt4/status/uptime_s") == 3600);
     CHECK(integer("/takt4/status/ui_age_ms") == 12);
 
@@ -228,6 +237,135 @@ TEST_CASE("the status goes as one bundle of every value, and between snapshots o
     CHECK(findOsc(again, "/takt4/status/dropouts")->args[0].i == 4);
     CHECK(findOsc(again, "/takt4/status/level") == nullptr);
     CHECK(findOsc(again, "/takt4/status/load") == nullptr);
+}
+
+TEST_CASE("the words the state can be are those the README lists", "[remote]") {
+    // Programs go by these to say why there are no beats, and the README is all they have. That the
+    // window can say no other is "every word the tempo panel can say…" in tests/ui/window_test.cpp.
+    // The list is known by what is in it, so its heading and the order it is in may change.
+    std::ifstream readme(std::filesystem::path(TAKT4_TEST_DATA_DIR) / ".." / ".." / "README.md");
+    REQUIRE(readme.is_open());
+    std::vector<std::string> block; // the words down the left of the ``` block being read
+    std::vector<std::string> listed;
+    std::string line;
+    bool inside = false;
+    while (std::getline(readme, line)) {
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.rfind("```", 0) != 0) {
+            if (inside) {
+                block.push_back(line.substr(0, line.find("  "))); // two spaces, then what it means
+            }
+            continue;
+        }
+        inside = !inside;
+        const auto has = [&block](const char* word) {
+            return std::find(block.begin(), block.end(), word) != block.end();
+        };
+        if (!inside && has("hunting") && has("no beat")) {
+            listed = block;
+        }
+        block.clear();
+    }
+    CHECK(std::set<std::string>(listed.begin(), listed.end()) ==
+          std::set<std::string>(takt4::remote::kStateWords.begin(),
+                                takt4::remote::kStateWords.end()));
+    CHECK(listed.size() == takt4::remote::kStateWords.size()); // each once
+}
+
+TEST_CASE("a rule's state is a value to an address, the order's own with status for ctl",
+          "[remote]") {
+    const RuleRow rule{"layer1", "Layer 1 - random clip", true, false, 2.0};
+    const std::vector<OscMsg> all =
+        readAll(takt4::remote::ruleStateMessages("/takt4", rule, nullptr));
+    REQUIRE(all.size() == 4);
+    CHECK(all[0].address == "/takt4/status/rule/layer1/name");
+    CHECK(all[0].args.at(0).s == "Layer 1 - random clip");
+    CHECK(all[1].address == "/takt4/status/rule/layer1/enable");
+    CHECK(all[1].args.at(0).type == 'i');
+    CHECK(all[1].args.at(0).i == 1);
+    CHECK(all[2].address == "/takt4/status/rule/layer1/mute");
+    CHECK(all[2].args.at(0).i == 0);
+    CHECK(all[3].address == "/takt4/status/rule/layer1/rate");
+    CHECK(all[3].args.at(0).type == 'f');
+    CHECK(all[3].args.at(0).f == Approx(2.0f));
+
+    // Between them, what has moved and nothing else.
+    const auto moved = [&rule](const RuleRow& now) {
+        std::vector<std::string> addresses;
+        for (const OscMsg& message :
+             readAll(takt4::remote::ruleStateMessages("/takt4", now, &rule))) {
+            addresses.push_back(message.address.substr(std::string("/takt4/status/rule/").size()));
+        }
+        return addresses;
+    };
+    CHECK(moved(rule).empty());
+    CHECK(moved({"layer1", rule.name, false, false, 2.0}) ==
+          std::vector<std::string>{"layer1/enable"});
+    CHECK(moved({"layer1", rule.name, true, true, 2.0}) == std::vector<std::string>{"layer1/mute"});
+    CHECK(moved({"layer1", rule.name, true, false, 0.5}) ==
+          std::vector<std::string>{"layer1/rate"});
+    CHECK(moved({"layer1", "Drop", true, false, 2.0}) == std::vector<std::string>{"layer1/name"});
+
+    // An id that cannot stand in an address, from a file written by hand: no order can name it, and
+    // it must not be said as another rule's.
+    for (const char* const id : {"", "a/mute", "two words", "what?"}) {
+        CHECK(takt4::remote::ruleStateMessages("/takt4", {id, "x", true, false, 1.0}, nullptr)
+                  .empty());
+    }
+}
+
+TEST_CASE("asked for, the rules are a message each and then how many", "[remote]") {
+    const std::vector<OscMsg> rules = readAll(takt4::remote::ruleMessages(
+        "/takt4", {{"layer1", "Layer 1", true, false, 1.0}, {"drop", "", false, true, 0.5}}));
+    REQUIRE(rules.size() == 3);
+    CHECK(rules[0].address == "/takt4/status/rule");
+    REQUIRE(rules[0].args.size() == 5);
+    CHECK(rules[0].args[0].s == "layer1");
+    CHECK(rules[0].args[1].s == "Layer 1");
+    CHECK(rules[0].args[2].i == 1);
+    CHECK(rules[0].args[3].i == 0);
+    CHECK(rules[0].args[4].f == Approx(1.0f));
+    CHECK(rules[1].args[0].s == "drop");
+    CHECK(rules[1].args[1].s.empty());
+    CHECK(rules[1].args[2].i == 0);
+    CHECK(rules[1].args[3].i == 1);
+    CHECK(rules[1].args[4].f == Approx(0.5f));
+    CHECK(rules[2].address == "/takt4/status/rules");
+    CHECK(rules[2].args[0].i == 2);
+    const std::vector<OscMsg> none = readAll(takt4::remote::ruleMessages("/takt4", {}));
+    REQUIRE(none.size() == 1);
+    CHECK(none[0].args[0].i == 0);
+}
+
+TEST_CASE("many rules' states go in datagrams a network carries whole, no rule split over two",
+          "[remote]") {
+    CHECK(takt4::remote::ruleStateBundles("/takt4", {}).empty()); // no rules, no datagram
+    std::vector<RuleRow> rules;
+    for (int n = 1; n <= 60; ++n) {
+        rules.push_back({"r-0123456" + std::to_string(n), std::string(100, 'n'), n % 2 == 0,
+                         n % 3 == 0, 1.0 + n});
+    }
+    const std::vector<Packet> bundles = takt4::remote::ruleStateBundles("/takt4", rules);
+    REQUIRE(bundles.size() > 1);
+    std::map<std::string, int> said;
+    for (const Packet& bundle : bundles) {
+        CHECK(bundle.size() <= takt4::remote::kBundleBytes);
+        std::map<std::string, int> here;
+        for (const OscMsg& message : oscMessagesIn(bundle)) {
+            const std::string rest =
+                message.address.substr(std::string("/takt4/status/rule/").size());
+            ++here[rest.substr(0, rest.find('/'))];
+        }
+        for (const auto& [id, count] : here) {
+            CHECK(count == 4); // all of it, here
+            ++said[id];
+        }
+    }
+    CHECK(said.size() == rules.size());
+    // And not one datagram for each: they are filled.
+    CHECK(bundles.size() < rules.size() / 3);
 }
 
 TEST_CASE("a change of source_ok comes after the source_detail that says why", "[remote]") {

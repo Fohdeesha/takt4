@@ -78,6 +78,11 @@ private:
 /// A bundle is not a message, and returns nothing: `forEachOscMessage` opens one.
 std::optional<OscView> parseOsc(std::span<const std::byte> packet) noexcept;
 
+/// The address of a message `parseOsc` returns nothing for because of what comes after it — a type
+/// it does not know, an argument cut short — so that its sender can be told. Empty when the address
+/// is no good either.
+std::string_view addressOf(std::span<const std::byte> packet) noexcept;
+
 /// Bundles inside bundles opened this deep, and no deeper.
 inline constexpr int kMaxBundleDepth = 4;
 
