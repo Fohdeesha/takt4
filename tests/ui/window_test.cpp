@@ -1152,16 +1152,23 @@ TEST_CASE("the redraw timer runs on its own", "[ui]") {
     LiveTracker tracker(kWeights, kStateSpace);
     WindowController controller(tracker);
 
+    // Waits for the ticks, not for a time: a slow machine with other work got two in 250 ms, where
+    // seven were due.
     const std::uint64_t before = controller.ticks();
-    pumpTimers(std::chrono::milliseconds(250));
-    const std::uint64_t after = controller.ticks();
+    const auto start = std::chrono::steady_clock::now();
+    while (controller.ticks() - before < 3 &&
+           std::chrono::steady_clock::now() - start < std::chrono::seconds(20)) {
+        pumpTimers(std::chrono::milliseconds(20));
+    }
+    CHECK(controller.ticks() - before >= 3);
 
-    INFO(after - before << " ticks in 250 ms at " << WindowController::kRedrawInterval.count()
-                        << " ms");
-    // 250 ms is seven intervals; assert a floor well under that so a busy machine cannot
-    // fail it, and a ceiling that would catch a timer firing far too often.
-    CHECK(after - before >= 3);
-    CHECK(after - before <= 40);
+    // And no more of them than the time that really passed allows, twice over.
+    pumpTimers(std::chrono::milliseconds(250));
+    const std::uint64_t ticks = controller.ticks() - before;
+    const auto due = static_cast<std::uint64_t>((std::chrono::steady_clock::now() - start) /
+                                                WindowController::kRedrawInterval);
+    INFO(ticks << " ticks where " << due << " were due");
+    CHECK(ticks <= 2 * due + 2);
 }
 
 TEST_CASE("the run callback opens a device and closes it again", "[ui][hardware]") {
