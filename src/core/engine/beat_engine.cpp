@@ -187,7 +187,12 @@ void BeatEngine::start() {
 }
 
 void BeatEngine::stop() noexcept {
-    running_.store(false, std::memory_order_release);
+    // Stopped already, as it is when a START stops first (`LiveTracker::start`): what is waiting
+    // was pressed with nothing running, and is for no run. Applied by the `step` below, three taps
+    // on a pad between sets moved the next set's BPM window, before `start` could drop them.
+    if (!running_.exchange(false, std::memory_order_acq_rel)) {
+        controls_.dropPresses();
+    }
     if (worker_.joinable()) {
         worker_.join();
     }

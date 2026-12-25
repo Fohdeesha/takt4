@@ -135,6 +135,27 @@ TEST_CASE("presses made while the tracker is stopped do not land on the next run
     CHECK_FALSE(engine->state().pinned);
     engine->stop();
 
+    SECTION("nor with a stop ahead of the start, as every START of an input has") {
+        // `LiveTracker::start` stops whatever ran before it. With nothing running, that stop
+        // applied what was waiting, and the drop at the start came too late: the taps moved the
+        // window after all.
+        options.latencyOffsetSeconds = 0.067;
+        REQUIRE(
+            engine->post(Command::setTempoOptions(options))); // first, or it puts back the window
+        REQUIRE(engine->post(Command::seedTempo(200.0)));
+        REQUIRE(engine->post(Command::halve()));
+        engine->stop();
+        engine->start();
+        CHECK(engine->tempoOptions().minBpm == Approx(90.0));
+        CHECK(engine->tempoOptions().maxBpm == Approx(180.0));
+        CHECK(engine->tempoOptions().latencyOffsetSeconds == Approx(0.067));
+        CHECK(engine->state().octaveShift == 0);
+        // One made while it runs is that run's, to its last moment.
+        REQUIRE(engine->post(Command::halve()));
+        engine->stop();
+        CHECK(engine->state().octaveShift == -1);
+    }
+
     SECTION("and a setting is taken however many presses were posted with it") {
         for (std::size_t i = 0; i < takt4::engine::ControlQueue::kCapacity; ++i) {
             REQUIRE(engine->post(Command::redouble()));
