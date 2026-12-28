@@ -1175,6 +1175,8 @@ private:
     std::size_t hopsSinceOpened_ = 0;
     bool soundSinceOpened_ = false;
     InputTrouble inputTroubleShown_;
+    /// The driver not answering is macOS waiting to be told whether takt4 may hear the computer.
+    bool askingMac_ = false;
 
     tracking::TapTempo taps_;
     /// When the last tap landed, so a set that has gone quiet stops claiming to be

@@ -1419,7 +1419,8 @@ void WindowController::pollQuietStart(double now) {
     setStatus(tracker_.stuck()
                   ? "Cannot open " + name + ": " + error + "."
                   : "Cannot open " + name +
-                        ". If another program has it, use its WASAPI loopback or a spare input.",
+                        ". If another program has it, pick what its output is playing, or a spare "
+                        "input.",
               true);
     inputReason_ = "would not open: " + error + "; takt4 tries again every 30 s";
     publishInputTrouble();
@@ -2285,7 +2286,8 @@ void WindowController::toggleRun() {
         // so say what it means and what the ways round it are.
         // What the driver said goes under the meter, whole, where it stays until the next START.
         setStatus("Cannot open " + device.name +
-                      ". If another program has it, use its WASAPI loopback or a spare input.",
+                      ". If another program has it, pick what its output is playing, or a spare "
+                      "input.",
                   true);
         startRefusal_ = e.what();
         inputReason_ = "would not open: " + startRefusal_ +
@@ -2437,13 +2439,29 @@ void WindowController::publishDriverState() {
                         tracker_.stuckOn() +
                         " \xE2\x80\x94 the outputs keep the last tempo, and no input can be opened "
                         "until it does";
-        raiseTrouble(
-            StatusLine::Trouble::Driver,
-            "The audio driver has stopped answering. If it doesn't come back, restart takt4.");
+#if defined(__APPLE__)
+        // **Or it is waiting for an answer itself**: the first time an output is opened to be
+        // heard, macOS asks, and the open waits. "Restart takt4" was the wrong thing to say of
+        // that.
+        askingMac_ = tracker_.stuckOn() == "open" && device_ >= 0 &&
+                     static_cast<std::size_t>(device_) < devices_.size() &&
+                     !devices_[static_cast<std::size_t>(device_)].capture.empty();
+#endif
+        if (askingMac_) {
+            driverReason_.clear();
+        }
+        raiseTrouble(StatusLine::Trouble::Driver,
+                     askingMac_ ? "If macOS is asking whether takt4 may record this computer's "
+                                  "audio, allow it, then "
+                                  "press START again."
+                                : "The audio driver has stopped answering. If it doesn't come "
+                                  "back, restart takt4.");
     } else {
         driverReason_.clear();
         (void)clearTrouble(StatusLine::Trouble::Driver);
-        report("The audio driver is answering again.", false);
+        report(std::exchange(askingMac_, false) ? "macOS has its answer: press START again."
+                                                : "The audio driver is answering again.",
+               false);
     }
     publishInputTrouble();
 }

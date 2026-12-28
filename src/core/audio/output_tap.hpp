@@ -15,7 +15,7 @@ namespace takt4::audio::detail {
 /// An output that can be heard.
 struct TappableOutput {
     std::string uid;  // Core Audio's own id for the device, the same after a restart
-    std::string name; // as PortAudio names it
+    std::string name; // as PortAudio names it, and numbered where two have the same
     int channels = 0;
     double sampleRate = 0.0;
 };
@@ -48,8 +48,8 @@ public:
 
     void start(); // throws PortAudioError
     void stop() noexcept;
-    /// Started, and buffers still coming. They come whether or not anything plays, so when they
-    /// stop the output has gone, or runs at another rate now: it has to be opened again.
+    /// Started, the output still there, and buffers coming, as they do whether or not anything
+    /// plays. No longer, and it has to be opened again.
     bool active() const noexcept;
 
 private:

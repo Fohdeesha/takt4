@@ -32,8 +32,14 @@ void MidiControl::start() {
     if (!config_.enabled || running()) {
         return;
     }
-    // A set of taps does not span a stop.
+    // A set of taps does not span a stop, and where another controller's faders stood says nothing
+    // of this one's.
     surface_.resetTaps();
+    {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        ccUp_.reset();
+        learnedSweep_.reset();
+    }
     // Listening before the port is: the hub hands messages over from the moment `listen`
     // returns, and one turned away at `deliver`'s door would be a press lost.
     running_.store(true, std::memory_order_seq_cst);
@@ -162,6 +168,16 @@ bool MidiControl::dispatch(const MidiEvent& event) {
             const bool up = pressed;
             pressed = up && !ccUp_[at];
             ccUp_[at] = up;
+            // The rest of the sweep a fader was learned by is no press either: see `learnedSweep_`.
+            if (learnedSweep_ == at) {
+                pressed = false;
+                if (up || event.value == 0) {
+                    learnedSweep_.reset();
+                }
+            }
+            if (learning_ && !up && event.value > 0) {
+                learnedSweep_ = at;
+            }
         }
         if (learning_) {
             learned = std::move(*learning_);
@@ -232,9 +248,13 @@ bool MidiControl::dispatch(const MidiEvent& event) {
         if (isPadOnly(target.action) && !pressed) {
             continue; // the release, or a fader still on its way: see `ccUp_`
         }
-        if (target.action == ControlAction::RuleOnly) {
+        // **Nothing at all for a rule this show has not got**: a pad outlives the show it was
+        // learned in, and one that turned the others off and had nothing to turn on left the rig
+        // dead.
+        if (target.action == ControlAction::RuleOnly && surface_.ruleControl() != nullptr &&
+            surface_.ruleControl()->hasRule(target.rule)) {
             // Off with the others first, so the two never send over each other. One of them may be
-            // no rule here any more, a pad outliving it in another show: that is no fault.
+            // no rule here either, and that is no fault.
             for (const std::string& other : others) {
                 (void)surface_.apply(ControlTarget(ControlAction::RuleEnable, other), 0.0);
             }

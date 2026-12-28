@@ -109,6 +109,11 @@ void addOutputs(std::vector<InputDevice>& devices, int next) {
 /// PulseAudio server or PipeWire standing in for one: its "pulse" device takes the name of a
 /// source, and `@DEFAULT_MONITOR@` is the server's own name for what its default output is playing.
 /// Opened as that device is, by another name.
+///
+/// PipeWire keeps it on whatever the default output is. PulseAudio settles it at the open: with
+/// another output made the default it hears silence, and with its output unplugged the server moves
+/// it to the default input, a microphone. ALSA's plugin has no way to ask it not to, so the README
+/// says to stop and start.
 void addOutputs(std::vector<InputDevice>& devices, int next) {
     const auto pulse = std::find_if(devices.begin(), devices.end(), [](const InputDevice& device) {
         return device.hostApi == HostApiKind::Alsa && device.name == "pulse";

@@ -524,6 +524,35 @@ TEST_CASE("a pad that latches turns its rule round on each press and not on the 
         control.dispatch(note(83, 1));
         CHECK(rules.flips().back() == "c");
     }
+
+    SECTION("learned from a fader, the rest of the same move does not work it either") {
+        control.learn(takt4::control::ControlTarget(ControlAction::RuleToggle, "d"));
+        for (const int value : {3, 20, 50, 70, 110, 127, 80}) {
+            control.dispatch(fader(50, static_cast<std::uint8_t>(value)));
+        }
+        CHECK(rules.flips().size() == 4);
+        control.dispatch(fader(50, 10));
+        control.dispatch(fader(50, 90));
+        REQUIRE(rules.flips().size() == 5);
+        CHECK(rules.flips().back() == "d");
+
+        // Learned with a nudge and put back down: the next push is a press.
+        control.learn(takt4::control::ControlTarget(ControlAction::RuleToggle, "e"));
+        control.dispatch(fader(51, 5));
+        control.dispatch(fader(51, 0));
+        control.dispatch(fader(51, 127));
+        REQUIRE(rules.flips().size() == 6);
+        CHECK(rules.flips().back() == "e");
+    }
+
+    SECTION("another controller's fader left up is not this one's") {
+        control.dispatch(fader(49, 127)); // up already, so no press
+        REQUIRE(rules.flips().size() == 4);
+        control.setPort("another controller");
+        CHECK_THROWS(control.start()); // the sandbox opens no port; what a start forgets, it has
+        control.dispatch(fader(49, 127));
+        CHECK(rules.flips().size() == 5);
+    }
 }
 
 TEST_CASE("a pad that switches to its rule turns off the others with such a pad, and only those",
@@ -550,6 +579,12 @@ TEST_CASE("a pad that switches to its rule turns off the others with such a pad,
     CHECK(rules.enables() ==
           Switches{{"a", false}, {"c", false}, {"b", true}, {"b", false}, {"a", true}});
     CHECK(control.refused() == 0);
+
+    // And the pad of the rule that is not in this show: what is on stays on. It turned the others
+    // off and had nothing to turn on.
+    control.dispatch(note(84, 1));
+    CHECK(rules.enables().size() == 5);
+    CHECK(control.refused() == 1);
 }
 
 TEST_CASE("the binding table is restored the way it was saved", "[control][midi]") {

@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <bitset>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -182,6 +183,10 @@ private:
     /// `ControlAction::RuleToggle` sends dozens on its way up, and each turned the rule round
     /// again.
     std::bitset<16 * 128> ccUp_;
+    /// The CC just learned by a message under 64, as `ccUp_` counts them: a fader on its way up,
+    /// which would work what it had just been learned for as it passed 64. Until it has been up, or
+    /// back down to 0.
+    std::optional<std::size_t> learnedSweep_;
     std::string portName_;
 };
 

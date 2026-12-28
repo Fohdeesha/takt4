@@ -503,7 +503,7 @@ TEST_CASE("three Resolume layers, from one pick", "[ui][trigger]") {
     // adds the one back on (`rig-added(i + 1)`), so the two counts have to agree here or a
     // pick lands on the preset next to the one that was clicked.
     const auto offered = editor.window().get_rig_presets();
-    REQUIRE(offered->row_count() == 5);
+    REQUIRE(offered->row_count() == takt4::ui::rule_presets::kRigPresets.size());
     CHECK(std::string(*offered->row_data(0)) == "Resolume: clips on 3 layers");
 
     editor.addRig(1); // "Resolume: clips on 3 layers"

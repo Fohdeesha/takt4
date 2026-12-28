@@ -14395,7 +14395,7 @@ TEST_CASE("the main window's LEARN and a rule's own are told apart, and a rule's
     const std::string id = editor.rules().front().id;
     const takt4::control::ControlTarget mute(takt4::control::ControlAction::RuleMute, id);
 
-    editor.learnRemote(1);
+    editor.learnRemote(3); // "muted while held"
     controller.tick();
     REQUIRE(midi.learning() == mute);
     // Not this window's: its LEARN is not lit and its line is not waiting.
@@ -14415,7 +14415,7 @@ TEST_CASE("the main window's LEARN and a rule's own are told apart, and a rule's
     CHECK_FALSE(midi.learning().has_value());
 
     // A pad for the rule, saved as the machine's controls are, and back with a new window.
-    editor.learnRemote(1);
+    editor.learnRemote(3); // "muted while held"
     takt4::control::MidiEvent pad;
     pad.kind = takt4::control::MidiEvent::Kind::ControlChange;
     pad.channel = 2;
@@ -14431,8 +14431,8 @@ TEST_CASE("the main window's LEARN and a rule's own are told apart, and a rule's
     WindowController reopened(again, saved);
     reopened.editor().tick();
     const auto rows = reopened.editor().window().get_remote_rows();
-    REQUIRE(rows->row_count() == 5);
-    CHECK(std::string(rows->row_data(1)->reading) == "cc 21 ch 2");
+    REQUIRE(rows->row_count() == 7);
+    CHECK(std::string(rows->row_data(3)->reading) == "cc 21 ch 2");
 }
 
 TEST_CASE("a show controller loads a preset by name, its show and never this desk's input or "

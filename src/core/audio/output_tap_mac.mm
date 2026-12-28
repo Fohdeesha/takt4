@@ -71,6 +71,18 @@ double nominalRate(AudioObjectID device) noexcept {
                                                                                            : 0.0;
 }
 
+constexpr AudioObjectPropertyAddress kIsAlive{kAudioDevicePropertyDeviceIsAlive,
+                                              kAudioObjectPropertyScopeGlobal,
+                                              kAudioObjectPropertyElementMain};
+
+/// Whether `device` is still there; one that has gone is an error to ask about, too.
+bool isAlive(AudioObjectID device) noexcept {
+    UInt32 alive = 0;
+    UInt32 size = sizeof(alive);
+    return AudioObjectGetPropertyData(device, &kIsAlive, 0, nullptr, &size, &alive) == noErr &&
+           alive != 0;
+}
+
 std::vector<AudioObjectID> allDevices() {
     const AudioObjectPropertyAddress address = global(kAudioHardwarePropertyDevices);
     UInt32 size = 0;
@@ -113,6 +125,22 @@ std::vector<TappableOutput> tappableOutputs() {
             }
         }
     }
+    // **No two of one name**, since an input is found again by its name: two monitors of a kind are
+    // called the same, and the first was opened in place of the second after every launch.
+    // Numbered by their ids, which stay as they are, not by the order Core Audio lists them in.
+    std::vector<std::string> names;
+    for (const TappableOutput& output : outputs) {
+        names.push_back(output.name);
+    }
+    for (std::size_t i = 0; i < outputs.size(); ++i) {
+        std::size_t before = 0;
+        for (std::size_t j = 0; j < outputs.size(); ++j) {
+            before += names[j] == names[i] && outputs[j].uid < outputs[i].uid ? 1 : 0;
+        }
+        if (before > 0) {
+            outputs[i].name += " (" + std::to_string(before + 1) + ")";
+        }
+    }
     return outputs;
 }
 
@@ -126,12 +154,35 @@ struct OutputTap::Impl {
     AudioObjectID aggregate = kAudioObjectUnknown;
     AudioDeviceIOProcID proc = nullptr;
     std::atomic<bool> started{false};
-    /// When the last buffer came, or the start before any, on `CallbackClock::steadyNanos`.
+    /// **The output has gone**, unplugged or switched off: measured, macOS goes on sending buffers of
+    /// silence for it, so nothing in what comes would say so. Set on a queue of its own by whoever
+    /// macOS tells (`onAlive`), which may still be about to when this is destroyed: so it is shared.
+    AudioObjectID device = kAudioObjectUnknown;
+    std::shared_ptr<std::atomic<bool>> gone = std::make_shared<std::atomic<bool>>(false);
+    dispatch_queue_t queue = nullptr;
+    AudioObjectPropertyListenerBlock onAlive = nil;
+    /// When the last buffer that could be read came, or the start before any, on
+    /// `CallbackClock::steadyNanos`: an output that has changed its channels is one to open again.
     std::atomic<std::int64_t> lastNanos{0};
     /// An output of several streams comes as a buffer for each, which are put side by side here.
     std::vector<float> together;
 
+    void watch(AudioObjectID output) {
+        device = output;
+        queue = dispatch_queue_create("takt4.output", DISPATCH_QUEUE_SERIAL);
+        const std::shared_ptr<std::atomic<bool>> flag = gone;
+        onAlive = [^(UInt32, const AudioObjectPropertyAddress*) {
+          flag->store(!isAlive(output), std::memory_order_relaxed);
+        } copy];
+        (void)AudioObjectAddPropertyListenerBlock(device, &kIsAlive, queue, onAlive);
+    }
+
     ~Impl() {
+        if (queue != nullptr) {
+            AudioObjectRemovePropertyListenerBlock(device, &kIsAlive, queue, onAlive);
+            [onAlive release];
+            dispatch_release(queue);
+        }
         if (proc != nullptr) {
             AudioDeviceStop(aggregate, proc); // returns once no callback is running
             AudioDeviceDestroyIOProcID(aggregate, proc);
@@ -154,8 +205,8 @@ struct OutputTap::Impl {
     }
 
     void take(const AudioBufferList* input) noexcept {
-        lastNanos.store(CallbackClock::steadyNanos(), std::memory_order_relaxed);
-        if (input == nullptr || input->mNumberBuffers == 0) {
+        if (gone->load(std::memory_order_relaxed) || input == nullptr ||
+            input->mNumberBuffers == 0) {
             return;
         }
         UInt32 found = 0;
@@ -173,6 +224,7 @@ struct OutputTap::Impl {
         if (found != static_cast<UInt32>(channels)) {
             return;
         }
+        lastNanos.store(CallbackClock::steadyNanos(), std::memory_order_relaxed);
         const auto stride = static_cast<std::size_t>(channels);
         for (std::size_t from = 0; from < frames; from += kMaxFrames) {
             const std::size_t count = std::min(frames - from, kMaxFrames);
@@ -211,6 +263,8 @@ OutputTap::OutputTap(const std::string& uid, PaStreamCallback* callback, void* u
             if (device == kAudioObjectUnknown) {
                 throw PortAudioError(paInvalidDevice, "that output is not on this Mac any more");
             }
+
+            impl.watch(device);
 
             NSString* const deviceUid = [NSString stringWithUTF8String:uid.c_str()];
             NSMutableArray* const listed = [NSMutableArray array];
@@ -318,9 +372,9 @@ void OutputTap::stop() noexcept {
 }
 
 bool OutputTap::active() const noexcept {
-    return impl_->started && CallbackClock::steadyNanos() -
-                                     impl_->lastNanos.load(std::memory_order_relaxed) <
-                                 kGoneNanos;
+    return impl_->started && !impl_->gone->load(std::memory_order_relaxed) &&
+           CallbackClock::steadyNanos() - impl_->lastNanos.load(std::memory_order_relaxed) <
+               kGoneNanos;
 }
 
 } // namespace takt4::audio::detail

@@ -28,7 +28,7 @@ Music and takt4 on the same computer? No virtual cable needed. In the input list
 
 - **Windows**: there's one for every output. A program playing over ASIO goes past Windows and can't be heard this way: switch it to WASAPI, or use your interface's own loopback inputs if it has them
 - **macOS 14.2 or later**: one for every output too. The first time, macOS asks if takt4 may record the computer's audio: allow it
-- **Linux** (PulseAudio or PipeWire): **what the default output is playing**
+- **Linux** (PipeWire or PulseAudio): **what the default output is playing**. On PulseAudio, press **stop** and **start** after switching or unplugging outputs
 - DJ controller with the headphones on 3 + 4? Pick **In 1 + 2**, the master
 
 ## If the audio stops
@@ -98,6 +98,7 @@ Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have
 - Each rule learns its own in **E remote control**: on or muted while held, ÷2, ×2, back to its rate, and:
   - **turn on or off**: one press on, the next press off
   - **switch to this one**: turns it on, and turns off every other rule that has a pad for this. Good for picking one pattern out of several
+  - These are for buttons that spring back. One that stays on by itself goes on **enabled while held**
 
 ## Lights / DMX
 
