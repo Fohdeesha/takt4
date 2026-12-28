@@ -32,6 +32,10 @@ std::vector<TappableOutput> tappableOutputs();
 /// it is only ever built and started on the audio thread, whose callers wait as long as they choose
 /// (`AudioThread`). Refused, every call still succeeds and what comes is silence: macOS does not
 /// say which.
+///
+/// **On macOS 26 a capture goes deaf for good when whatever plays is once late with a buffer.** It
+/// is noticed and another put in its place (`TapHealth`), with nothing of it to be seen from
+/// outside.
 class OutputTap {
 public:
     /// Throws PortAudioError. `callback` is called as PortAudio calls one, with every channel of

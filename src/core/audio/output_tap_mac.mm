@@ -2,6 +2,7 @@
 
 #include "core/audio/callback_clock.hpp"
 #include "core/audio/portaudio_session.hpp"
+#include "core/audio/tap_health.hpp"
 
 #import <CoreAudio/AudioHardwareTapping.h>
 #import <CoreAudio/CATapDescription.h>
@@ -22,6 +23,11 @@ constexpr std::size_t kMaxFrames = 4096;
 /// How long without a buffer is an output that has gone: a little under what `InputWatchdog` calls
 /// silence, so that it is known for gone by the time it is asked about.
 constexpr std::int64_t kGoneNanos = 400'000'000;
+/// How often it is seen whether a capture is suspect, and how long another is compared with it: so
+/// many buffers, or this long.
+constexpr std::uint64_t kMendEvery = 50 * NSEC_PER_MSEC;
+constexpr std::uint32_t kCompareBuffers = 8;
+constexpr std::int64_t kCompareNanos = 400'000'000;
 
 AudioObjectPropertyAddress global(AudioObjectPropertySelector selector) noexcept {
     return {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
@@ -147,15 +153,84 @@ std::vector<TappableOutput> tappableOutputs() {
     return outputs;
 }
 
+namespace {
+
+/// Whether any program is playing anything: with none, silence is only that.
+bool anythingPlays() {
+    if (@available(macOS 14.2, *)) {
+        const AudioObjectPropertyAddress list = global(kAudioHardwarePropertyProcessObjectList);
+        UInt32 size = 0;
+        if (AudioObjectGetPropertyDataSize(kAudioObjectSystemObject, &list, 0, nullptr, &size) !=
+            noErr) {
+            return true;
+        }
+        std::vector<AudioObjectID> programs(size / sizeof(AudioObjectID));
+        if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &list, 0, nullptr, &size,
+                                       programs.data()) != noErr) {
+            return true;
+        }
+        programs.resize(size / sizeof(AudioObjectID));
+        const AudioObjectPropertyAddress running = global(kAudioProcessPropertyIsRunningOutput);
+        return std::any_of(programs.begin(), programs.end(), [&](AudioObjectID program) {
+            UInt32 plays = 0;
+            UInt32 bytes = sizeof(plays);
+            return AudioObjectGetPropertyData(program, &running, 0, nullptr, &bytes, &plays) ==
+                       noErr &&
+                   plays != 0;
+        });
+    }
+    return true;
+}
+
+} // namespace
+
 struct OutputTap::Impl {
+    /// One capture: a tap for each of the output's streams, and the device they are read through.
+    struct Capture {
+        Impl& owner;
+        std::vector<AudioObjectID> taps;
+        AudioObjectID aggregate = kAudioObjectUnknown;
+        AudioDeviceIOProcID proc = nullptr;
+        int channels = 0;
+        double sampleRate = 0.0;
+        double inputLatency = 0.0;
+        TapHealth health;
+
+        explicit Capture(Impl& impl) : owner(impl) { open(); }
+        ~Capture() { close(); }
+        Capture(const Capture&) = delete;
+        Capture& operator=(const Capture&) = delete;
+
+        void open();
+        void start() {
+            if (const OSStatus status = AudioDeviceStart(aggregate, proc); status != noErr) {
+                refused("start listening to that output", status);
+            }
+        }
+        void stop() noexcept { AudioDeviceStop(aggregate, proc); } // once no callback is running
+        void close() noexcept {
+            if (proc != nullptr) {
+                stop();
+                AudioDeviceDestroyIOProcID(aggregate, proc);
+            }
+            if (aggregate != kAudioObjectUnknown) {
+                AudioHardwareDestroyAggregateDevice(aggregate);
+            }
+            if (@available(macOS 14.2, *)) {
+                for (const AudioObjectID tap : taps) {
+                    AudioHardwareDestroyProcessTap(tap);
+                }
+            }
+        }
+    };
+
     PaStreamCallback* callback = nullptr;
     void* user = nullptr;
+    std::string uid;
+    /// What the output was opened with; `capture` may be another by now, and is one just like it.
     int channels = 0;
     double sampleRate = 0.0;
     double inputLatency = 0.0;
-    std::vector<AudioObjectID> taps;
-    AudioObjectID aggregate = kAudioObjectUnknown;
-    AudioDeviceIOProcID proc = nullptr;
     std::atomic<bool> started{false};
     /// The output itself.
     AudioObjectID device = kAudioObjectUnknown;
@@ -171,6 +246,15 @@ struct OutputTap::Impl {
     /// An output of several streams comes as a buffer for each, which are put side by side here.
     std::vector<float> together;
 
+    std::unique_ptr<Capture> capture;
+    /// The one whose buffers go on. Another is only ever put here once the last has stopped, so no
+    /// two of them call back at once.
+    std::atomic<Capture*> heard{nullptr};
+    /// `TapHealth` asks for another to compare with, and `mend`, on `queue`, sees to it. Only on
+    /// macOS 26 and later, where a capture can go deaf.
+    std::atomic<bool> suspect{false};
+    dispatch_source_t mending = nullptr;
+
     void watch(AudioObjectID output) {
         device = output;
         queue = dispatch_queue_create("takt4.output", DISPATCH_QUEUE_SERIAL);
@@ -182,33 +266,85 @@ struct OutputTap::Impl {
     }
 
     ~Impl() {
+        stop();
+        capture.reset();
         if (queue != nullptr) {
             AudioObjectRemovePropertyListenerBlock(device, &kIsAlive, queue, onAlive);
             [onAlive release];
             dispatch_release(queue);
         }
-        if (proc != nullptr) {
-            AudioDeviceStop(aggregate, proc); // returns once no callback is running
-            AudioDeviceDestroyIOProcID(aggregate, proc);
-        }
-        if (aggregate != kAudioObjectUnknown) {
-            AudioHardwareDestroyAggregateDevice(aggregate);
-        }
-        if (@available(macOS 14.2, *)) {
-            for (const AudioObjectID tap : taps) {
-                AudioHardwareDestroyProcessTap(tap);
+    }
+
+    void start() {
+        lastNanos.store(CallbackClock::steadyNanos(), std::memory_order_relaxed);
+        capture->start();
+        started = true;
+        if (@available(macOS 26.0, *)) {
+            if (mending == nullptr) {
+                mending = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, queue);
+                dispatch_source_set_timer(mending, DISPATCH_TIME_NOW, kMendEvery, kMendEvery / 5);
+                dispatch_source_set_event_handler(mending, ^{
+                  mend();
+                });
+                dispatch_resume(mending);
             }
+        }
+    }
+
+    void stop() noexcept {
+        if (mending != nullptr) {
+            dispatch_source_cancel(mending);
+            dispatch_sync(queue, ^{
+                          }); // what it had begun is done
+            dispatch_release(mending);
+            mending = nullptr;
+        }
+        if (started) {
+            capture->stop();
+            started = false;
+        }
+    }
+
+    /// Opens another capture beside the one in use, and changes over to it **if it hears what that
+    /// one does not**. Where they hear alike it was a pause, and the new one is let go. On `queue`.
+    void mend() noexcept {
+        if (!suspect.exchange(false, std::memory_order_relaxed) ||
+            gone->load(std::memory_order_relaxed) ||
+            (capture->health.sound() == TapHealth::Sound::Quiet && !anythingPlays())) {
+            return;
+        }
+        try {
+            auto next = std::make_unique<Capture>(*this);
+            if (next->channels != channels || next->sampleRate != sampleRate) {
+                return; // the output has changed, which is `active`'s to say, or the watchdog's
+            }
+            next->start();
+            const std::int64_t from = CallbackClock::steadyNanos();
+            while (next->health.buffers() < kCompareBuffers &&
+                   CallbackClock::steadyNanos() - from < kCompareNanos) {
+                [NSThread sleepForTimeInterval:0.005];
+            }
+            if (next->health.sound() != TapHealth::Sound::Whole ||
+                capture->health.sound() == TapHealth::Sound::Whole) {
+                return;
+            }
+            capture->stop();
+            heard.store(next.get(), std::memory_order_release);
+            capture = std::move(next);
+        } catch (const std::exception&) {
+            // Not now: it goes on with the one it has, and asks again.
         }
     }
 
     static OSStatus onBuffers(AudioObjectID, const AudioTimeStamp*, const AudioBufferList* input,
                               const AudioTimeStamp*, AudioBufferList*, const AudioTimeStamp*,
                               void* self) noexcept {
-        static_cast<Impl*>(self)->take(input);
+        auto& from = *static_cast<Capture*>(self);
+        from.owner.take(input, from);
         return noErr;
     }
 
-    void take(const AudioBufferList* input) noexcept {
+    void take(const AudioBufferList* input, Capture& from) noexcept {
         if (gone->load(std::memory_order_relaxed) || input == nullptr ||
             input->mNumberBuffers == 0) {
             return;
@@ -225,20 +361,33 @@ struct OutputTap::Impl {
                                           (sizeof(float) * buffer.mNumberChannels));
         }
         // Another layout than the one opened: not to be read as this one.
-        if (found != static_cast<UInt32>(channels)) {
+        if (found != static_cast<UInt32>(channels) || frames == 0) {
             return;
         }
-        lastNanos.store(CallbackClock::steadyNanos(), std::memory_order_relaxed);
+        const std::int64_t now = CallbackClock::steadyNanos();
+        TapHealth::Extent sounds;
+        for (UInt32 b = 0; b < input->mNumberBuffers; ++b) {
+            sounds.add(static_cast<const float*>(input->mBuffers[b].mData), frames,
+                       input->mBuffers[b].mNumberChannels);
+        }
+        const bool ask = from.health.onBuffer(sounds, frames, now);
+        if (heard.load(std::memory_order_acquire) != &from) {
+            return; // the other of two, while they are compared
+        }
+        if (ask) {
+            suspect.store(true, std::memory_order_relaxed);
+        }
+        lastNanos.store(now, std::memory_order_relaxed);
         const auto stride = static_cast<std::size_t>(channels);
-        for (std::size_t from = 0; from < frames; from += kMaxFrames) {
-            const std::size_t count = std::min(frames - from, kMaxFrames);
-            const float* out = static_cast<const float*>(input->mBuffers[0].mData) + from * stride;
+        for (std::size_t first = 0; first < frames; first += kMaxFrames) {
+            const std::size_t count = std::min(frames - first, kMaxFrames);
+            const float* out = static_cast<const float*>(input->mBuffers[0].mData) + first * stride;
             if (input->mNumberBuffers > 1) {
                 std::size_t at = 0;
                 for (UInt32 b = 0; b < input->mNumberBuffers; ++b) {
                     const std::size_t wide = input->mBuffers[b].mNumberChannels;
                     const float* in =
-                        static_cast<const float*>(input->mBuffers[b].mData) + from * wide;
+                        static_cast<const float*>(input->mBuffers[b].mData) + first * wide;
                     for (std::size_t i = 0; i < count; ++i) {
                         std::copy_n(in + i * wide, wide, together.data() + i * stride + at);
                     }
@@ -251,99 +400,112 @@ struct OutputTap::Impl {
     }
 };
 
-OutputTap::OutputTap(const std::string& uid, PaStreamCallback* callback, void* user)
-    : impl_(std::make_unique<Impl>()) {
-    Impl& impl = *impl_;
-    impl.callback = callback;
-    impl.user = user;
+void OutputTap::Impl::Capture::open() {
     if (@available(macOS 14.2, *)) {
         @autoreleasepool {
-            AudioObjectID device = kAudioObjectUnknown;
-            for (const AudioObjectID candidate : allDevices()) {
-                if (text(candidate, kAudioDevicePropertyDeviceUID) == uid) {
-                    device = candidate;
+            try {
+                NSString* const deviceUid = [NSString stringWithUTF8String:owner.uid.c_str()];
+                NSMutableArray* const listed = [NSMutableArray array];
+                const std::vector<int> streams = outputStreams(owner.device);
+                for (std::size_t i = 0; i < streams.size(); ++i) {
+                    // By name, so that a Mac without the class still starts takt4.
+                    CATapDescription* const blank = [NSClassFromString(@"CATapDescription") alloc];
+                    CATapDescription* const tap =
+                        [[blank initExcludingProcesses:@[]
+                                          andDeviceUID:deviceUid
+                                            withStream:static_cast<NSInteger>(i)] autorelease];
+                    tap.name = @"takt4";
+                    tap.privateTap = YES;
+                    tap.muteBehavior = CATapUnmuted;
+                    AudioObjectID made = kAudioObjectUnknown;
+                    if (const OSStatus status = AudioHardwareCreateProcessTap(tap, &made);
+                        status != noErr) {
+                        refused("let takt4 hear that output", status);
+                    }
+                    taps.push_back(made);
+                    [listed addObject:@{
+                        @kAudioSubTapUIDKey : tap.UUID.UUIDString,
+                        @kAudioSubTapDriftCompensationKey : @(i > 0)
+                    }];
+
+                    AudioStreamBasicDescription format{};
+                    const AudioObjectPropertyAddress address = global(kAudioTapPropertyFormat);
+                    UInt32 size = sizeof(format);
+                    if (const OSStatus status =
+                            AudioObjectGetPropertyData(made, &address, 0, nullptr, &size, &format);
+                        status != noErr) {
+                        refused("say what that output plays", status);
+                    }
+                    if (format.mFormatID != kAudioFormatLinearPCM || format.mBitsPerChannel != 32 ||
+                        (format.mFormatFlags & kAudioFormatFlagIsFloat) == 0) {
+                        throw PortAudioError(paSampleFormatNotSupported,
+                                             "that output plays in a format takt4 does not read");
+                    }
+                    channels += static_cast<int>(format.mChannelsPerFrame);
+                    sampleRate = format.mSampleRate;
                 }
-            }
-            if (device == kAudioObjectUnknown) {
-                throw PortAudioError(paInvalidDevice, "that output is not on this Mac any more");
-            }
 
-            impl.watch(device);
-
-            NSString* const deviceUid = [NSString stringWithUTF8String:uid.c_str()];
-            NSMutableArray* const listed = [NSMutableArray array];
-            const std::vector<int> streams = outputStreams(device);
-            for (std::size_t i = 0; i < streams.size(); ++i) {
-                // By name, so that a Mac without the class still starts takt4.
-                CATapDescription* const blank = [NSClassFromString(@"CATapDescription") alloc];
-                CATapDescription* const tap =
-                    [[blank initExcludingProcesses:@[]
-                                      andDeviceUID:deviceUid
-                                        withStream:static_cast<NSInteger>(i)] autorelease];
-                tap.name = @"takt4";
-                tap.privateTap = YES;
-                tap.muteBehavior = CATapUnmuted;
-                AudioObjectID made = kAudioObjectUnknown;
-                if (const OSStatus status = AudioHardwareCreateProcessTap(tap, &made);
+                NSDictionary* const described = @{
+                    @kAudioAggregateDeviceNameKey : @"takt4",
+                    @kAudioAggregateDeviceUIDKey : [[NSUUID UUID] UUIDString],
+                    @kAudioAggregateDeviceIsPrivateKey : @YES,
+                    @kAudioAggregateDeviceIsStackedKey : @NO,
+                    // Off, so that buffers come while nothing plays: see `active`.
+                    @kAudioAggregateDeviceTapAutoStartKey : @NO,
+                    @kAudioAggregateDeviceTapListKey : listed
+                };
+                if (const OSStatus status = AudioHardwareCreateAggregateDevice(
+                        reinterpret_cast<CFDictionaryRef>(described), &aggregate);
                     status != noErr) {
-                    refused("let takt4 hear that output", status);
+                    refused("open that output to listen to", status);
                 }
-                impl.taps.push_back(made);
-                [listed addObject:@{
-                    @kAudioSubTapUIDKey : tap.UUID.UUIDString,
-                    @kAudioSubTapDriftCompensationKey : @(i > 0)
-                }];
-
-                AudioStreamBasicDescription format{};
-                const AudioObjectPropertyAddress address = global(kAudioTapPropertyFormat);
-                UInt32 size = sizeof(format);
+                UInt32 frames = 0;
+                UInt32 size = sizeof(frames);
+                const AudioObjectPropertyAddress address =
+                    global(kAudioDevicePropertyBufferFrameSize);
+                if (AudioObjectGetPropertyData(aggregate, &address, 0, nullptr, &size, &frames) ==
+                        noErr &&
+                    sampleRate > 0.0) {
+                    inputLatency = static_cast<double>(frames) / sampleRate;
+                }
+                // Where macOS asks, and waits for the answer.
                 if (const OSStatus status =
-                        AudioObjectGetPropertyData(made, &address, 0, nullptr, &size, &format);
+                        AudioDeviceCreateIOProcID(aggregate, &Impl::onBuffers, this, &proc);
                     status != noErr) {
-                    refused("say what that output plays", status);
+                    refused("listen to that output", status);
                 }
-                if (format.mFormatID != kAudioFormatLinearPCM || format.mBitsPerChannel != 32 ||
-                    (format.mFormatFlags & kAudioFormatFlagIsFloat) == 0) {
-                    throw PortAudioError(paSampleFormatNotSupported,
-                                         "that output plays in a format takt4 does not read");
-                }
-                impl.channels += static_cast<int>(format.mChannelsPerFrame);
-                impl.sampleRate = format.mSampleRate;
-            }
-
-            NSDictionary* const aggregate = @{
-                @kAudioAggregateDeviceNameKey : @"takt4",
-                @kAudioAggregateDeviceUIDKey : [[NSUUID UUID] UUIDString],
-                @kAudioAggregateDeviceIsPrivateKey : @YES,
-                @kAudioAggregateDeviceIsStackedKey : @NO,
-                // Off, so that buffers come while nothing plays: see `active`.
-                @kAudioAggregateDeviceTapAutoStartKey : @NO,
-                @kAudioAggregateDeviceTapListKey : listed
-            };
-            if (const OSStatus status = AudioHardwareCreateAggregateDevice(
-                    reinterpret_cast<CFDictionaryRef>(aggregate), &impl.aggregate);
-                status != noErr) {
-                refused("open that output to listen to", status);
-            }
-            UInt32 frames = 0;
-            UInt32 size = sizeof(frames);
-            const AudioObjectPropertyAddress address = global(kAudioDevicePropertyBufferFrameSize);
-            if (AudioObjectGetPropertyData(impl.aggregate, &address, 0, nullptr, &size, &frames) ==
-                    noErr &&
-                impl.sampleRate > 0.0) {
-                impl.inputLatency = static_cast<double>(frames) / impl.sampleRate;
-            }
-            impl.together.resize(kMaxFrames * static_cast<std::size_t>(impl.channels));
-            // Where macOS asks, and waits for the answer.
-            if (const OSStatus status = AudioDeviceCreateIOProcID(impl.aggregate, &Impl::onBuffers,
-                                                                  &impl, &impl.proc);
-                status != noErr) {
-                refused("listen to that output", status);
+            } catch (...) {
+                close(); // no destructor runs for what was never made
+                throw;
             }
         }
         return;
     }
     throw PortAudioError(paInvalidDevice, "hearing what a Mac plays needs macOS 14.2 or later");
+}
+
+OutputTap::OutputTap(const std::string& uid, PaStreamCallback* callback, void* user)
+    : impl_(std::make_unique<Impl>()) {
+    Impl& impl = *impl_;
+    impl.callback = callback;
+    impl.user = user;
+    impl.uid = uid;
+    AudioObjectID device = kAudioObjectUnknown;
+    for (const AudioObjectID candidate : allDevices()) {
+        if (text(candidate, kAudioDevicePropertyDeviceUID) == uid) {
+            device = candidate;
+        }
+    }
+    if (device == kAudioObjectUnknown) {
+        throw PortAudioError(paInvalidDevice, "that output is not on this Mac any more");
+    }
+    impl.watch(device);
+    impl.capture = std::make_unique<Impl::Capture>(impl);
+    impl.channels = impl.capture->channels;
+    impl.sampleRate = impl.capture->sampleRate;
+    impl.inputLatency = impl.capture->inputLatency;
+    impl.together.resize(kMaxFrames * static_cast<std::size_t>(impl.channels));
+    impl.heard = impl.capture.get();
 }
 
 OutputTap::~OutputTap() = default;
@@ -361,18 +523,11 @@ double OutputTap::inputLatency() const noexcept {
 }
 
 void OutputTap::start() {
-    impl_->lastNanos.store(CallbackClock::steadyNanos(), std::memory_order_relaxed);
-    if (const OSStatus status = AudioDeviceStart(impl_->aggregate, impl_->proc); status != noErr) {
-        refused("start listening to that output", status);
-    }
-    impl_->started = true;
+    impl_->start();
 }
 
 void OutputTap::stop() noexcept {
-    if (impl_->started) {
-        AudioDeviceStop(impl_->aggregate, impl_->proc);
-        impl_->started = false;
-    }
+    impl_->stop();
 }
 
 bool OutputTap::active() const noexcept {

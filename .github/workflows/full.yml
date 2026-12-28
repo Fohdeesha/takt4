@@ -364,8 +364,9 @@ jobs:
         run: ctest --preset ${{ matrix.preset }}-all -L realtime
 
       # **What the computer plays, heard as an input**, the whole way through: a tone to the default
-      # output, and takt4's own entry for that output opened beside it. No other test can: it makes a
-      # sound, so it runs only where asked to.
+      # output, and takt4's own entry for that output opened beside it. And again with a player that is
+      # late three times, after which macOS 26 leaves every capture deaf unless takt4 mends its own.
+      # No other test can: it makes a sound, so it runs only where asked to.
       - name: Hear what the Mac plays
         if: runner.os == 'macOS'
         timeout-minutes: 5

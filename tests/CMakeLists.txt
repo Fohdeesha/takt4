@@ -26,6 +26,7 @@ add_executable(takt4_tests
   audio/stamp_test.cpp
   audio/stereo_check_test.cpp
   audio/stream_setup_test.cpp
+  audio/tap_health_test.cpp
   control/midi_binding_test.cpp
   control/midi_control_test.cpp
   control/osc_control_test.cpp

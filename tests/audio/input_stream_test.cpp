@@ -12,6 +12,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
+#include <portaudio.h>
 
 #include <algorithm>
 #include <atomic>
@@ -210,6 +211,9 @@ TEST_CASE("what this computer plays is heard through its output's own entry", "[
     // In stereo: the player opens every channel there is, and ALSA's default takes 32, which the
     // sound server mixes down to the output's two, and quieter.
     output->maxOutputChannels = std::min(output->maxOutputChannels, 2);
+    // And not by the smallest buffers there are, 1.5 ms on a Mac: CI's cannot keep up with that,
+    // and what they never played cannot be heard.
+    output->defaultLowOutputLatency = 0.05;
     std::vector<float> tone(48000 * 6);
     for (std::size_t i = 0; i < tone.size(); ++i) {
         tone[i] = 0.25f * std::sin(static_cast<float>(i % 48000) * 440.0f * 6.2831853f / 48000.0f);
@@ -270,6 +274,103 @@ TEST_CASE("what this computer plays is heard through its output's own entry", "[
     }
     CHECK(entries > 0);
     CHECK(heard);
+}
+
+namespace {
+
+/// A tone to the default output whose player is late with a buffer, by 60 ms, at 2, 3 and 4
+/// seconds: what a program that plays does on a busy machine.
+struct Stumbling {
+    double rate = 0.0;
+    std::uint64_t at = 0;
+    int stumbles = 0;
+
+    static int callback(const void*, void* output, unsigned long frames,
+                        const PaStreamCallbackTimeInfo*, PaStreamCallbackFlags,
+                        void* self) noexcept {
+        auto& tone = *static_cast<Stumbling*>(self);
+        if (tone.stumbles < 3 && static_cast<double>(tone.at) >= (2 + tone.stumbles) * tone.rate) {
+            ++tone.stumbles;
+            std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        }
+        auto* out = static_cast<float*>(output);
+        for (unsigned long i = 0; i < frames; ++i, ++tone.at) {
+            const double phase = 440.0 * 2.0 * 3.141592653589793 * static_cast<double>(tone.at);
+            out[2 * i] = 0.25f * static_cast<float>(std::sin(phase / tone.rate));
+            out[2 * i + 1] = out[2 * i];
+        }
+        return paContinue;
+    }
+};
+
+} // namespace
+
+TEST_CASE("what this computer plays is still heard after its player has stumbled",
+          "[audio][hardware]") {
+    // On macOS 26 one late buffer leaves every capture already open with silence, or with a piece
+    // missing from every buffer, while the output plays on: `TapHealth`.
+    if (!askedToPlayOutLoud()) {
+        SKIP("plays a tone out loud: set TAKT4_TEST_HEAR_OUTPUT=1 to run it");
+    }
+    const takt4::audio::PortAudioSession session;
+    const auto output = takt4::audio::defaultOutputDevice(session);
+    REQUIRE(output.has_value());
+    int entries = 0;
+    bool whole = false;
+    for (const InputDevice& device : takt4::audio::listInputDevices(session)) {
+        if (!device.isLoopback || device.maxInputChannels < 2) {
+            continue;
+        }
+        ++entries;
+        HopMeter meter;
+        InputStream stream(session, device, ChannelSelection::pair(0, 1), meter);
+        stream.start();
+
+        Stumbling tone;
+        tone.rate = output->defaultSampleRate;
+        PaStreamParameters params{};
+        params.device = output->index;
+        params.channelCount = 2;
+        params.sampleFormat = paFloat32;
+        params.suggestedLatency = 0.0116;
+        PaStream* player = nullptr;
+        REQUIRE(Pa_OpenStream(&player, nullptr, &params, tone.rate, 512, paNoFlag,
+                              &Stumbling::callback, &tone) == paNoError);
+        REQUIRE(Pa_StartStream(player) == paNoError);
+        // Of each half second, how much was heard as it was played; and after the last stumble, the
+        // longest run of hops that were.
+        std::string story;
+        int hops = 0;
+        int good = 0;
+        int run = 0;
+        int longest = 0;
+        const auto from = std::chrono::steady_clock::now();
+        for (int half = 1; half <= 24; ++half) {
+            while (std::chrono::steady_clock::now() - from <
+                   half * std::chrono::milliseconds(500)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                HopLevel level;
+                while (meter.pop(level)) {
+                    const bool asPlayed = std::abs(level.rms - 0.25f / 1.41421f) < 0.005f;
+                    ++hops;
+                    good += asPlayed ? 1 : 0;
+                    run = asPlayed ? run + 1 : 0;
+                    longest = half > 9 ? std::max(longest, run) : 0;
+                }
+            }
+            story += ' ' + std::to_string(hops > 0 ? 100 * good / hops : -1);
+            hops = good = 0;
+        }
+        Pa_AbortStream(player);
+        Pa_CloseStream(player);
+        WARN(device.name << ": % heard as played, by half seconds:" << story << "; "
+                         << tone.stumbles << " stumbles, " << longest
+                         << " hops in a row after them");
+        whole = whole || longest >= 50; // a second
+        CHECK(stream.running());
+    }
+    CHECK(entries > 0);
+    CHECK(whole);
 }
 
 TEST_CASE("the input device streams hops end to end", "[audio][hardware]") {

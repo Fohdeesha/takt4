@@ -64,6 +64,7 @@ add_library(takt4_core STATIC
   audio/stereo_check.hpp
   audio/stream_setup.cpp
   audio/stream_setup.hpp
+  audio/tap_health.hpp
   control/control_action.cpp
   control/control_action.hpp
   control/midi_binding.cpp
