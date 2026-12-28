@@ -655,6 +655,8 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
     };
     auto remotes = std::make_shared<slint::VectorModel<RemoteRow>>();
     remotes->push_back(remote("enabled while held", "note 36 ch 10", false, false, true));
+    remotes->push_back(remote("turn on or off", "note 82 ch 1", false, false, true));
+    remotes->push_back(remote("switch to this one", "not bound", true, false, false));
     remotes->push_back(remote("muted while held", "not bound", true, false, false));
     remotes->push_back(remote("\xC3\xB7"
                               "2 faster",
@@ -664,7 +666,8 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
                               "not bound", true, false, false));
     remotes->push_back(remote("rate as written", "not bound", true, false, false));
     window.set_remote_rows(remotes);
-    window.set_remote_summary(slint::SharedString("enabled while held: note 36 ch 10"));
+    window.set_remote_summary(slint::SharedString(
+        "enabled while held: note 36 ch 10  \xC2\xB7  turn on or off: note 82 ch 1"));
     window.set_remote_midi_on(true);
     window.set_remote_osc(slint::SharedString(
         "over OSC, while the main window listens: /takt4/ctl/rule/layer1/ then enable 0|1 "
@@ -871,10 +874,10 @@ void fillRules(RulesWindow& window, bool dmx, bool panicked, const std::string& 
         window.set_remote_folded(false);
         if (state == "remote-learn") {
             auto rows = window.get_remote_rows();
-            RemoteRow mute = *rows->row_data(1);
+            RemoteRow mute = *rows->row_data(3);
             mute.reading = slint::SharedString("waiting for a control\xE2\x80\xA6");
             mute.armed = true;
-            rows->set_row_data(1, mute);
+            rows->set_row_data(3, mute);
         } else if (state == "remote-off") {
             window.set_remote_midi_on(false);
         }

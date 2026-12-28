@@ -241,6 +241,10 @@ TEST_CASE("the two addresses that reach the rules rather than the tracker", "[co
         // Read as a toggle it would depend on a state the sender cannot see, so a surface
         // that missed one message would be inverted for the rest of the set.
         CHECK_FALSE(control.dispatch("/takt4/ctl/rule/intro/enable", std::nullopt));
+        // A pad's two are no OSC orders: a sender cannot see what it would be turning round.
+        CHECK_FALSE(control.dispatch("/takt4/ctl/rule/intro/toggle", 1.0));
+        CHECK_FALSE(control.dispatch("/takt4/ctl/rule/intro/only", 1.0));
+        CHECK(rules.flips().empty());
         CHECK(rules.enables().empty());
     }
 

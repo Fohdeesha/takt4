@@ -132,6 +132,12 @@ struct OutputCommand {
         command.enabled = on;
         return command;
     }
+    /// The other way round from what it is when this is carried out: see `RuleControl::flipRule`.
+    static OutputCommand ruleFlipped(std::string id) {
+        OutputCommand command = ruleEnabled(std::move(id), false);
+        command.flip = true;
+        return command;
+    }
     static OutputCommand manual() {
         OutputCommand command;
         command.kind = Kind::Manual;
@@ -250,6 +256,8 @@ struct OutputCommand {
     /// See `OutputRunner::liveRulesCurrent`.
     std::uint64_t generation = 0;
     bool enabled = false;
+    /// `RuleEnabled`: not `enabled` but the other way round from what the rule is.
+    bool flip = false;
     std::vector<Transports::OscTarget> targets;
     std::vector<OutputTarget> outputTargets;
     std::optional<std::string> port;
@@ -671,6 +679,9 @@ public:
     void panic(bool engaged) override { post(OutputCommand::panic(engaged)); }
     bool setRuleEnabled(std::string_view id, bool enabled) override {
         return post(OutputCommand::ruleEnabled(std::string(id), enabled));
+    }
+    bool flipRule(std::string_view id) override {
+        return post(OutputCommand::ruleFlipped(std::string(id)));
     }
     bool setRuleMuted(std::string_view id, bool muted) override {
         return post(OutputCommand::ruleMuted(std::string(id), muted));

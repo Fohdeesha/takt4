@@ -173,12 +173,60 @@ std::vector<Rule::Config> rigPresetRules(std::size_t index) {
         stabs.seed = 707;
         return {stabs};
     }
+    case 5: {
+        // Light Rider (and myDMX GO, the same app under another name) has no beat-locked dimmer of
+        // its own, and its MIDI map is fixed: its manual's list, made to match an APC Mini. CC 48
+        // is the first sub dimmer, which is every fixture of the first type. The dimmer rather than
+        // the flash notes (64 to 71): those flash white, and a dimmer keeps the color, the gobo and
+        // the movement Light Rider is running.
+        //
+        // Three patterns with the first one on, so a pad each on "switch to this one" picks between
+        // them. A pulse ends at 0, so STOP and PANIC leave the lamps dark: `rigHowTo` says so.
+        const auto pulse = [](const char* id, const char* name, std::uint64_t seed) {
+            Rule::Config rule;
+            rule.id = id;
+            rule.name = name;
+            rule.enabled = false;
+            rule.trigger = trigger::Trigger::Beat;
+            rule.sendKind = trigger::Message::Kind::MidiCc;
+            rule.channel = 1;
+            rule.number.kind = GeneratorKind::Fixed;
+            rule.number.fixed = trigger::Value::ofInt(48);
+            rule.value.kind = GeneratorKind::Fixed;
+            rule.value.fixed = trigger::Value::ofInt(127);
+            rule.followUps.push_back(releaseAfterMs(0, 120));
+            rule.seed = seed;
+            return rule;
+        };
+        Rule::Config beat = pulse("pulse-beat", "Pulse — every beat", 808);
+        beat.enabled = true;
+        Rule::Config eighths = pulse("pulse-eighths", "Pulse — twice a beat", 809);
+        eighths.followUps.clear();
+        for (const auto& [value, beats] :
+             {std::pair{0, 0.2}, std::pair{127, 0.5}, std::pair{0, 0.7}}) {
+            trigger::FollowUp next;
+            next.value = trigger::Value::ofInt(value);
+            next.unit = trigger::DelayUnit::Beats;
+            next.delayBeats = beats;
+            eighths.followUps.push_back(next);
+        }
+        Rule::Config bar = pulse("pulse-bar", "Pulse — beat 1 of the bar", 810);
+        bar.trigger = trigger::Trigger::Bar;
+        return {beat, eighths, bar};
+    }
     case kLiberationPreset:
         // Asks first: see `planLiberation`.
         return {};
     default:
         return {};
     }
+}
+
+const char* rigHowTo(std::size_t index) noexcept {
+    return index == 5
+               ? "Pulses Light Rider's first sub dimmer, CC 48. Pick the iPad's MIDI port under "
+                 "\"send to\". After a stop, push that dimmer up again."
+               : nullptr;
 }
 
 namespace {

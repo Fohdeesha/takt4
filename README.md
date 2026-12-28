@@ -65,7 +65,7 @@ Enter the rule editor (the **triggers** window). **+** adds a rule. Each rule ha
 - **B only if**: confidence, probability, intensity, BPM range, other filters 
 - **C send**: an OSC address, a MIDI note, note off, CC, program change or pitch bend, or DMX values. **send to** picks the outputs; DMX picks fixtures under **lights** instead
 - **D then send**: follow-ups (a clip release, a note off, etc) after so many ms, beats or bars
-- **E remote control**: a MIDI pad or switch learned for this rule, and the rule's OSC addresses
+- **E remote control**: MIDI pads or switches learned for this rule, and the rule's OSC addresses
 
 Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have played), random, cycle, weighted, fixed, a live value (BPM, bar, confidence...) or a ramp. The **preset** box fills in Resolume, TouchDesigner and QLC+ addresses
 
@@ -86,7 +86,9 @@ Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have
 
 - Under **inputs**, on the MIDI row: pick your controller and an action, click **learn**, hit the button
 - Actions: tap, downbeat, halve, double, lock, panic, release, fire the manual rules. A pad on lock pins it only while held
-- Each rule learns its own in **E remote control**: enabled, mute, ÷2, ×2 and rate
+- Each rule learns its own in **E remote control**: on or muted while held, ÷2, ×2, back to its rate, and:
+  - **turn on or off**: one press on, the next press off
+  - **switch to this one**: turns it on, and turns off every other rule that has a pad for this. Good for picking one pattern out of several
 
 ## Lights / DMX
 
@@ -113,6 +115,16 @@ Each `{slot}` in an OSC address gets a value: shuffle (no repeats until all have
 
 - A clip arms its zone and sets its intensity. **stop**, quitting, **panic**, a crash and **no signal** (the input silent for 4 s) disarm every laser. So does muting or switching off its rule. Muting a laser's movement brings it back to the center. Unticking or deleting an Art-Net output sends it zeros for 3 s, so its lights go dark and its lasers disarm
 - Nothing fires until takt4 has a lock
+
+## Light Rider (iPad)
+
+**select a preset** > **Light Rider: beat pulses** pulses its first sub dimmer (every fixture of the first type) on the beat, while Light Rider keeps doing the colors, gobos and movement. myDMX GO is the same app. Not tried on a real iPad yet
+
+1. Get MIDI from the computer to the iPad. On a Mac: open **Audio MIDI Setup**, plug the iPad in and click **Enable** next to it, or connect it under **MIDI Studio** > **Network** over Wi-Fi
+2. **add output**, set its **protocol** to MIDI and pick the iPad. In each rule, pick that output under **send to**
+3. It comes with three patterns: every beat (on), twice a beat, and beat 1 of the bar. Learn a pad for each on **switch to this one** to pick between them. Light Rider doesn't use the right-hand column of an APC Mini, so those are free
+
+- After a stop the dimmer stays down: push it up again in Light Rider
 
 ## OSC
 

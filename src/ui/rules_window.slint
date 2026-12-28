@@ -173,7 +173,7 @@ export struct HeadChoice {
 
 /// One row of E, remote control: one thing a MIDI control can be made to do to the rule showing.
 export struct RemoteRow {
-  /// What it does: "enabled", "mute", "÷2 faster", "×2 slower", "rate as written".
+  /// What it does: "enabled while held", "turn on or off", "÷2 faster" and the rest.
   label: string,
   /// What it is bound to — "note 36 ch 10", two of them with a comma — or, in words, "not bound"
   /// or "waiting for a control…".
@@ -3336,6 +3336,13 @@ export component RulesWindow inherits Window {
                   }
                   Rectangle {
                     horizontal-stretch: 1;
+                  }
+                }
+                // The one row that reaches past its own rule says so.
+                if !root.none: HorizontalLayout {
+                  height: 22px;
+                  Note {
+                    text: "switch to this one: turns off the other triggers that have a pad for it";
                   }
                 }
                 // Why LEARN does nothing, while it does nothing.

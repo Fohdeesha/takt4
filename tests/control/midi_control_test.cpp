@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -460,6 +461,97 @@ TEST_CASE("three taps on a pad make a tempo, even from a pad that chatters", "[c
     CHECK(centre <= rhythm.fastestOfThree() + 0.5);
 }
 
+namespace {
+
+MidiBinding padFor(std::uint8_t number, ControlAction action, const char* rule,
+                   MidiEvent::Kind kind = MidiEvent::Kind::Note) {
+    MidiBinding binding;
+    binding.kind = kind;
+    binding.number = number;
+    binding.target = takt4::control::ControlTarget(action, rule);
+    return binding;
+}
+
+MidiEvent fader(std::uint8_t number, std::uint8_t value) {
+    MidiEvent event;
+    event.kind = MidiEvent::Kind::ControlChange;
+    event.number = number;
+    event.value = value;
+    return event;
+}
+
+} // namespace
+
+TEST_CASE("a pad that latches turns its rule round on each press and not on the release",
+          "[control][midi]") {
+    // A pad sends its press and its release and holds nothing, so one learned for "enabled" had
+    // the rule on only while a finger was on it.
+    auto engine = makeEngine();
+    takt4::testing::RecordingRules rules;
+    MidiControl control(*engine, inputs(), offline(), &rules);
+    REQUIRE(control.bind(padFor(82, ControlAction::RuleToggle, "a")));
+    REQUIRE(
+        control.bind(padFor(49, ControlAction::RuleToggle, "b", MidiEvent::Kind::ControlChange)));
+
+    // As an APC Mini sends it: its note off carries velocity 127, which is still a release.
+    const std::array<unsigned char, 3> press{0x90, 82, 0x7F};
+    const std::array<unsigned char, 3> release{0x80, 82, 0x7F};
+    control.receive(press);
+    CHECK(rules.flips() == std::vector<std::string>{"a"});
+    control.receive(release);
+    CHECK(rules.flips() == std::vector<std::string>{"a"});
+    control.receive(press);
+    control.receive(release);
+    CHECK(rules.flips() == std::vector<std::string>{"a", "a"});
+    CHECK(rules.enables().empty());
+    CHECK(control.refused() == 0);
+
+    // A fader or a knob is one press on its way up, however many messages it sends, and another
+    // only once it has been down.
+    for (const int value : {0, 30, 63, 64, 80, 100, 127, 126, 90, 64}) {
+        control.dispatch(fader(49, static_cast<std::uint8_t>(value)));
+    }
+    CHECK(rules.flips() == std::vector<std::string>{"a", "a", "b"});
+    control.dispatch(fader(49, 63));
+    control.dispatch(fader(49, 127));
+    CHECK(rules.flips() == std::vector<std::string>{"a", "a", "b", "b"});
+
+    SECTION("learned from a pad, the press that teaches it does not work it") {
+        control.learn(takt4::control::ControlTarget(ControlAction::RuleToggle, "c"));
+        control.dispatch(note(83, 1));
+        control.dispatch(note(83, 1, 0));
+        CHECK(rules.flips().size() == 4);
+        control.dispatch(note(83, 1));
+        CHECK(rules.flips().back() == "c");
+    }
+}
+
+TEST_CASE("a pad that switches to its rule turns off the others with such a pad, and only those",
+          "[control][midi]") {
+    using Switches = std::vector<std::pair<std::string, bool>>;
+    auto engine = makeEngine();
+    takt4::testing::RecordingRules rules;
+    MidiControl control(*engine, inputs(), offline(), &rules);
+    REQUIRE(control.bind(padFor(82, ControlAction::RuleOnly, "a")));
+    REQUIRE(control.bind(padFor(83, ControlAction::RuleOnly, "b")));
+    REQUIRE(control.bind(padFor(84, ControlAction::RuleOnly, "c")));
+    // Not one of them: it has a pad, for something else.
+    REQUIRE(control.bind(padFor(85, ControlAction::RuleToggle, "clips")));
+
+    control.dispatch(note(83, 1));
+    // The others off before it goes on, so two patterns never send over each other.
+    CHECK(rules.enables() == Switches{{"a", false}, {"c", false}, {"b", true}});
+    control.dispatch(note(83, 1, 0));
+    CHECK(rules.enables().size() == 3);
+
+    // Another show, without "c": its pad is still learned, and is no fault of this press.
+    rules.setRules({{"a", "", true, false, 1.0}, {"b", "", true, false, 1.0}});
+    control.dispatch(note(82, 1));
+    CHECK(rules.enables() ==
+          Switches{{"a", false}, {"c", false}, {"b", true}, {"b", false}, {"a", true}});
+    CHECK(control.refused() == 0);
+}
+
 TEST_CASE("the binding table is restored the way it was saved", "[control][midi]") {
     auto engine = makeEngine();
     MidiControl control(*engine, inputs(), offline());
@@ -775,6 +867,7 @@ public:
         ++panics;
     }
     bool setRuleEnabled(std::string_view, bool) override { return true; }
+    bool flipRule(std::string_view) override { return true; }
     bool setRuleMuted(std::string_view, bool) override { return true; }
     bool setRuleRate(std::string_view, double, bool) override { return true; }
     bool fireManual() override { return true; }

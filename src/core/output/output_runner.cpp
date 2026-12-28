@@ -1275,7 +1275,7 @@ void OutputRunner::apply(const OutputCommand& command) {
             forEachNamed(command.ruleId, [&](trigger::Rule& rule) {
                 const bool sending = rule.enabled() && !rule.muted();
                 if (enabling) {
-                    rule.setEnabled(command.enabled);
+                    rule.setEnabled(command.flip ? !rule.enabled() : command.enabled);
                 } else {
                     rule.setMuted(command.enabled);
                 }

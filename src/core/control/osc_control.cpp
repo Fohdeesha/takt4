@@ -92,7 +92,10 @@ Outcome OscControl::order(std::string_view address, std::optional<double> argume
         return surface_.setBar(argument);
     }
     const std::optional<ControlTarget> target = targetOf(verb);
-    return target ? surface_.order(*target, argument, surface_.nowSeconds()) : Outcome::Unknown;
+    // A pad's two are no address of ours: see `isPadOnly`.
+    return target && !isPadOnly(target->action)
+               ? surface_.order(*target, argument, surface_.nowSeconds())
+               : Outcome::Unknown;
 }
 
 void OscControl::sayRefused(const remote::Endpoint& to, std::string_view address, Outcome outcome) {

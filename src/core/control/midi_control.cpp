@@ -1,9 +1,11 @@
 #include "core/control/midi_control.hpp"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <utility>
 
@@ -149,9 +151,18 @@ std::optional<MidiEvent> MidiControl::lastEvent() const {
 bool MidiControl::dispatch(const MidiEvent& event) {
     std::optional<ControlTarget> learned;
     std::vector<ControlTarget> matched;
+    // The rules a `RuleOnly` pad turns off: every other one that has such a pad.
+    std::vector<std::string> others;
+    bool pressed = !isRelease(event);
     {
         const std::lock_guard<std::mutex> lock(mutex_);
         lastEvent_ = event;
+        if (event.kind == MidiEvent::Kind::ControlChange) {
+            const std::size_t at = (event.channel - 1u) % 16u * 128u + event.number % 128u;
+            const bool up = pressed;
+            pressed = up && !ccUp_[at];
+            ccUp_[at] = up;
+        }
         if (learning_) {
             learned = std::move(*learning_);
             learning_.reset();
@@ -169,6 +180,17 @@ bool MidiControl::dispatch(const MidiEvent& event) {
             for (const MidiBinding& binding : bindings_) {
                 if (binding.matches(event)) {
                     matched.push_back(binding.target);
+                }
+            }
+            for (const ControlTarget& target : matched) {
+                if (target.action != ControlAction::RuleOnly || !pressed) {
+                    continue;
+                }
+                for (const MidiBinding& binding : bindings_) {
+                    if (binding.target.action == ControlAction::RuleOnly &&
+                        binding.target.rule != target.rule) {
+                        others.push_back(binding.target.rule);
+                    }
                 }
             }
         }
@@ -206,6 +228,16 @@ bool MidiControl::dispatch(const MidiEvent& event) {
         // never the end of a button press. A note's release, which now reaches here, is the same.
         if (target.action == ControlAction::Panic && isRelease(event)) {
             continue;
+        }
+        if (isPadOnly(target.action) && !pressed) {
+            continue; // the release, or a fader still on its way: see `ccUp_`
+        }
+        if (target.action == ControlAction::RuleOnly) {
+            // Off with the others first, so the two never send over each other. One of them may be
+            // no rule here any more, a pad outliving it in another show: that is no fault.
+            for (const std::string& other : others) {
+                (void)surface_.apply(ControlTarget(ControlAction::RuleEnable, other), 0.0);
+            }
         }
         if (!surface_.apply(target, argumentOf(event))) {
             refused_.fetch_add(1, std::memory_order_relaxed);

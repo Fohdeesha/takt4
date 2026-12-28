@@ -38,6 +38,14 @@ public:
         return !full_;
     }
 
+    bool flipRule(std::string_view id) override {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        if (!full_) {
+            flips_.emplace_back(id);
+        }
+        return !full_;
+    }
+
     bool setRuleMuted(std::string_view id, bool muted) override {
         const std::lock_guard<std::mutex> lock(mutex_);
         if (!full_) {
@@ -124,6 +132,12 @@ public:
         return enables_;
     }
 
+    /// Every rule turned the other way round, in order.
+    std::vector<std::string> flips() const {
+        const std::lock_guard<std::mutex> lock(mutex_);
+        return flips_;
+    }
+
     /// Every `rule/<id>/mute`, in order, as (id, state).
     std::vector<std::pair<std::string, bool>> mutes() const {
         const std::lock_guard<std::mutex> lock(mutex_);
@@ -140,6 +154,7 @@ private:
     mutable std::mutex mutex_;
     std::vector<bool> panics_;
     std::vector<std::pair<std::string, bool>> enables_;
+    std::vector<std::string> flips_;
     std::vector<std::pair<std::string, bool>> mutes_;
     std::vector<Rate> rates_;
     std::vector<std::int64_t> bars_;

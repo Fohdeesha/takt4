@@ -6,6 +6,7 @@
 #include "core/midi/midi_input_hub.hpp"
 
 #include <atomic>
+#include <bitset>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -176,6 +177,11 @@ private:
     /// binding — so learning a CC pad fired its action after all, which is what learn promises
     /// not to do. The next event from this control, if it is a release, is swallowed.
     std::optional<MidiEvent> learnedRelease_;
+    /// Which CCs were last seen at 64 or over, by channel and number: what makes a press of the
+    /// first message that says so and not of every one. A fader or a knob bound to
+    /// `ControlAction::RuleToggle` sends dozens on its way up, and each turned the rule round
+    /// again.
+    std::bitset<16 * 128> ccUp_;
     std::string portName_;
 };
 

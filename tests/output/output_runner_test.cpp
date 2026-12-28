@@ -1281,6 +1281,34 @@ TEST_CASE("a control surface reaches the rules without knowing what a runner is"
         // ordinary state of the world, not something to report.
         rules.setRuleEnabled("no-such-rule", false);
         CHECK(runner.triggers().rule(0).enabled());
+
+        // A latching pad: the other way round each time, from wherever something else left it.
+        rules.flipRule("every-beat");
+        CHECK_FALSE(runner.triggers().rule(0).enabled());
+        rules.flipRule("every-beat");
+        CHECK(runner.triggers().rule(0).enabled());
+        rules.setRuleEnabled("every-beat", false);
+        rules.flipRule("every-beat");
+        CHECK(runner.triggers().rule(0).enabled());
+        rules.flipRule("no-such-rule");
+        CHECK(runner.triggers().rule(0).enabled());
+    }
+
+    SECTION("two quick presses of a latching pad come to where they started") {
+        // Both before the output thread has got to the first: each has to turn round what the one
+        // before it left, not what was there when it was pressed.
+        runner.start();
+        for (int press = 0; press < 6; ++press) {
+            rules.flipRule("every-beat");
+        }
+        runner.stop();
+        CHECK(runner.triggers().rule(0).enabled());
+        runner.start();
+        for (int press = 0; press < 5; ++press) {
+            rules.flipRule("every-beat");
+        }
+        runner.stop();
+        CHECK_FALSE(runner.triggers().rule(0).enabled());
     }
 
     SECTION("while running, a panic from another thread stops the rules firing") {

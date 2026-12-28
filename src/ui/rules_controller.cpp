@@ -1123,6 +1123,9 @@ void RulesController::addRig(int index) {
         return;
     }
     appendRig(rigPresetRules(static_cast<std::size_t>(index)));
+    if (const char* const howTo = rigHowTo(static_cast<std::size_t>(index)); howTo != nullptr) {
+        setStatus(howTo, false);
+    }
 }
 
 void RulesController::appendRig(std::vector<Rule::Config> added) {

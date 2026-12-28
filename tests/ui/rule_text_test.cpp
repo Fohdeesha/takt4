@@ -3,6 +3,7 @@
 #include "core/dmx/liberation.hpp"
 #include "core/output/output_target.hpp"
 #include "core/trigger/rule.hpp"
+#include "core/trigger/trigger_engine.hpp"
 #include "core/trigger/value.hpp"
 #include "ui/rule_presets.hpp"
 #include "ui/rule_text.hpp"
@@ -249,6 +250,47 @@ TEST_CASE("rule presets: the picker follows the address", "[ui][trigger]") {
           "once after each lock or DOWNBEAT press, on the next beat 1");
     CHECK(std::string_view(rule_presets::kRigPresets[rule_presets::kLiberationPreset - 1])
               .rfind("Liberation", 0) == 0);
+
+    // Light Rider's sub dimmer 1, by its manual's fixed map: CC 48 on channel 1, up on the beat and
+    // down again, and one pattern on of the three.
+    const std::vector<Rule::Config> pulses = rule_presets::rigPresetRules(5);
+    REQUIRE(pulses.size() == 3);
+    CHECK(std::string_view(rule_presets::kRigPresets[4]) == "Light Rider: beat pulses");
+    CHECK(rule_presets::rigHowTo(5) != nullptr);
+    CHECK(rule_presets::rigHowTo(4) == nullptr);
+    struct Wire : takt4::trigger::Sink {
+        bool send(const takt4::trigger::Message& message) override {
+            CHECK(message.kind == Message::Kind::MidiCc);
+            CHECK(message.channel == 1);
+            CHECK(message.number == 48);
+            values.push_back(message.value);
+            return true;
+        }
+        std::vector<int> values;
+    };
+    const std::vector<std::vector<int>> sent{{127, 0}, {127, 0, 127, 0}, {127, 0}};
+    for (std::size_t i = 0; i < pulses.size(); ++i) {
+        INFO(pulses[i].name);
+        CHECK(pulses[i].enabled == (i == 0));
+        Wire wire;
+        takt4::trigger::TriggerEngine engine(wire);
+        Rule::Config rule = pulses[i];
+        rule.enabled = true;
+        engine.setRules({rule});
+        CHECK(engine.rule(0).problem().empty());
+        takt4::trigger::Context beat;
+        beat.bpm = 120.0;
+        beat.locked = true;
+        beat.meter = 4;
+        beat.beats = beat.bars = 1;
+        beat.beatInBar = 1;
+        engine.onBeat(beat);
+        for (int ms = 0; ms < 499; ++ms) {
+            beat.now = ms / 1000.0;
+            engine.advance(beat);
+        }
+        CHECK(wire.values == sent[i]);
+    }
     CHECK(rule_presets::rigPresetRules(0).empty());
     CHECK(rule_presets::rigPresetRules(rule_presets::kRigPresets.size() + 1).empty());
 }

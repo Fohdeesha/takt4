@@ -8411,14 +8411,16 @@ TEST_CASE("a pad learned in a rule's own section drives that rule, and goes with
     // The rows: what each binds, in the editor's own words. Not "rate": a MIDI control sends a
     // rule 0 or 1, and a rate of 0 or 1 is no fader.
     std::vector<RemoteRow> rows = remoteRows(editor);
-    REQUIRE(rows.size() == 5);
+    REQUIRE(rows.size() == 7);
     CHECK(std::string(rows[0].label) == "enabled while held");
-    CHECK(std::string(rows[1].label) == "muted while held");
-    CHECK(std::string(rows[2].label) == "\xC3\xB7"
+    CHECK(std::string(rows[1].label) == "turn on or off");
+    CHECK(std::string(rows[2].label) == "switch to this one");
+    CHECK(std::string(rows[3].label) == "muted while held");
+    CHECK(std::string(rows[4].label) == "\xC3\xB7"
                                         "2 faster");
-    CHECK(std::string(rows[3].label) == "\xC3\x97"
+    CHECK(std::string(rows[5].label) == "\xC3\x97"
                                         "2 slower");
-    CHECK(std::string(rows[4].label) == "rate as written");
+    CHECK(std::string(rows[6].label) == "rate as written");
     for (const RemoteRow& row : rows) {
         CHECK(std::string(row.reading) == "not bound");
         CHECK(row.words);
@@ -8482,8 +8484,58 @@ TEST_CASE("a pad learned in a rule's own section drives that rule, and goes with
         CHECK(editor.rules().front().enabled);
     }
 
-    SECTION("another rule shown gives up a learn armed for this one") {
+    SECTION("a pad that latches: on with one press, off with the next") {
         editor.learnRemote(1);
+        CHECK(pads.control.dispatch(pad(82, 127)));
+        CHECK(pads.control.dispatch(pad(82, 0)));
+        editor.tick();
+        CHECK(std::string(remoteRows(editor)[1].reading) == "note 82 ch 10");
+        CHECK(editor.rules().front().enabled);
+        for (const bool on : {false, true, false}) {
+            CHECK(pads.control.dispatch(pad(82, 127)));
+            editor.tick();
+            CHECK(editor.rules().front().enabled == on);
+            CHECK(pads.control.dispatch(pad(82, 0)));
+            editor.tick();
+            CHECK(editor.rules().front().enabled == on); // let go of, and it stays
+        }
+        // Switched on in the editor, the next press turns it off: it goes by how the rule is.
+        editor.setEnabled(true);
+        CHECK(pads.control.dispatch(pad(82, 127)));
+        editor.tick();
+        CHECK_FALSE(editor.rules().front().enabled);
+    }
+
+    SECTION("pads that switch between rules leave one of them on, and others alone") {
+        editor.add();
+        editor.add();
+        editor.add();
+        for (int row = 0; row < 3; ++row) {
+            editor.pick(row);
+            editor.learnRemote(2);
+            CHECK(pads.control.dispatch(pad(static_cast<std::uint8_t>(82 + row), 127)));
+            CHECK(pads.control.dispatch(pad(static_cast<std::uint8_t>(82 + row), 0)));
+        }
+        const auto on = [&editor] {
+            editor.tick();
+            std::string which;
+            for (const auto& rule : editor.rules()) {
+                which += rule.enabled ? '1' : '0';
+            }
+            return which;
+        };
+        CHECK(on() == "1111");
+        CHECK(pads.control.dispatch(pad(83, 127)));
+        CHECK(on() == "0101"); // the fourth has no such pad
+        CHECK(pads.control.dispatch(pad(83, 0)));
+        CHECK(pads.control.dispatch(pad(83, 127)));
+        CHECK(on() == "0101"); // pressed again: as it is
+        CHECK(pads.control.dispatch(pad(84, 127)));
+        CHECK(on() == "0011");
+    }
+
+    SECTION("another rule shown gives up a learn armed for this one") {
+        editor.learnRemote(3);
         REQUIRE(pads.control.learning() == ControlTarget(ControlAction::RuleMute, id));
         editor.add();
         editor.tick();

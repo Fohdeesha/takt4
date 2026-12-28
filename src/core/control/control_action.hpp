@@ -65,17 +65,28 @@ enum class ControlAction : std::uint8_t {
     /// 1 on the press and 0 on the release, so a `panic 0` that released lasted only while the
     /// finger was down. A button, bare, like the window's RELEASE.
     PanicRelease,
+    /// **A MIDI pad's press turns the rule on, and its next press off** — `rule/<id>/toggle`.
+    /// A pad sends its press and its release and holds nothing, so one bound to `RuleEnable` had
+    /// the rule on only while a finger was on it. **A pad's alone, never an OSC address** (see
+    /// `isPadOnly`): over OSC an order says what shall be, since its sender cannot see what is.
+    RuleToggle,
+    /// **A MIDI pad's press turns the rule on and off goes every other rule that has a pad for
+    /// this** — `rule/<id>/only`: one pattern out of several. Which rules those are is said by the
+    /// pads learned, so nothing else has to be set up, and a rule with no such pad is not touched.
+    /// Pressed again it changes nothing. A pad's alone, like `RuleToggle`.
+    RuleOnly,
 };
 
 /// Every action, in the order a UI should offer them for binding.
-inline constexpr std::array<ControlAction, 14> kControlActions{
-    ControlAction::Tap,         ControlAction::Downbeat, ControlAction::TempoHalve,
-    ControlAction::TempoDouble, ControlAction::Lock,     ControlAction::Panic,
-    ControlAction::RuleEnable,  ControlAction::RuleMute, ControlAction::RuleDouble,
-    ControlAction::RuleHalve,   ControlAction::RuleRate, ControlAction::RuleReset,
-    ControlAction::Manual,      ControlAction::PanicRelease};
+inline constexpr std::array<ControlAction, 16> kControlActions{
+    ControlAction::Tap,         ControlAction::Downbeat,     ControlAction::TempoHalve,
+    ControlAction::TempoDouble, ControlAction::Lock,         ControlAction::Panic,
+    ControlAction::RuleEnable,  ControlAction::RuleMute,     ControlAction::RuleDouble,
+    ControlAction::RuleHalve,   ControlAction::RuleRate,     ControlAction::RuleReset,
+    ControlAction::Manual,      ControlAction::PanicRelease, ControlAction::RuleToggle,
+    ControlAction::RuleOnly};
 
-/// True where the action needs a rule named as well — the six `rule/<id>/…` verbs.
+/// True where the action needs a rule named as well — the eight `rule/<id>/…` verbs.
 ///
 /// Worth a predicate rather than a comparison at each site, because what it really marks is
 /// "a learn mode cannot bind this from a gesture alone": pressing a pad says *which button*,
@@ -83,17 +94,25 @@ inline constexpr std::array<ControlAction, 14> kControlActions{
 inline constexpr bool takesRuleId(ControlAction action) noexcept {
     return action == ControlAction::RuleEnable || action == ControlAction::RuleMute ||
            action == ControlAction::RuleDouble || action == ControlAction::RuleHalve ||
-           action == ControlAction::RuleRate || action == ControlAction::RuleReset;
+           action == ControlAction::RuleRate || action == ControlAction::RuleReset ||
+           action == ControlAction::RuleToggle || action == ControlAction::RuleOnly;
+}
+
+/// True for the two only a MIDI control asks for. What they do depends on what is already on,
+/// which the hand on the pad can see and a program sending OSC cannot: one message lost and it
+/// would have every rule the wrong way round from then on. `OscControl` does not know them.
+inline constexpr bool isPadOnly(ControlAction action) noexcept {
+    return action == ControlAction::RuleToggle || action == ControlAction::RuleOnly;
 }
 
 /// One action, and what it acts on where the action needs saying.
 ///
-/// Most addresses are a verb and nothing else. The six `rule/<id>/…` verbs name a rule in the
+/// Most addresses are a verb and nothing else. The `rule/<id>/…` verbs name a rule in the
 /// middle of the address, and a MIDI binding to one has to carry that id too — so the two
 /// travel together rather than the id being threaded past every call that has no use for it.
 struct ControlTarget {
     ControlTarget() = default;
-    /// Implicit, deliberately: every action but the six `rule/<id>/…` verbs *is* just an action,
+    /// Implicit, deliberately: every action but the `rule/<id>/…` verbs *is* just an action,
     /// and a call site that names one should not have to say so twice.
     ControlTarget(ControlAction which) noexcept // NOLINT(google-explicit-constructor)
         : action(which) {}

@@ -19,13 +19,15 @@ struct RuleVerb {
     std::string_view tail;
 };
 
-constexpr std::array<RuleVerb, 6> kRuleVerbs{{
+constexpr std::array<RuleVerb, 8> kRuleVerbs{{
     {ControlAction::RuleEnable, "enable"},
     {ControlAction::RuleMute, "mute"},
     {ControlAction::RuleDouble, "double"},
     {ControlAction::RuleHalve, "halve"},
     {ControlAction::RuleRate, "rate"},
     {ControlAction::RuleReset, "reset"},
+    {ControlAction::RuleToggle, "toggle"},
+    {ControlAction::RuleOnly, "only"},
 }};
 
 std::string_view ruleTailOf(ControlAction action) noexcept {
@@ -62,6 +64,8 @@ std::string_view plainVerbOf(ControlAction action) noexcept {
     case ControlAction::RuleHalve:
     case ControlAction::RuleRate:
     case ControlAction::RuleReset:
+    case ControlAction::RuleToggle:
+    case ControlAction::RuleOnly:
         break;
     }
     return {};
@@ -159,6 +163,10 @@ std::string_view labelOf(ControlAction action) noexcept {
         return "fire the manual rules";
     case ControlAction::PanicRelease:
         return "release panic";
+    case ControlAction::RuleToggle:
+        return "turn a rule on or off";
+    case ControlAction::RuleOnly:
+        return "switch to one rule of several";
     }
     return {};
 }
@@ -339,6 +347,12 @@ Outcome ControlSurface::order(const ControlTarget& target, std::optional<double>
         return Outcome::Done;
     case ControlAction::RuleEnable:
         return took(rules_->setRuleEnabled(target.rule, *argument != 0.0));
+    case ControlAction::RuleToggle:
+        return took(rules_->flipRule(target.rule));
+    case ControlAction::RuleOnly:
+        // The rules it takes over from are the MIDI control's to turn off, first: only it knows
+        // which have a pad (`MidiControl::dispatch`).
+        return took(rules_->setRuleEnabled(target.rule, true));
     case ControlAction::RuleMute:
         return took(rules_->setRuleMuted(target.rule, *argument != 0.0));
     case ControlAction::RuleDouble:

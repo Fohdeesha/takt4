@@ -11,7 +11,7 @@ namespace takt4::control {
 /// What a control surface can ask of the trigger engine's rules.
 ///
 /// Five of the control addresses are questions for the tracker and reach it through
-/// `engine::BeatSource::post`; the rest — PANIC and its release, the manual rules and the six
+/// `engine::BeatSource::post`; the rest — PANIC and its release, the manual rules and the
 /// `rule/<id>/…` verbs — are questions for the *rules*, which live on the output thread
 /// behind `output::OutputRunner`'s own queue. So a surface needs two destinations rather than
 /// one, and this is the second.
@@ -46,6 +46,11 @@ public:
     ///
     /// `id` may be `output::kAllRules` — "all" — meaning every rule at once.
     virtual bool setRuleEnabled(std::string_view id, bool enabled) = 0;
+
+    /// On if it is off, off if it is on: a MIDI pad's press (`ControlAction::RuleToggle`). Asked as
+    /// one order rather than read and then set, because the rules are another thread's: two quick
+    /// presses would both have read the same state, and the second would have done nothing.
+    virtual bool flipRule(std::string_view id) = 0;
 
     /// `/ctl/rule/<id>/mute <0|1>`, for live per-rule control from a control surface.
     ///

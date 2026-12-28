@@ -106,9 +106,13 @@ std::vector<Rule::Config> rigPresetRules(std::size_t index);
 ///
 /// The last asks before it adds anything — see `kLiberationPreset`. Last so that the others keep
 /// the places a hand used to them reaches for.
-inline constexpr std::array<const char*, 5> kRigPresets{
+inline constexpr std::array<const char*, 6> kRigPresets{
     "Resolume: clips on 3 layers", "Resolume: tempo and resync", "Resolume: breathing dashboard",
-    "MIDI: euclidean stabs", "Liberation: lasers…"};
+    "MIDI: euclidean stabs",       "Light Rider: beat pulses",   "Liberation: lasers…"};
+
+/// Said on the editor's message line when a rig preset is added: what the operator has to do for it
+/// to reach anything. Null for nothing to say. Counts from one, as `rigPresetRules` does.
+const char* rigHowTo(std::size_t index) noexcept;
 
 // --- Liberation ---------------------------------------------------------------------------
 //
@@ -120,7 +124,7 @@ inline constexpr std::array<const char*, 5> kRigPresets{
 
 /// The Liberation entry of the preset menu, counting from one as `rigPresetRules` does. It adds
 /// nothing by itself: it opens the prompt.
-inline constexpr std::size_t kLiberationPreset = 5;
+inline constexpr std::size_t kLiberationPreset = 6;
 
 /// Up to four lasers (1 to 4).
 inline constexpr int kMaxLasers = 4;
