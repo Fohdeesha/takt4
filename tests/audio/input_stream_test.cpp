@@ -205,8 +205,11 @@ TEST_CASE("what this computer plays is heard through its output's own entry", "[
         SKIP("plays a tone out loud: set TAKT4_TEST_HEAR_OUTPUT=1 to run it");
     }
     const takt4::audio::PortAudioSession session;
-    const auto output = takt4::audio::defaultOutputDevice(session);
+    auto output = takt4::audio::defaultOutputDevice(session);
     REQUIRE(output.has_value());
+    // In stereo: the player opens every channel there is, and ALSA's default takes 32, which the
+    // sound server mixes down to the output's two, and quieter.
+    output->maxOutputChannels = std::min(output->maxOutputChannels, 2);
     std::vector<float> tone(48000 * 6);
     for (std::size_t i = 0; i < tone.size(); ++i) {
         tone[i] = 0.25f * std::sin(static_cast<float>(i % 48000) * 440.0f * 6.2831853f / 48000.0f);
@@ -249,8 +252,8 @@ TEST_CASE("what this computer plays is heard through its output's own entry", "[
         WARN(device.name << " (" << device.maxInputChannels << " ch, " << stream.sampleRate()
                          << " Hz): before " << before << " with " << idle.callbacks
                          << " callbacks, during " << during << ", " << to.framesIn - from.framesIn
-                         << " frames in 2 s, latency " << stream.inputLatencySeconds() * 1000.0
-                         << " ms");
+                         << " frames in 2 s, overflows " << to.inputOverflows << ", latency "
+                         << stream.inputLatencySeconds() * 1000.0 << " ms");
         if (during > 0.05f) {
             heard = true;
             CHECK(before < 0.001f);                                      // silence is silence
