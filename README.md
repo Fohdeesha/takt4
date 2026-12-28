@@ -12,7 +12,7 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 
 - **Windows 10 or 11**: `takt4.exe`, plus the latest [Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe). Not code-signed: if Windows "protected your PC", click **More info**, then **Run anyway**
 - **macOS 12 or later**, Intel or Apple Silicon: `takt4-macos.zip`. Unzip and open **takt4**. Not notarized: the first time, macOS won't open it. Go to **System Settings > Privacy & Security** and click **Open Anyway**. Allow the microphone (your audio input) and the local network (Link, OSC, Art-Net) when asked
-- **Linux x86_64**, Ubuntu 22.04, Debian 12 or newer: `takt4-linux-x86_64.tar.gz`. Unpack and run `takt4`. Needs `sudo apt install libasound2 libasound2-plugins libjack-jackd2-0 libfontconfig1 libfreetype6` (or your distro's equivalent; PipeWire's JACK works). **import** and **export** need `zenity`, or `kdialog` on KDE
+- **Linux x86_64**, Ubuntu 22.04, Debian 12 or newer: `takt4-linux-x86_64.tar.gz`. Unpack and run `takt4` (`takt4-cli` is for [running it without a window](#without-a-window-linux)). Needs `sudo apt install libasound2 libasound2-plugins libjack-jackd2-0 libfontconfig1 libfreetype6` (or your distro's equivalent; PipeWire's JACK works). **import** and **export** need `zenity`, or `kdialog` on KDE
 - The Mac and Linux builds are new and haven't been tried on real hardware yet
 
 ## Quick start
@@ -62,6 +62,7 @@ If the DJ already has the tempo, takt4 can just follow it instead of listening.
 - If the source drops out, the beats carry on for 4 seconds, then stop
 - **÷2**, **×2** and **downbeat** still work, **tap** and **lock** don't, and **latency** is kept per source
 - Rules on onsets or intensity need the audio
+- Your DAW gives up its play button to an incoming MIDI clock (Bitwig does)? Follow the clock here and tick **Link** under **outputs**: the DAW stays in time and keeps its transport
 
 ## Triggering stuff from the tracked audio (Rules)
 
@@ -305,6 +306,38 @@ address                         send                                 does
 - Refused while a dialog is open in takt4, during a start or stop, or when it just can't be done
 - **audio/start** is refused while your saved input is missing: send **audio/rescan** once it's on, or pick another with **audio/device**
 - Restarting takt4 from a script: close the running one first, since a second launch only brings it to the front. Set `TAKT4_NO_CRASH_DIALOG=1` so a crash exits instead of waiting on a dialog
+
+## Without a window (Linux)
+
+`takt4-cli`, in the Linux download, follows a MIDI clock, a Link session or the CDJs and sends the beat on, with no screen needed. A MIDI clock into Ableton Link:
+
+```sh
+./takt4-cli midi-in                                    # lists the MIDI inputs
+./takt4-cli follow --midi-clock "Octatrack" --link-out
+```
+
+- Part of the input's name is enough
+- Link stays off until the clock runs, so takt4 never sets the session to a tempo of its own
+- `--osc HOST:PORT` and `--midi-clock-out PORT` send it there too. `./takt4-cli --help` has the rest
+
+To start it with your session, as `~/.config/systemd/user/takt4.service`:
+
+```ini
+[Unit]
+Description=MIDI clock to Ableton Link
+
+[Service]
+Type=notify
+ExecStart=%h/takt4/takt4-cli follow --midi-clock "Octatrack" --link-out
+StandardOutput=null
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+```
+
+Then `systemctl --user enable --now takt4`. It counts as started once the MIDI input is open, playing or not, so anything with `After=takt4.service` waits for that. If the device isn't there yet, it tries again every 5 seconds
 
 ## Saving
 

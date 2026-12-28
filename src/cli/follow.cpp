@@ -23,6 +23,7 @@
 #include "cli/args.hpp"
 #include "cli/console.hpp"
 #include "cli/prolink_watch.hpp"
+#include "cli/service.hpp"
 
 #include <chrono>
 #include <cstddef>
@@ -45,8 +46,8 @@ void printFollowUsage(std::ostream& out) {
     out << "  takt4-cli follow (--link | --midi-clock PORT [--obey-start-stop] | --metronome BPM\n"
         << "                   | --prolink [--follow master|N] [--interface ADDRESS])\n"
         << "                   [--beats-per-bar N] [--latency MS] [--osc HOST:PORT]\n"
-        << "                   [--osc-prefix /NAME] [--midi-clock-out PORT] [--out FILE]\n"
-        << "                   [--seconds S]\n"
+        << "                   [--osc-prefix /NAME] [--midi-clock-out PORT] [--link-out]\n"
+        << "                   [--out FILE] [--seconds S]\n"
         << "      Take the beats from somewhere else instead of from audio, and send them on\n"
         << "      through the same outputs as `track`. Prints a line per beat.\n"
         << "      --link          follow the Ableton Link session on this network. Link stays\n"
@@ -78,11 +79,16 @@ void printFollowUsage(std::ostream& out) {
         << "      --midi-clock-out P  24 PPQN to the MIDI output port named P, regenerated\n"
         << "                      from the followed beats; refused to the device a followed\n"
         << "                      MIDI clock comes from, which could send it back round\n"
+        << "      --link-out      lead an Ableton Link session with the followed beats. Link\n"
+        << "                      stays off until there are some, so takt4 never hands a session\n"
+        << "                      a tempo of its own; not with --link, which is that session\n"
         << "      --out FILE      every beat sent, one a line: its moment in microseconds on\n"
         << "                      Link's clock, a tab, its place in the bar, a tab, the tempo\n"
         << "      --seconds S     stop after S seconds instead of on Ctrl-C\n"
         << "      Keys, in a console: d snaps the bar to the nearest beat, h and x halve and\n"
         << "      double the followed grid, p is PANIC, q stops.\n"
+        << "      Under systemd (Type=notify) it says when it is ready: its input open and the\n"
+        << "      outputs running, whether or not anything is playing yet.\n"
         << "\n";
 }
 
@@ -107,6 +113,7 @@ struct FollowArgs {
     std::string oscPrefix = "/takt4";
     std::vector<std::pair<std::string, std::uint16_t>> oscTargets;
     std::optional<std::string> midiClockOut;
+    bool linkOut = false;
     double seconds = 0.0; // 0: until interrupted
 };
 
@@ -167,6 +174,8 @@ FollowArgs parseFollowArgs(const std::vector<std::string_view>& args) {
             out.oscPrefix = std::string(value());
         } else if (arg == "--midi-clock-out") {
             out.midiClockOut = std::string(value());
+        } else if (arg == "--link-out") {
+            out.linkOut = true;
         } else if (arg == "--seconds") {
             out.seconds = parseDouble(value(), arg);
             if (!(out.seconds > 0.0)) {
@@ -185,6 +194,9 @@ FollowArgs parseFollowArgs(const std::vector<std::string_view>& args) {
     }
     if (out.followed == Followed::ProLink && out.beatsPerBar != 4) {
         throw std::invalid_argument("--beats-per-bar: the CDJs count four to the bar");
+    }
+    if (out.linkOut && out.followed == Followed::Link) {
+        throw std::invalid_argument("--link-out: with --link the beats are that session's already");
     }
     if (out.obeyStartStop && out.followed != Followed::MidiClock) {
         throw std::invalid_argument("--obey-start-stop is for a followed MIDI clock");
@@ -459,8 +471,12 @@ int runFollow(const std::vector<std::string_view>& args) {
     std::cout << "latency:   " << fixed(parsed.latencySeconds * 1000.0, 1)
               << " ms on every output\n"
               << "outputs:   ";
-    if (transports.osc().targetCount() == 0 && transports.midiPort() == nullptr) {
-        std::cout << "none (--osc HOST:PORT, --midi-clock-out PORT)";
+    if (transports.osc().targetCount() == 0 && transports.midiPort() == nullptr &&
+        !parsed.linkOut) {
+        std::cout << "none (--osc HOST:PORT, --midi-clock-out PORT, --link-out)";
+    }
+    if (parsed.linkOut) {
+        std::cout << "Link, once there are beats to send ";
     }
     for (std::size_t i = 0; i < transports.osc().targetCount(); ++i) {
         std::cout << "OSC " << transports.osc().target(i).resolved() << " ";
@@ -481,6 +497,7 @@ int runFollow(const std::vector<std::string_view>& args) {
     // Listening from the start, which is what gives the MIDI clock its Start.
     runner.setTracking(true);
     beats.start(*source, timing::BeatGrid::Options{parsed.beatsPerBar, 4.0});
+    (void)notifyService("READY=1");
 
     const auto start = std::chrono::steady_clock::now();
     const auto elapsed = [&start] {
@@ -518,6 +535,7 @@ int runFollow(const std::vector<std::string_view>& args) {
         }
     };
 
+    bool linkOn = false;
     std::string lastStatus;
     double lastStatusAt = -10.0;
     double cardCheckedAt = 0.0;
@@ -543,6 +561,13 @@ int runFollow(const std::vector<std::string_view>& args) {
             onKey(key);
         }
         printBeats();
+        // **Link only once there is a tempo to lead it with.** Switched on before, takt4 alone is a
+        // session at a tempo nobody chose, and the older one to whatever joins it: a DAW opened
+        // beside a clock that is not running had its project set to that. On from then on, clock or
+        // no clock: the session keeps its last tempo, as it does when any other peer falls silent.
+        if (parsed.linkOut && !linkOn && beats.state().locked) {
+            linkOn = runner.post(output::OutputCommand::linkEnabled(true));
+        }
         // The card the CDJs were joined on, looked for every few seconds: gone, and the network
         // joins again on the card they are heard on now (`Network::recheckCard`).
         if (cdjs && elapsed() - cardCheckedAt >= 5.0) {
@@ -559,6 +584,7 @@ int runFollow(const std::vector<std::string_view>& args) {
         }
         std::cout << std::flush;
     }
+    (void)notifyService("STOPPING=1");
     beats.stop();  // Link off, and the listening stopped, if it was Link
     runner.stop(); // the last beats, the releases owed, a MIDI clock's Stop
     printBeats();

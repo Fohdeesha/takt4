@@ -142,7 +142,10 @@ target_compile_definitions(takt4_tests PRIVATE
   # The example fixture definitions the import is swept over (tests/fixtures/corpus_test.cpp):
   # local only, never in the repository, so that sweep skips where the folder is not.
   "TAKT4_REFERENCES_DIR=\"${PROJECT_SOURCE_DIR}/references\""
+  # The console, for the test that runs it beside a Link peer (tests/cli/console_test.cpp).
+  "TAKT4_CLI_PATH=\"$<TARGET_FILE:takt4-cli>\""
 )
+add_dependencies(takt4_tests takt4-cli)
 
 target_link_libraries(takt4_tests
   PRIVATE
@@ -224,6 +227,10 @@ add_test(NAME "the console refuses an empty number rather than reading it as zer
          COMMAND takt4-cli meter --device "" --channel 1)
 add_test(NAME "the console refuses nan as a number"
          COMMAND takt4-cli track "${synthetic_wav}" --latency nan)
+add_test(NAME "the console refuses to lead the Link session it follows"
+         COMMAND takt4-cli follow --link --link-out)
+set_tests_properties("the console refuses to lead the Link session it follows"
+                     PROPERTIES PASS_REGULAR_EXPRESSION "--link-out: with --link")
 add_test(NAME "the console names an option it does not know"
          COMMAND takt4-cli track "${synthetic_wav}" --no-such-option)
 set_tests_properties("the console refuses an empty number rather than reading it as zero"
@@ -252,6 +259,7 @@ set_tests_properties("annotate refuses a meter that is not a whole number of bea
 set_tests_properties("the console refuses an empty number rather than reading it as zero"
                      "the console refuses nan as a number"
                      "the console names an option it does not know"
+                     "the console refuses to lead the Link session it follows"
                      "annotate refuses nan as a number"
                      "annotate refuses a meter that is not a whole number of beats"
                      PROPERTIES LABELS "cli" TIMEOUT 60

@@ -386,6 +386,20 @@ jobs:
           build/linux/bin/takt4_tests "what this computer plays*"
           pulseaudio --kill
 
+      # The console as a service of systemd's own: `Type=notify` is not started until takt4 says so,
+      # and a stop is a clean one, with its last line said.
+      - name: Run as a service
+        if: matrix.preset == 'linux'
+        timeout-minutes: 3
+        run: |
+          sudo systemd-run --unit=takt4-check --service-type=notify \
+            "$PWD/build/linux/bin/takt4-cli" follow --metronome 120 --link-out
+          systemctl is-active takt4-check
+          sleep 3
+          sudo systemctl stop takt4-check
+          sudo journalctl -u takt4-check --no-pager | tail -n 5
+          sudo journalctl -u takt4-check --no-pager | grep -q "stopped after"
+
       - name: Version banner
         run: ${{ matrix.app }} --version
 
@@ -466,8 +480,9 @@ jobs:
           else
             # Without its symbols: no crash report reads them (the Windows release has none either),
             # and they were most of a 60 MB download.
-            strip build/linux/bin/takt4
-            tar -C build/linux/bin -czf dist/takt4-linux-x86_64.tar.gz takt4
+            # The console beside it: takt4 on a machine with no screen, run as a service.
+            strip build/linux/bin/takt4 build/linux/bin/takt4-cli
+            tar -C build/linux/bin -czf dist/takt4-linux-x86_64.tar.gz takt4 takt4-cli
             ldd build/linux/bin/takt4
             echo "newest glibc asked for:     $(objdump -T build/linux/bin/takt4 | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)"
             echo "newest libstdc++ asked for: $(objdump -T build/linux/bin/takt4 | grep -o 'GLIBCXX_[0-9.]*' | sort -uV | tail -1)"
@@ -484,8 +499,8 @@ jobs:
 
       # **A release's file**, on a commit a `v*` tag points at, pushed or dispatched — never a pull
       # request. The tag must be the version in CMakeLists.txt, and takt4.exe must say it is exactly
-      # that tag: not "-dirty", not a commit after it. takt4.exe alone: takt4-cli is the development
-      # console, built and tested here but not released. Handed to `publish`, which attaches it
+      # that tag: not "-dirty", not a commit after it. takt4.exe alone: takt4-cli, the
+      # console, is built and tested here and only the Linux download has it. Handed to `publish`, which attaches it
       # once every job here has passed.
       - name: Release files
         id: release

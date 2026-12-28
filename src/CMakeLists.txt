@@ -16,12 +16,14 @@ function(takt4_version_resource target file description)
   target_sources(${target} PRIVATE "${rc}")
 endfunction()
 
-# takt4-cli: the development console. Built in every configuration including UI-less ones, and
-# tested by CI, but not released — a release is the app alone. Its allocation guard is on in Debug
-# so a real-time violation found on the bench aborts rather than hides.
+# takt4-cli: the console. Built in every configuration including UI-less ones, and tested by CI. The
+# Linux download has it beside the app, for a machine that runs takt4 as a service with no screen;
+# the others are the app alone. Its allocation guard is on in Debug so a real-time violation found
+# on the bench aborts rather than hides.
 add_executable(takt4-cli cli/annotate.cpp cli/annotate.hpp cli/args.hpp cli/console.hpp
                          cli/follow.cpp cli/follow.hpp cli/main.cpp cli/midi_in.cpp
-                         cli/midi_in.hpp cli/prolink_watch.cpp cli/prolink_watch.hpp)
+                         cli/midi_in.hpp cli/prolink_watch.cpp cli/prolink_watch.hpp
+                         cli/service.hpp)
 target_link_libraries(takt4-cli PRIVATE takt4::core takt4::warnings)
 if(WIN32)
   # UTF-8 as the process code page, so a WAV named outside the machine's code page opens. See
