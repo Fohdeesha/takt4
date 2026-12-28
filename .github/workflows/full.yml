@@ -329,6 +329,22 @@ jobs:
           done
           exit $bad
 
+      # **Before anything asks**: macOS asks somebody whether a program may record the computer's
+      # sound, nobody is there to answer on a runner, and a question left up holds every later try
+      # for three minutes. So the answer is written where macOS keeps it, ahead of the tests that
+      # open what an output is playing.
+      - name: Let the tests hear the Mac
+        if: runner.os == 'macOS'
+        run: |
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            for client in /bin/bash /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh \
+                          /usr/local/opt/runner/provisioner/provisioner "$PWD/build/macos/bin/takt4_tests"; do
+              sudo sqlite3 "$db" "insert or replace into access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) values ('kTCCServiceAudioCapture','$client',1,2,4,1,0,'UNUSED',0);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 1
+
       # `-all`: a runner has no show on it to disturb, so it runs the [network] and [hardware]
       # tests the default presets leave out on a rig.
       - name: Test
@@ -349,22 +365,13 @@ jobs:
 
       # **What the computer plays, heard as an input**, the whole way through: a tone to the default
       # output, and takt4's own entry for that output opened beside it. No other test can: it makes a
-      # sound, so it runs only where asked to. macOS asks somebody first, and on a runner nobody
-      # answers, so the answer is written where macOS keeps it, before anything has asked.
+      # sound, so it runs only where asked to.
       - name: Hear what the Mac plays
         if: runner.os == 'macOS'
         timeout-minutes: 5
         env:
           TAKT4_TEST_HEAR_OUTPUT: 1
         run: |
-          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
-            for client in /bin/bash /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh \
-                          /usr/local/opt/runner/provisioner/provisioner "$PWD/build/macos/bin/takt4_tests"; do
-              sudo sqlite3 "$db" "insert or replace into access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) values ('kTCCServiceAudioCapture','$client',1,2,4,1,0,'UNUSED',0);"
-            done
-          done
-          sudo killall tccd || true
-          sleep 1
           build/macos/bin/takt4_tests "what this computer plays*"
           # A Mac before 14.2 has none of this and must still start takt4: nothing of it may be
           # needed to load the program.

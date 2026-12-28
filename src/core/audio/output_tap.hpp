@@ -28,9 +28,10 @@ std::vector<TappableOutput> tappableOutputs();
 /// same thing there. What plays is heard as before; nothing is muted or routed elsewhere.
 ///
 /// **The first one ever makes macOS ask whether takt4 may record the computer's sound, and holds
-/// the constructor until it is answered** — so it is only ever built on the audio thread, whose
-/// callers wait as long as they choose (`AudioThread`). Refused, every call still succeeds and
-/// what comes is silence: macOS does not say which.
+/// the constructor, or `start` on macOS 26, until it is answered** or three minutes have gone — so
+/// it is only ever built and started on the audio thread, whose callers wait as long as they choose
+/// (`AudioThread`). Refused, every call still succeeds and what comes is silence: macOS does not
+/// say which.
 class OutputTap {
 public:
     /// Throws PortAudioError. `callback` is called as PortAudio calls one, with every channel of

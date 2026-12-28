@@ -2459,7 +2459,7 @@ void WindowController::publishDriverState() {
     } else {
         driverReason_.clear();
         (void)clearTrouble(StatusLine::Trouble::Driver);
-        report(std::exchange(askingMac_, false) ? "macOS has its answer: press START again."
+        report(std::exchange(askingMac_, false) ? "macOS is done asking: press START again."
                                                 : "The audio driver is answering again.",
                false);
     }
