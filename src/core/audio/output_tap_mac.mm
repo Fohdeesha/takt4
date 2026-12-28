@@ -35,8 +35,11 @@ std::string text(AudioObjectID object, AudioObjectPropertySelector selector) {
         value == nullptr) {
         return {};
     }
-    const char* const utf8 = [(NSString*)value UTF8String];
-    std::string out(utf8 != nullptr ? utf8 : "");
+    const CFIndex most =
+        CFStringGetMaximumSizeForEncoding(CFStringGetLength(value), kCFStringEncodingUTF8) + 1;
+    std::string out(static_cast<std::size_t>(most), '\0');
+    const bool copied = CFStringGetCString(value, out.data(), most, kCFStringEncodingUTF8);
+    out.resize(copied ? std::strlen(out.c_str()) : 0);
     CFRelease(value);
     return out;
 }
@@ -154,10 +157,11 @@ struct OutputTap::Impl {
     AudioObjectID aggregate = kAudioObjectUnknown;
     AudioDeviceIOProcID proc = nullptr;
     std::atomic<bool> started{false};
-    /// **The output has gone**, unplugged or switched off: measured, macOS goes on sending buffers of
-    /// silence for it, so nothing in what comes would say so. Set on a queue of its own by whoever
-    /// macOS tells (`onAlive`), which may still be about to when this is destroyed: so it is shared.
+    /// The output itself.
     AudioObjectID device = kAudioObjectUnknown;
+    /// **It has gone**, unplugged or switched off: measured, macOS goes on sending buffers of
+    /// silence for it, so nothing in what comes would say so. Set by `onAlive`, on a queue of its
+    /// own, which may still be about to when this is destroyed: so it is shared with it.
     std::shared_ptr<std::atomic<bool>> gone = std::make_shared<std::atomic<bool>>(false);
     dispatch_queue_t queue = nullptr;
     AudioObjectPropertyListenerBlock onAlive = nil;
@@ -317,7 +321,7 @@ OutputTap::OutputTap(const std::string& uid, PaStreamCallback* callback, void* u
                 @kAudioAggregateDeviceTapListKey : listed
             };
             if (const OSStatus status = AudioHardwareCreateAggregateDevice(
-                    (CFDictionaryRef)aggregate, &impl.aggregate);
+                    reinterpret_cast<CFDictionaryRef>(aggregate), &impl.aggregate);
                 status != noErr) {
                 refused("open that output to listen to", status);
             }
