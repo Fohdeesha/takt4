@@ -1,6 +1,7 @@
 #include "core/audio/output_tap.hpp"
 
 #include "core/audio/callback_clock.hpp"
+#include "core/audio/callback_gate.hpp"
 #include "core/audio/portaudio_session.hpp"
 #include "core/audio/tap_health.hpp"
 
@@ -195,6 +196,7 @@ struct OutputTap::Impl {
         double sampleRate = 0.0;
         double inputLatency = 0.0;
         TapHealth health;
+        CallbackGate gate;
 
         explicit Capture(Impl& impl) : owner(impl) { open(); }
         ~Capture() { close(); }
@@ -207,7 +209,7 @@ struct OutputTap::Impl {
                 refused("start listening to that output", status);
             }
         }
-        void stop() noexcept { AudioDeviceStop(aggregate, proc); } // once no callback is running
+        void stop() noexcept { AudioDeviceStop(aggregate, proc); }
         void close() noexcept {
             if (proc != nullptr) {
                 stop();
@@ -247,8 +249,8 @@ struct OutputTap::Impl {
     std::vector<float> together;
 
     std::unique_ptr<Capture> capture;
-    /// The one whose buffers go on. Another is only ever put here once the last has stopped, so no
-    /// two of them call back at once.
+    /// The one whose buffers go on. Another is only ever put here once the last one's gate is shut,
+    /// so no two of them call back at once.
     std::atomic<Capture*> heard{nullptr};
     /// `TapHealth` asks for another to compare with, and `mend`, on `queue`, sees to it. Only on
     /// macOS 26 and later, where a capture can go deaf.
@@ -328,9 +330,9 @@ struct OutputTap::Impl {
                 capture->health.sound() == TapHealth::Sound::Whole) {
                 return;
             }
-            capture->stop();
+            (void)capture->gate.close();
             heard.store(next.get(), std::memory_order_release);
-            capture = std::move(next);
+            capture = std::move(next); // and the one before it stops, and goes
         } catch (const std::exception&) {
             // Not now: it goes on with the one it has, and asks again.
         }
@@ -340,7 +342,10 @@ struct OutputTap::Impl {
                               const AudioTimeStamp*, AudioBufferList*, const AudioTimeStamp*,
                               void* self) noexcept {
         auto& from = *static_cast<Capture*>(self);
-        from.owner.take(input, from);
+        const CallbackGate::Pass pass(from.gate);
+        if (pass.admitted()) {
+            from.owner.take(input, from);
+        }
         return noErr;
     }
 
