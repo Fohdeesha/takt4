@@ -1165,10 +1165,15 @@ private:
         std::string stereo;
         /// The music under the level the beat model learned on (`quietNote`), or empty.
         std::string quiet;
+        /// A Mac's output heard as an input that has brought nothing but silence (`unheardNote`).
+        std::string unheard;
         bool operator==(const InputTrouble&) const = default;
     };
     /// The music's level over the last 20 s or so, from every hop the meter is given.
     MusicLevel musicLevel_;
+    /// Hops metered since the input was opened, and whether any of them was more than silence.
+    std::size_t hopsSinceOpened_ = 0;
+    bool soundSinceOpened_ = false;
     InputTrouble inputTroubleShown_;
 
     tracking::TapTempo taps_;

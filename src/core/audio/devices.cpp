@@ -7,9 +7,12 @@
 #include <pa_asio.h>
 #include <pa_win_wasapi.h>
 #elif defined(__APPLE__)
+#include "core/audio/output_tap.hpp"
+
 #include <pa_mac_core.h>
 #endif
 
+#include <algorithm>
 #include <cstddef>
 #include <string>
 
@@ -79,6 +82,49 @@ std::vector<std::string> coreAudioInputChannelNames(int hostApiDevice, int chann
     }
     return names;
 }
+
+/// Each output of this Mac as an input of what it plays, numbered on from `next`.
+void addOutputs(std::vector<InputDevice>& devices, int next) {
+    const PaHostApiIndex index = Pa_HostApiTypeIdToHostApiIndex(paCoreAudio);
+    const PaHostApiInfo* const api = index >= 0 ? Pa_GetHostApiInfo(index) : nullptr;
+    if (api == nullptr) {
+        return;
+    }
+    for (detail::TappableOutput& output : detail::tappableOutputs()) {
+        InputDevice device;
+        device.index = next++;
+        device.hostApiIndex = index;
+        device.hostApi = HostApiKind::CoreAudio;
+        device.hostApiName = api->name;
+        device.name = output.name + std::string(kLoopbackSuffix);
+        device.maxInputChannels = output.channels;
+        device.defaultSampleRate = output.sampleRate;
+        device.isLoopback = true;
+        device.capture = std::move(output.uid);
+        devices.push_back(std::move(device));
+    }
+}
+#elif defined(__linux__)
+/// The default output as an input of what it plays, numbered `next`, where ALSA reaches a
+/// PulseAudio server or PipeWire standing in for one: its "pulse" device takes the name of a
+/// source, and `@DEFAULT_MONITOR@` is the server's own name for what its default output is playing.
+/// Opened as that device is, by another name.
+void addOutputs(std::vector<InputDevice>& devices, int next) {
+    const auto pulse = std::find_if(devices.begin(), devices.end(), [](const InputDevice& device) {
+        return device.hostApi == HostApiKind::Alsa && device.name == "pulse";
+    });
+    if (pulse == devices.end()) {
+        return;
+    }
+    InputDevice device = *pulse;
+    device.index = next;
+    device.name = "the default output" + std::string(kLoopbackSuffix);
+    device.maxInputChannels = 2;
+    device.isDefaultInput = false;
+    device.isLoopback = true;
+    device.capture = "pulse:DEVICE=@DEFAULT_MONITOR@";
+    devices.push_back(std::move(device));
+}
 #endif
 
 } // namespace
@@ -103,6 +149,10 @@ const char* toString(HostApiKind kind) noexcept {
 
 bool hasNativeChannelSelection(HostApiKind kind) noexcept {
     return kind == HostApiKind::Asio || kind == HostApiKind::CoreAudio;
+}
+
+bool hasNativeChannelSelection(const InputDevice& device) noexcept {
+    return device.capture.empty() && hasNativeChannelSelection(device.hostApi);
 }
 
 std::vector<InputDevice> listInputDevices(const PortAudioSession&) {
@@ -149,6 +199,9 @@ std::vector<InputDevice> listInputDevices(const PortAudioSession&) {
 
         devices.push_back(std::move(device));
     }
+#if defined(__APPLE__) || defined(__linux__)
+    addOutputs(devices, count);
+#endif
     return devices;
 }
 

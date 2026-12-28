@@ -311,9 +311,8 @@ int runDevices() {
                   << fixed1(device.defaultHighInputLatency * 1000.0) << " ms"
                   << (device.isDefaultInput ? ", default" : "")
                   << (device.isLoopback ? ", loopback" : "")
-                  << (takt4::audio::hasNativeChannelSelection(device.hostApi)
-                          ? ", native channel selection"
-                          : "")
+                  << (takt4::audio::hasNativeChannelSelection(device) ? ", native channel selection"
+                                                                      : "")
                   << ")\n";
         for (std::size_t c = 0; c < device.channelNames.size(); ++c) {
             std::cout << "       " << std::setw(2) << c + 1 << ": " << device.channelNames[c]

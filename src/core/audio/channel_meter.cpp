@@ -47,7 +47,6 @@ struct ChannelMeter::Impl {
     InputDevice device;
     int channels;
     double sampleRate;
-    PaStream* stream = nullptr;
 
     // Shared with the reader: sum of squares and peak per channel since the last read.
     std::vector<std::atomic<double>> sumSquares;
@@ -61,6 +60,7 @@ struct ChannelMeter::Impl {
     std::atomic<std::uint64_t> callbacks{0};
     std::atomic<std::uint64_t> framesIn{0};
     std::atomic<std::uint32_t> inputOverflows{0};
+    detail::DeviceStream stream; // last, so that it is closed before what its callback uses
 
     static int callback(const void* input, void* /*output*/, unsigned long frameCount,
                         const PaStreamCallbackTimeInfo* /*timeInfo*/,
@@ -113,26 +113,16 @@ ChannelMeter::ChannelMeter(const PortAudioSession& /*session*/, const InputDevic
     detail::HostStreamInfo hostInfo;
     detail::setupInputParameters(params, hostInfo, device, device.maxInputChannels, {}, -1.0);
 
-    const PaError err = Pa_OpenStream(&impl_->stream, &params, nullptr, rate,
-                                      paFramesPerBufferUnspecified, paNoFlag, &Impl::callback,
-                                      impl_.get());
+    const PaError err = impl_->stream.open(device, params, rate, &Impl::callback, impl_.get());
     if (err != paNoError) {
-        impl_->stream = nullptr;
         detail::throwPortAudioError("Pa_OpenStream failed", err);
     }
 }
 
-ChannelMeter::~ChannelMeter() {
-    if (impl_ && impl_->stream != nullptr) {
-        if (Pa_IsStreamActive(impl_->stream) == 1) {
-            Pa_AbortStream(impl_->stream);
-        }
-        Pa_CloseStream(impl_->stream);
-    }
-}
+ChannelMeter::~ChannelMeter() = default;
 
 void ChannelMeter::start() {
-    if (const PaError err = Pa_StartStream(impl_->stream); err != paNoError) {
+    if (const PaError err = impl_->stream.start(); err != paNoError) {
         detail::throwPortAudioError("Pa_StartStream failed", err);
     }
 }
@@ -141,13 +131,13 @@ void ChannelMeter::stop() {
     if (!running()) {
         return;
     }
-    if (const PaError err = Pa_StopStream(impl_->stream); err != paNoError) {
+    if (const PaError err = impl_->stream.stop(); err != paNoError) {
         detail::throwPortAudioError("Pa_StopStream failed", err);
     }
 }
 
 bool ChannelMeter::running() const noexcept {
-    return Pa_IsStreamActive(impl_->stream) == 1;
+    return impl_->stream.active() == 1;
 }
 
 const InputDevice& ChannelMeter::device() const noexcept {

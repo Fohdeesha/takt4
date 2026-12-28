@@ -166,7 +166,8 @@ jobs:
             launch: true
             # What the launch below needs: a screen to draw on, something to photograph it with,
             # and the X libraries Slint opens when it starts, which the runner image may lack.
-            apt: xvfb imagemagick libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libegl1 libgl1 libgl1-mesa-dri
+            # And a sound server, for "Hear what Linux plays".
+            apt: pulseaudio pulseaudio-utils libasound2-plugins xvfb imagemagick libxkbcommon-x11-0 libxcursor1 libxrandr2 libxi6 libegl1 libgl1 libgl1-mesa-dri
             cc: gcc-12
             cxx: g++-12
             app: build/linux/bin/takt4
@@ -345,6 +346,45 @@ jobs:
         if: matrix.realtime == 'report'
         continue-on-error: true
         run: ctest --preset ${{ matrix.preset }}-all -L realtime
+
+      # **What the computer plays, heard as an input**, the whole way through: a tone to the default
+      # output, and takt4's own entry for that output opened beside it. No other test can: it makes a
+      # sound, so it runs only where asked to. macOS asks somebody first, and on a runner nobody
+      # answers, so the answer is written where macOS keeps it, before anything has asked.
+      - name: Hear what the Mac plays
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        env:
+          TAKT4_TEST_HEAR_OUTPUT: 1
+        run: |
+          for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
+            for client in /bin/bash /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh \
+                          /usr/local/opt/runner/provisioner/provisioner "$PWD/build/macos/bin/takt4_tests"; do
+              sudo sqlite3 "$db" "insert or replace into access (service,client,client_type,auth_value,auth_reason,auth_version,indirect_object_identifier_type,indirect_object_identifier,flags) values ('kTCCServiceAudioCapture','$client',1,2,4,1,0,'UNUSED',0);"
+            done
+          done
+          sudo killall tccd || true
+          sleep 1
+          build/macos/bin/takt4_tests "what this computer plays*"
+          # A Mac before 14.2 has none of this and must still start takt4: nothing of it may be
+          # needed to load the program.
+          if nm -m build/macos/bin/takt4.app/Contents/MacOS/takt4 | grep -E 'ProcessTap|CATapDescription' | grep -v weak; then
+            echo "bound for good to what only macOS 14.2 has"; exit 1
+          fi
+
+      - name: Hear what Linux plays
+        if: matrix.preset == 'linux'
+        timeout-minutes: 5
+        env:
+          TAKT4_TEST_HEAR_OUTPUT: 1
+          XDG_RUNTIME_DIR: /tmp/hear
+        run: |
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=out
+          pactl set-default-sink out
+          build/linux/bin/takt4_tests "what this computer plays*"
+          pulseaudio --kill
 
       - name: Version banner
         run: ${{ matrix.app }} --version

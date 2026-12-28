@@ -11,10 +11,16 @@
 #include <pa_asio.h>
 #include <pa_win_wasapi.h>
 #elif defined(__APPLE__)
+#include "core/audio/output_tap.hpp"
+
 #include <pa_mac_core.h>
+#elif defined(__linux__)
+#include <pa_linux_alsa.h>
 #endif
 
 #include <array>
+#include <memory>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -31,6 +37,8 @@ struct HostStreamInfo {
 #elif defined(__APPLE__)
     PaMacCoreStreamInfo mac{};
     std::array<SInt32, 2> map{};
+#elif defined(__linux__)
+    PaAlsaStreamInfo alsa{};
 #endif
     void* pointer = nullptr; // what PaStreamParameters::hostApiSpecificStreamInfo gets
 };
@@ -46,6 +54,45 @@ void setupInputParameters(PaStreamParameters& params, HostStreamInfo& info,
                           const InputDevice& device, int channelCount,
                           std::span<const int> nativeSelectors, double suggestedLatency,
                           bool convertRate = false);
+
+/// The open stream of an `InputStream` or a `ChannelMeter`: PortAudio's, and each call here is the
+/// PortAudio call of that name — but for an output of a Mac heard as an input, which PortAudio
+/// cannot open (`OutputTap`).
+class DeviceStream {
+public:
+    DeviceStream() = default;
+    ~DeviceStream() { close(); }
+    DeviceStream(const DeviceStream&) = delete;
+    DeviceStream& operator=(const DeviceStream&) = delete;
+
+    /// Opens `device` with what `setupInputParameters` made of it. `paInvalidSampleRate` from an
+    /// output of a Mac that runs at another rate than `rate` by now, which `openedRate` then says.
+    /// An error of macOS's own is thrown, a PortAudioError with its words.
+    PaError open(const InputDevice& device, const PaStreamParameters& params, double rate,
+                 PaStreamCallback* callback, void* user);
+    double openedRate() const noexcept { return openedRate_; }
+    bool isOpen() const noexcept;
+    PaError start();
+    PaError abort();
+    PaError stop();
+    /// `Pa_IsStreamActive`: 1 running, 0 not, negative an error. 0 when nothing is open.
+    PaError active() const noexcept;
+    /// Aborts what is running, and closes. Errors here have nowhere useful to go.
+    void close() noexcept;
+    /// What the open stream says of itself; nothing where it says nothing.
+    struct Info {
+        double inputLatency = 0.0;
+        double sampleRate = 0.0;
+    };
+    std::optional<Info> info() const noexcept;
+
+private:
+    PaStream* stream_ = nullptr;
+    double openedRate_ = 0.0;
+#if defined(__APPLE__)
+    std::unique_ptr<OutputTap> tap_;
+#endif
+};
 
 /// The rate to open with: `requested` if > 0, else the device's default.
 double resolveSampleRate(const InputDevice& device, double requested) noexcept;

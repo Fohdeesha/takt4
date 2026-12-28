@@ -2,21 +2,26 @@
 #include "core/audio/devices.hpp"
 #include "core/audio/hop_meter.hpp"
 #include "core/audio/input_stream.hpp"
+#include "core/audio/playback_stream.hpp"
 #include "core/audio/portaudio_session.hpp"
 #include "core/audio/rates.hpp"
 #include "core/audio/stereo_check.hpp"
 #include "core/sandbox.hpp"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/matchers/catch_matchers_string.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -50,6 +55,16 @@ std::optional<InputDevice> bestInputDevice(const takt4::audio::PortAudioSession&
         }
     }
     return best;
+}
+
+/// Whether a test may play a sound: `TAKT4_TEST_HEAR_OUTPUT` is set.
+bool askedToPlayOutLoud() {
+#if defined(_WIN32)
+    std::size_t length = 0;
+    return getenv_s(&length, nullptr, 0, "TAKT4_TEST_HEAR_OUTPUT") == 0 && length > 1;
+#else
+    return std::getenv("TAKT4_TEST_HEAR_OUTPUT") != nullptr;
+#endif
 }
 
 } // namespace
@@ -182,6 +197,78 @@ TEST_CASE("the callback runs on a thread of its own while the window reads the s
     CHECK(sums.left == sums.right);
 }
 
+TEST_CASE("what this computer plays is heard through its output's own entry", "[audio][hardware]") {
+    // The whole path: a tone played to the default output, and every output that can be heard
+    // opened as an input. **Only where asked for** (CI's machines): a tone out of a rig's speakers
+    // is no test's to play.
+    if (!askedToPlayOutLoud()) {
+        SKIP("plays a tone out loud: set TAKT4_TEST_HEAR_OUTPUT=1 to run it");
+    }
+    const takt4::audio::PortAudioSession session;
+    const auto output = takt4::audio::defaultOutputDevice(session);
+    REQUIRE(output.has_value());
+    std::vector<float> tone(48000 * 6);
+    for (std::size_t i = 0; i < tone.size(); ++i) {
+        tone[i] = 0.25f * std::sin(static_cast<float>(i % 48000) * 440.0f * 6.2831853f / 48000.0f);
+    }
+
+    int entries = 0;
+    bool heard = false;
+    for (const InputDevice& device : takt4::audio::listInputDevices(session)) {
+        if (!device.isLoopback || device.maxInputChannels < 2) {
+            continue;
+        }
+        ++entries;
+        HopMeter meter;
+        InputStream stream(session, device, ChannelSelection::pair(0, 1), meter);
+        CHECK(stream.picker().mode() == PickMode::Software);
+        CHECK(stream.picker().streamChannelCount() == device.maxInputChannels);
+        const auto listenFor = [&](double seconds) {
+            float loudest = 0.0f;
+            const auto until =
+                std::chrono::steady_clock::now() + std::chrono::duration<double>(seconds);
+            while (std::chrono::steady_clock::now() < until) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                HopLevel level;
+                while (meter.pop(level)) {
+                    loudest = std::max(loudest, level.rms);
+                }
+            }
+            return loudest;
+        };
+        stream.start();
+        const float before = listenFor(1.5);
+        const auto idle = stream.counters();
+        takt4::audio::PlaybackStream player(session, *output, tone, 48000.0);
+        player.start();
+        (void)listenFor(1.0);
+        const auto from = stream.counters();
+        const float during = listenFor(2.0);
+        const auto to = stream.counters();
+        player.stop();
+        WARN(device.name << " (" << device.maxInputChannels << " ch, " << stream.sampleRate()
+                         << " Hz): before " << before << " with " << idle.callbacks
+                         << " callbacks, during " << during << ", " << to.framesIn - from.framesIn
+                         << " frames in 2 s, latency " << stream.inputLatencySeconds() * 1000.0
+                         << " ms");
+        if (during > 0.05f) {
+            heard = true;
+            CHECK(before < 0.001f);                                      // silence is silence
+            CHECK(during == Catch::Approx(0.25 / 1.41421).margin(0.02)); // and the tone, as played
+            CHECK(static_cast<double>(to.framesIn - from.framesIn) ==
+                  Catch::Approx(2.0 * stream.sampleRate()).epsilon(0.1));
+            CHECK_FALSE(to.ended);
+        }
+        stream.stop();
+        CHECK_FALSE(stream.running());
+        const std::uint64_t stopped = stream.counters().framesIn;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        CHECK(stream.counters().framesIn == stopped);
+    }
+    CHECK(entries > 0);
+    CHECK(heard);
+}
+
 TEST_CASE("the input device streams hops end to end", "[audio][hardware]") {
     // The live audio path on whatever this machine has: open a real device, pick its
     // last input, and check that a second of audio reaches the meter as hops, in order,
@@ -204,7 +291,7 @@ TEST_CASE("the input device streams hops end to end", "[audio][hardware]") {
     InputStreamOptions options;
     options.forceSoftwareSlice = forceSoftware;
     InputStream stream(session, *device, ChannelSelection::single(channel), meter, options);
-    const bool nativeExpected = !forceSoftware && takt4::audio::hasNativeChannelSelection(device->hostApi);
+    const bool nativeExpected = !forceSoftware && takt4::audio::hasNativeChannelSelection(*device);
     CHECK(stream.picker().mode() == (nativeExpected ? PickMode::Native : PickMode::Software));
     INFO("opened at " << stream.reportedSampleRate() << " Hz, input latency "
                       << stream.inputLatencySeconds() * 1000.0 << " ms");

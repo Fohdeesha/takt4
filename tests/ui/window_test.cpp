@@ -1096,7 +1096,10 @@ TEST_CASE("a channel is described by the driver's name for it where there is one
 
     CHECK(takt4::ui::describeDevice(device) == "ASIO / MOTU Pro Audio  (2 in)");
     device.isLoopback = true;
-    CHECK(takt4::ui::describeDevice(device) == "ASIO / MOTU Pro Audio  (2 in, loopback)");
+    device.name = "Speakers (Realtek) [Loopback]";
+    device.hostApiName = "Windows WASAPI";
+    CHECK(takt4::ui::describeDevice(device) ==
+          "Windows WASAPI / what Speakers (Realtek) is playing  (2 ch)");
 }
 
 TEST_CASE("the window comes up stopped, offering the machine's inputs", "[ui]") {
@@ -14839,6 +14842,15 @@ TEST_CASE(
     // Once said, kept until the level is back over -16, so a level at the edge does not flicker.
     CHECK_FALSE(quietNote(-17.0, true).empty());
     CHECK(quietNote(-15.9, true).empty());
+    // The computer's own sound has no gain to raise.
+    CHECK(quietNote(-22.4, false, true).ends_with("turn it up in the program playing it"));
+
+    // A Mac that was not allowed to: silence and no error. Not said at once, and never once
+    // anything at all has been heard.
+    using takt4::ui::unheardNote;
+    CHECK(unheardNote(149, false).empty());
+    CHECK(unheardNote(150, false).find("Screen & System Audio Recording") != std::string::npos);
+    CHECK(unheardNote(100000, true).empty());
 }
 
 TEST_CASE("an output set further ahead than a cue can go says how late its cues are", "[ui]") {

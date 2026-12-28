@@ -307,7 +307,8 @@ void publishGlobalMessages(MainWindow& window, const std::vector<OutputRow>& row
 
 /// What the device picker shows. The host API leads, because on Windows one interface
 /// appears under both ASIO and WASAPI and the two are not interchangeable: only the ASIO entry
-/// picks channels natively, and only the WASAPI one offers loopback.
+/// picks channels natively, and only the WASAPI one offers loopback. An output heard as an input is
+/// said in words, "what Speakers is playing".
 std::string describeDevice(const audio::InputDevice& device);
 
 /// What the channel picker shows, numbered from 1 as it is printed on the interface.
@@ -350,7 +351,13 @@ private:
 /// What the input's line says of a level under the model's (`MusicLevel`), or nothing. Said
 /// under -18 dBFS and, once said, until the level is back over -16, so a level at the edge does
 /// not flicker it; in whole decibels, so the line does not change with every tenth.
-std::string quietNote(std::optional<double> dbfs, bool said);
+/// `loopback` for an output heard as an input, which has no gain to raise.
+std::string quietNote(std::optional<double> dbfs, bool said, bool loopback = false);
+
+/// What a Mac's output heard as an input is said to be when `hops` have come and none held anything
+/// but silence, or nothing: macOS gives silence, and no error, to a program that was not allowed to
+/// record the computer's sound, and says to nobody that it did.
+std::string unheardNote(std::size_t hops, bool heard);
 
 /// The version as the status bar's corner shows it, on two lines: the version, and under it
 /// "release" for a release or "dev" for a build between releases.

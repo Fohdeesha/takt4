@@ -25,7 +25,6 @@ struct InputStream::Impl {
     double sampleRate;
     InputPipeline pipeline;
     detail::HostStreamInfo hostInfo;
-    PaStream* stream = nullptr;
     double inputLatency = 0.0;
     double reportedSampleRate = 0.0;
 
@@ -38,6 +37,8 @@ struct InputStream::Impl {
     CallbackClock clock;
     /// And of how long each took, against its buffer's time: see `takeLoad`.
     CallbackLoad load;
+    /// Last, so that it is closed first: its callback uses everything above.
+    detail::DeviceStream stream;
 
     static int callback(const void* input, void* /*output*/, unsigned long frameCount,
                         const PaStreamCallbackTimeInfo* /*timeInfo*/,
@@ -104,13 +105,7 @@ InputStream::InputStream(const PortAudioSession& /*session*/, const InputDevice&
         detail::setupInputParameters(params, impl_->hostInfo, device, picker.streamChannelCount(),
                                      picker.nativeSelectors(), options.suggestedLatency,
                                      convertRate);
-        const PaError opened = Pa_OpenStream(&impl_->stream, &params, nullptr, atRate,
-                                             paFramesPerBufferUnspecified, paNoFlag,
-                                             &Impl::callback, impl_.get());
-        if (opened != paNoError) {
-            impl_->stream = nullptr;
-        }
-        return opened;
+        return impl_->stream.open(device, params, atRate, &Impl::callback, impl_.get());
     };
 
     const bool asio = device.hostApi == HostApiKind::Asio;
@@ -152,28 +147,30 @@ InputStream::InputStream(const PortAudioSession& /*session*/, const InputDevice&
         convertRate = true;
         err = openAt(rate);
     }
+    // And an output heard as an input, whose rate the program playing on it may have changed since.
+    if (!device.capture.empty() && err == paInvalidSampleRate && options.sampleRate <= 0.0 &&
+        impl_->stream.openedRate() > 0.0) {
+        rate = impl_->stream.openedRate();
+        err = openAt(rate);
+    }
     if (err != paNoError) {
         detail::throwPortAudioError("Pa_OpenStream failed", err);
     }
     impl_->reportedSampleRate = rate;
-    if (const PaStreamInfo* info = Pa_GetStreamInfo(impl_->stream); info != nullptr) {
+    if (const auto info = impl_->stream.info()) {
         impl_->inputLatency = info->inputLatency;
         impl_->reportedSampleRate = info->sampleRate;
     }
 }
 
 InputStream::~InputStream() {
-    if (impl_ && impl_->stream != nullptr) {
-        // Errors here have nowhere useful to go; the stream is being torn down anyway.
-        if (Pa_IsStreamActive(impl_->stream) == 1) {
-            Pa_AbortStream(impl_->stream);
-        }
-        Pa_CloseStream(impl_->stream);
+    if (impl_) {
+        impl_->stream.close();
     }
 }
 
 void InputStream::start() {
-    if (const PaError err = Pa_StartStream(impl_->stream); err != paNoError) {
+    if (const PaError err = impl_->stream.start(); err != paNoError) {
         detail::throwPortAudioError("Pa_StartStream failed", err);
     }
 }
@@ -188,7 +185,7 @@ void InputStream::stop() {
     // a wait with no timeout — so a driver wedged in there holds whichever thread called this.
     // That is why `engine::LiveTracker` calls it on its audio thread, having `detach`ed the stream
     // first on its own, and waits only as long as it chooses.
-    if (const PaError err = Pa_AbortStream(impl_->stream); err != paNoError) {
+    if (const PaError err = impl_->stream.abort(); err != paNoError) {
         detail::throwPortAudioError("Pa_AbortStream failed", err);
     }
 }
@@ -207,7 +204,7 @@ InputStream InputStream::withoutDriver(const InputDevice& device, const ChannelS
 }
 
 void InputStream::deliver(const float* input, unsigned long frames, bool overflowed) noexcept {
-    if (impl_->stream != nullptr) {
+    if (impl_->stream.isOpen()) {
         return; // a driver feeds this one, and a callback has one caller at a time
     }
     (void)Impl::callback(input, nullptr, frames, nullptr,
@@ -215,7 +212,7 @@ void InputStream::deliver(const float* input, unsigned long frames, bool overflo
 }
 
 bool InputStream::running() const noexcept {
-    return impl_->stream != nullptr && Pa_IsStreamActive(impl_->stream) == 1;
+    return impl_->stream.active() == 1;
 }
 
 void InputStream::detach() noexcept {
@@ -262,7 +259,7 @@ InputStreamCounters InputStream::counters() const noexcept {
     c.inputOverflows = impl_->inputOverflows.load(std::memory_order_relaxed);
     c.samplesRepaired = impl_->pipeline.samplesRepaired();
     addClockReading(c, impl_->clock.read(), CallbackClock::steadyNanos());
-    c.ended = impl_->stream != nullptr && Pa_IsStreamActive(impl_->stream) == 0;
+    c.ended = impl_->stream.isOpen() && impl_->stream.active() == 0;
     return c;
 }
 

@@ -1670,8 +1670,7 @@ void WindowController::refreshDevices(const settings::MachineSettings& remembere
         // round a busy interface, not as the normal path), then a host API that can pick
         // channels natively, then the machine's own default input, then the most inputs.
         const auto rank = [](const audio::InputDevice& device) {
-            return std::make_tuple(!device.isLoopback,
-                                   audio::hasNativeChannelSelection(device.hostApi),
+            return std::make_tuple(!device.isLoopback, audio::hasNativeChannelSelection(device),
                                    device.isDefaultInput, device.maxInputChannels);
         };
         chosen = 0;
@@ -2354,6 +2353,8 @@ void WindowController::SessionHost::inputOpened() {
     window->stereoProblem_.clear();
     (void)window->clearTrouble(StatusLine::Trouble::Stereo);
     window->musicLevel_.reset();
+    window->hopsSinceOpened_ = 0;
+    window->soundSinceOpened_ = false;
     window->inputTroubleShown_ = {};
     window->publishInputTrouble();
 }
@@ -2470,7 +2471,13 @@ void WindowController::superviseInput(const audio::InputWatchdog::Reading& readi
         engine.activations().samplesRepaired() +
         (tracker_.stream() != nullptr ? tracker_.stream()->counters().samplesRepaired : 0);
     trouble.stereo = stereoProblem_;
-    trouble.quiet = quietNote(musicLevel_.dbfs(), !inputTroubleShown_.quiet.empty());
+    const bool loopback = openedInput() != nullptr && openedInput()->device.isLoopback;
+    trouble.quiet = quietNote(musicLevel_.dbfs(), !inputTroubleShown_.quiet.empty(), loopback);
+#if defined(__APPLE__)
+    if (loopback) {
+        trouble.unheard = unheardNote(hopsSinceOpened_, soundSinceOpened_);
+    }
+#endif
     if (trouble != inputTroubleShown_) {
         inputTroubleShown_ = trouble;
         publishInputTrouble();
@@ -2491,6 +2498,9 @@ void WindowController::publishInputTrouble() {
     }
     if (!trouble.quiet.empty()) {
         parts.push_back(trouble.quiet); // and the other: the gain
+    }
+    if (!trouble.unheard.empty()) {
+        parts.push_back(trouble.unheard);
     }
     if (trouble.overflows != 0) {
         parts.push_back(counted(trouble.overflows, "input overflow", "input overflows",
@@ -5501,6 +5511,8 @@ void WindowController::publishLevels() {
         loudest = std::max(loudest, level.rms);
         peak = std::max(peak, level.peak);
         musicLevel_.hop(level.rms);
+        ++hopsSinceOpened_;
+        soundSinceOpened_ = soundSinceOpened_ || level.peak > 0.0f;
     }
     peak_ = std::max(peak, peak_ * kPeakDecay);
     if (loudest < 0.0f) {

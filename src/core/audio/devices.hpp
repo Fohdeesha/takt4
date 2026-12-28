@@ -28,6 +28,10 @@ const char* toString(HostApiKind kind) noexcept;
 /// channels, or have to open every channel and slice in software.
 bool hasNativeChannelSelection(HostApiKind kind) noexcept;
 
+struct InputDevice;
+/// The same of one device: a Mac's outputs heard as inputs come whole.
+bool hasNativeChannelSelection(const InputDevice& device) noexcept;
+
 /// One input-capable device as PortAudio reports it.
 struct InputDevice {
     int index = -1;         // PaDeviceIndex; valid only while the session that listed it lives
@@ -40,14 +44,25 @@ struct InputDevice {
     double defaultLowInputLatency = 0.0;  // seconds
     double defaultHighInputLatency = 0.0; // seconds
     bool isDefaultInput = false;          // the host API's default input device
-    bool isLoopback = false;              // WASAPI: an output endpoint captured as input
+    /// What one of this computer's outputs is playing, heard as an input: WASAPI's own loopback
+    /// of it, or an entry takt4 adds (`capture`).
+    bool isLoopback = false;
+    /// What such an entry is opened by where PortAudio does not list it itself, and empty for
+    /// every device it does: on a Mac the output's Core Audio UID (`detail::OutputTap`), on Linux
+    /// an ALSA name that reaches the sound server's monitor of its default output. `index` is past
+    /// PortAudio's own then, and names nothing to it.
+    std::string capture;
     /// Driver-reported channel names where the host API has them (ASIO, CoreAudio);
     /// otherwise empty. When present there is one per input channel.
     std::vector<std::string> channelNames;
 };
 
+/// What `listInputDevices` puts after an output's name, as PortAudio does for WASAPI's.
+inline constexpr std::string_view kLoopbackSuffix = " [Loopback]";
+
 /// Every device with at least one input channel, across all initialised host APIs, in
-/// PortAudio's device order. Throws PortAudioError.
+/// PortAudio's device order, and after them the outputs that can be heard as inputs where
+/// PortAudio does not list those (`InputDevice::capture`). Throws PortAudioError.
 ///
 /// PortAudio loads every ASIO driver once at initialisation to read its channel layout
 /// and names. A single-client driver that another application holds open may refuse

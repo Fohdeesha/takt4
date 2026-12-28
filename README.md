@@ -2,7 +2,7 @@
 
 ![takt4's main window, tracking a track at 128 BPM and sending it to Link, two MIDI clocks and OSC, beside the rule editor with a Resolume clip rule open](docs/screenshot.png)
 
-takt4 listens to incoming audio (WASAPI, ASIO, Core Audio, ALSA, JACK), finds the beat, downbeat and tempo (or takes them from an Ableton Link session, a MIDI clock or the DJ's CDJs), and sends them to the rest of
+takt4 listens to incoming audio (WASAPI, ASIO, Core Audio, ALSA, JACK) or to whatever the computer itself is playing, finds the beat, downbeat and tempo (or takes them from an Ableton Link session, a MIDI clock or the DJ's CDJs), and sends them to the rest of
 your rig: **Ableton Link, OSC, MIDI clock, MIDI notes and Art-Net (DMX)**. Plus optional built in triggers to fire clips,
 cues, notes, lights, lasers etc exactly on time with whatever audio you feed it. No manual tapping, locks on to new songs automatically
 
@@ -12,7 +12,7 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 
 - **Windows 10 or 11**: `takt4.exe`, plus the latest [Visual C++ Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe). Not code-signed: if Windows "protected your PC", click **More info**, then **Run anyway**
 - **macOS 12 or later**, Intel or Apple Silicon: `takt4-macos.zip`. Unzip and open **takt4**. Not notarized: the first time, macOS won't open it. Go to **System Settings > Privacy & Security** and click **Open Anyway**. Allow the microphone (your audio input) and the local network (Link, OSC, Art-Net) when asked
-- **Linux x86_64**, Ubuntu 22.04, Debian 12 or newer: `takt4-linux-x86_64.tar.gz`. Unpack and run `takt4`. Needs `sudo apt install libasound2 libjack-jackd2-0 libfontconfig1 libfreetype6` (or your distro's equivalent; PipeWire's JACK works). **import** and **export** need `zenity`, or `kdialog` on KDE
+- **Linux x86_64**, Ubuntu 22.04, Debian 12 or newer: `takt4-linux-x86_64.tar.gz`. Unpack and run `takt4`. Needs `sudo apt install libasound2 libasound2-plugins libjack-jackd2-0 libfontconfig1 libfreetype6` (or your distro's equivalent; PipeWire's JACK works). **import** and **export** need `zenity`, or `kdialog` on KDE
 - The Mac and Linux builds are new and haven't been tried on real hardware yet
 
 ## Quick start
@@ -21,6 +21,15 @@ From the **[latest release](https://github.com/Fohdeesha/takt4/releases/latest)*
 2. Give it a few bars. It says **locked** when it's sure, and nothing goes out to the rig until then. Until it hears a beat it says **no beat**, so an intro, a pad, a crowd or someone talking doesn't set anything off. A busy track can keep it there a few seconds longer: **tap** or **downbeat** tells it there is a beat
 3. Under **outputs**, tick **Link**, or click **add output** and pick its **protocol**: OSC, MIDI, MIDI clock or Art-Net (DMX)
 4. (optional) In the **triggers** row, click **add a rule**. Pick a ready-made set from **select a preset**, or build your own.
+
+## Hearing the computer's own sound
+
+Music and takt4 on the same computer? No virtual cable needed. In the input list, pick the one that says **what ... is playing**:
+
+- **Windows**: there's one for every output. A program playing over ASIO goes past Windows and can't be heard this way: switch it to WASAPI, or use your interface's own loopback inputs if it has them
+- **macOS 14.2 or later**: one for every output too. The first time, macOS asks if takt4 may record the computer's audio: allow it
+- **Linux** (PulseAudio or PipeWire): **what the default output is playing**
+- DJ controller with the headphones on 3 + 4? Pick **In 1 + 2**, the master
 
 ## If the audio stops
 

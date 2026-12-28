@@ -28,6 +28,8 @@
   <true/>
   <key>NSMicrophoneUsageDescription</key>
   <string>takt4 listens to the audio input you choose, to find the beat.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>takt4 listens to what this Mac is playing, when you pick that as its input, to find the beat.</string>
   <key>NSLocalNetworkUsageDescription</key>
   <string>takt4 sends the beat to Ableton Link, OSC and Art-Net on your network.</string>
 </dict>

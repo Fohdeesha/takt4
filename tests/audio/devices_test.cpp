@@ -29,8 +29,16 @@ TEST_CASE("Input devices enumerate consistently", "[audio]") {
         if (!device.channelNames.empty()) {
             CHECK(device.channelNames.size() == static_cast<std::size_t>(device.maxInputChannels));
         }
+        // WASAPI lists its outputs as inputs itself; a Mac's and Linux's are takt4's own entries,
+        // and nothing else is one.
         if (device.isLoopback) {
-            CHECK(device.hostApi == HostApiKind::Wasapi);
+            CHECK((device.hostApi == HostApiKind::Wasapi) == device.capture.empty());
+            CHECK(device.name.ends_with(takt4::audio::kLoopbackSuffix));
+            CHECK_FALSE(takt4::audio::hasNativeChannelSelection(device));
+            // Found again by the name it is saved under, beside an input of the same interface.
+            CHECK(takt4::audio::findInput(devices, device.name, device.hostApiName).has_value());
+        } else {
+            CHECK(device.capture.empty());
         }
         if (device.hostApi == HostApiKind::Asio) {
             // PortAudio reads the names from the driver when it loads it; a driver that
@@ -49,6 +57,13 @@ TEST_CASE("Host API kinds are named and classified", "[audio]") {
     CHECK_FALSE(takt4::audio::hasNativeChannelSelection(HostApiKind::Alsa));
     CHECK_FALSE(takt4::audio::hasNativeChannelSelection(HostApiKind::Jack));
     CHECK_FALSE(takt4::audio::hasNativeChannelSelection(HostApiKind::Other));
+
+    // A Mac's output heard as an input comes whole, on a host API that otherwise picks.
+    takt4::audio::InputDevice output;
+    output.hostApi = HostApiKind::CoreAudio;
+    CHECK(takt4::audio::hasNativeChannelSelection(output));
+    output.capture = "BuiltInSpeakerDevice";
+    CHECK_FALSE(takt4::audio::hasNativeChannelSelection(output));
 }
 
 TEST_CASE("an input Windows renamed when it came back on another port is found by its own name",

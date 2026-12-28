@@ -20,6 +20,20 @@ std::string spoken(std::chrono::milliseconds limit) {
                                      : std::to_string(limit.count()) + " ms";
 }
 
+/// What became of an open the driver never answered. An output of a Mac heard as an input has
+/// macOS ask, the first time, and the open waits for the answer: that is not a fault, and what to
+/// do about it is on another part of the screen.
+std::string unanswered(const audio::InputDevice& device, std::chrono::milliseconds limit) {
+    std::string said = device.name + " did not answer within " + spoken(limit) + " of being opened";
+#if defined(__APPLE__)
+    if (!device.capture.empty()) {
+        said += ". If macOS is asking whether takt4 may record this computer's audio, allow it, "
+                "then press START again";
+    }
+#endif
+    return said;
+}
+
 } // namespace
 
 struct LiveTracker::OpenSlot {
@@ -334,8 +348,7 @@ void LiveTracker::start(const audio::InputDevice& device,
     if (!opened) {
         giveUp(*slot);
         engine_->stop();
-        throw audio::DriverNotAnswering(device.name + " did not answer within " +
-                                        spoken(limits_.open) + " of being opened");
+        throw audio::DriverNotAnswering(unanswered(device, limits_.open));
     }
     {
         const std::lock_guard<std::mutex> lock(slot->mutex);
@@ -375,8 +388,7 @@ LiveTracker::Progress LiveTracker::pollStart(std::string& error) {
         // Given up on, as `start` gives up: the driver holds the thread until it answers.
         opening_->ticket.abandon();
         giveUp(*opening_->slot);
-        error = opening_->device.name + " did not answer within " + spoken(limits_.open) +
-                " of being opened";
+        error = unanswered(opening_->device, limits_.open);
         opening_.reset();
         engine_->stop();
         return Progress::Failed;

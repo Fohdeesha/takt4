@@ -275,6 +275,12 @@ target_link_libraries(takt4_core
     takt4::warnings
 )
 
+# What an output of this Mac is playing, heard as an input: Objective-C++, as Core Audio's taps are.
+if(APPLE)
+  target_sources(takt4_core PRIVATE audio/output_tap.hpp audio/output_tap_mac.mm)
+  target_link_libraries(takt4_core PRIVATE "-framework CoreAudio" "-framework Foundation")
+endif()
+
 if(WIN32)
   target_compile_definitions(takt4_core
     PUBLIC

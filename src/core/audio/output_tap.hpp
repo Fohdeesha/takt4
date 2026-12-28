@@ -1,0 +1,60 @@
+#pragma once
+
+// macOS only: what an output of this Mac is playing, heard as an input. Internal to core/audio —
+// `listInputDevices` lists the outputs and `detail::DeviceStream` opens one, so nothing else knows
+// that such an input is not PortAudio's.
+
+#include <portaudio.h>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace takt4::audio::detail {
+
+/// An output that can be heard.
+struct TappableOutput {
+    std::string uid;  // Core Audio's own id for the device, the same after a restart
+    std::string name; // as PortAudio names it
+    int channels = 0;
+    double sampleRate = 0.0;
+};
+
+/// Every output of this Mac. None before macOS 14.2, which has no way to hear one.
+std::vector<TappableOutput> tappableOutputs();
+
+/// A Core Audio process tap of everything one output plays, read through a private aggregate
+/// device: PortAudio has no way to open one, and Windows' loopback, which it does open, is the
+/// same thing there. What plays is heard as before; nothing is muted or routed elsewhere.
+///
+/// **The first one ever makes macOS ask whether takt4 may record the computer's sound, and holds
+/// the constructor until it is answered** — so it is only ever built on the audio thread, whose
+/// callers wait as long as they choose (`AudioThread`). Refused, every call still succeeds and
+/// what comes is silence: macOS does not say which.
+class OutputTap {
+public:
+    /// Throws PortAudioError. `callback` is called as PortAudio calls one, with every channel of
+    /// the output interleaved, no output, no time info and no flags.
+    OutputTap(const std::string& uid, PaStreamCallback* callback, void* user);
+    ~OutputTap(); // stops
+
+    OutputTap(const OutputTap&) = delete;
+    OutputTap& operator=(const OutputTap&) = delete;
+
+    int channels() const noexcept;
+    /// The rate the output runs at now, which may not be the one it was listed with.
+    double sampleRate() const noexcept;
+    double inputLatency() const noexcept; // seconds: one buffer
+
+    void start(); // throws PortAudioError
+    void stop() noexcept;
+    /// Started, and buffers still coming. They come whether or not anything plays, so when they
+    /// stop the output has gone, or runs at another rate now: it has to be opened again.
+    bool active() const noexcept;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
+} // namespace takt4::audio::detail

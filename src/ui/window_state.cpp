@@ -509,13 +509,24 @@ std::optional<double> MusicLevel::dbfs() const noexcept {
     return 10.0 * std::log10(power_);
 }
 
-std::string quietNote(std::optional<double> dbfs, bool said) {
+std::string quietNote(std::optional<double> dbfs, bool said, bool loopback) {
     if (!dbfs || !(*dbfs < (said ? -16.0 : -18.0))) {
         return {};
     }
     return "the music is at " + std::to_string(std::lround(*dbfs)) +
            " dB RMS, under the -17 to -9 the beat model learned on, so it locks slower "
-           "\xE2\x80\x94 raise the input's gain";
+           "\xE2\x80\x94 " +
+           (loopback ? "turn it up in the program playing it" : "raise the input's gain");
+}
+
+std::string unheardNote(std::size_t hops, bool heard) {
+    // Three seconds of the network's 20 ms: the first moments of an input are often empty.
+    if (heard || hops < 150) {
+        return {};
+    }
+    return "only silence so far \xE2\x80\x94 if something is playing, allow takt4 in System "
+           "Settings "
+           "> Privacy & Security > Screen & System Audio Recording, then stop and start";
 }
 
 void publishTimingView(MainWindow& window, const TimingView& view) {
@@ -719,12 +730,18 @@ void publishGlobalMessages(MainWindow& window, const std::vector<OutputRow>& row
 }
 
 std::string describeDevice(const audio::InputDevice& device) {
-    std::string text = device.hostApiName + " / " + device.name + "  (" +
-                       std::to_string(device.maxInputChannels) + " in";
     if (device.isLoopback) {
-        text += ", loopback";
+        // In words: "loopback" was all that said the computer's own sound can be followed, to
+        // somebody looking for a way to and installing a virtual cable for it.
+        std::string_view output = device.name;
+        if (output.ends_with(audio::kLoopbackSuffix)) {
+            output.remove_suffix(audio::kLoopbackSuffix.size());
+        }
+        return device.hostApiName + " / what " + std::string(output) + " is playing  (" +
+               std::to_string(device.maxInputChannels) + " ch)";
     }
-    return text + ")";
+    return device.hostApiName + " / " + device.name + "  (" +
+           std::to_string(device.maxInputChannels) + " in)";
 }
 
 std::string describeChannel(const audio::InputDevice& device, int channel) {

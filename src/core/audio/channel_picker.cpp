@@ -20,8 +20,8 @@ const char* toString(PickMode mode) noexcept {
 ChannelPicker::ChannelPicker(const InputDevice& device, const ChannelSelection& selection,
                              bool allowNative)
     : selection_(selection),
-      mode_(allowNative && hasNativeChannelSelection(device.hostApi) ? PickMode::Native
-                                                                      : PickMode::Software),
+      mode_(allowNative && hasNativeChannelSelection(device) ? PickMode::Native
+                                                             : PickMode::Software),
       streamChannels_(0) {
     if (selection.count != 1 && selection.count != 2) {
         throw std::invalid_argument("channel selection must name one or two channels");

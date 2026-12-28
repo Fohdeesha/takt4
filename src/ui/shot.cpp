@@ -244,7 +244,7 @@ std::string fillPickers(MainWindow& window) {
         for (const audio::InputDevice& device : found) {
             devices->push_back(slint::SharedString(describeDevice(device)));
             if (chosen == nullptr && !device.isLoopback &&
-                audio::hasNativeChannelSelection(device.hostApi)) {
+                audio::hasNativeChannelSelection(device)) {
                 chosen = &device;
             }
         }
