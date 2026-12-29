@@ -43,6 +43,7 @@ void InputPipeline::process(const float* interleaved, std::size_t frames, Arriva
                                static_cast<double>(lost.sinceFrame) * toHopClock);
     }
 
+    const float gain = gainLinear_.load(std::memory_order_relaxed);
     while (frames > 0) {
         const std::size_t take = std::min(frames, mono_.size());
         picker_.pickMono(interleaved, take, mono_.data());
@@ -52,6 +53,8 @@ void InputPipeline::process(const float* interleaved, std::size_t frames, Arriva
             if (!std::isfinite(mono_[i])) {
                 mono_[i] = 0.0f;
                 ++repaired;
+            } else if (gain != 1.0f) {
+                mono_[i] *= gain;
             }
         }
         if (repaired != 0) {

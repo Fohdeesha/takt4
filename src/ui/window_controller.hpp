@@ -143,6 +143,11 @@ public:
     /// alone, or the pair a single input is in (2026-09-28).
     void setMono(bool mono);
     bool mono() const noexcept { return mono_; }
+    /// Software input gain in dB (`audio::kMinInputGainDb` to `audio::kMaxInputGainDb`). Live
+    /// while listening to audio; saved in `MachineSettings`.
+    void setInputGainDb(double db);
+    void setInputGainTyped(const std::string& text);
+    double inputGainDb() const noexcept { return inputGainDb_; }
     /// What START opens on the device picked: the pair the channel is in, unless mono is ticked
     /// or the device has no second input to pair it with.
     audio::ChannelSelection selection() const;
@@ -1031,6 +1036,8 @@ private:
     int channel_ = 0;
     /// See `setMono`.
     bool mono_ = false;
+    /// See `setInputGainDb`.
+    double inputGainDb_ = 0.0;
     /// See `superviseStereo`: its check, and what it last said — empty while the pair is fine.
     audio::StereoCheck stereoCheck_;
     std::string stereoProblem_;

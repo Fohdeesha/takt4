@@ -1,5 +1,6 @@
 #pragma once
 
+#include "core/audio/input_pipeline.hpp"
 #include "core/dmx/fixture.hpp"
 #include "core/fixtures/fixture_profile.hpp"
 #include "core/output/output_target.hpp"
@@ -56,6 +57,9 @@ struct MachineSettings {
     /// what the model was trained on, and which measured as well as the better side alone and
     /// better on downbeats (`tools/refeval/stereo.py`).
     bool mono = false;
+    /// Software input gain in dB (`audio::kMinInputGainDb` to `audio::kMaxInputGainDb`), applied
+    /// to the picked mono feed before resampling. Machine-local like the interface and channel.
+    double inputGainDb = 0.0;
     /// Read from a file written before there was a choice — a `channel` and no `mono` — which is
     /// taken as the stereo pair that input is in, and said so once by the window. Never written.
     bool stereoFromMono = false;
@@ -382,9 +386,9 @@ struct Loaded {
 /// more whenever a key or a name is added** that an older takt4 would lose or not read: a field,
 /// or a trigger, effect, role or kind spelled in the file. 4 since 1.8.0's `phraseBars` and
 /// `ruleRemoteFolded`, which went out as 3 — so a 1.7 takt4 took such a file for its own, and
-/// its save left them out. 5 since `startListening` and `eventLog`. The keys of each format are
-/// pinned in a test (settings_test.cpp).
-inline constexpr int kFormatVersion = 5;
+/// its save left them out. 5 since `startListening` and `eventLog`. 6 since `inputGainDb`. The
+/// keys of each format are pinned in a test (settings_test.cpp).
+inline constexpr int kFormatVersion = 6;
 
 /// `load`, saying what happened. Never throws.
 Loaded loadChecked(const std::filesystem::path& path);

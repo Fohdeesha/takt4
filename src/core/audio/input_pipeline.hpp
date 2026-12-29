@@ -8,12 +8,31 @@
 #include "core/audio/stereo_check.hpp"
 #include "core/rt/published.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
 
 namespace takt4::audio {
+
+/// Software input gain bounds, in decibels: −24 dB to attenuate a hot feed, +36 dB to bring a
+/// quiet virtual bus or line input up into the −17 to −9 dB RMS range the beat model learned on.
+inline constexpr double kMinInputGainDb = -24.0;
+inline constexpr double kMaxInputGainDb = 36.0;
+
+inline double clampInputGainDb(double db) noexcept {
+    if (!std::isfinite(db)) {
+        return 0.0;
+    }
+    return std::clamp(db, kMinInputGainDb, kMaxInputGainDb);
+}
+
+inline float gainDbToLinear(double db) noexcept {
+    const double clamped = clampInputGainDb(db);
+    return clamped == 0.0 ? 1.0f : static_cast<float>(std::pow(10.0, clamped / 20.0));
+}
 
 /// When a buffer arrived, for stamping what it carries with when it was heard
 /// (`HopProcessor::beginBuffer`): the moment, in nanoseconds on `std::chrono::steady_clock`, and
@@ -55,6 +74,15 @@ public:
     const ChannelPicker& picker() const noexcept { return picker_; }
     double inputRate() const noexcept { return resampler_.inputRate(); }
 
+    /// Software input gain applied to the picked mono signal before resampling, in decibels
+    /// (`kMinInputGainDb` to `kMaxInputGainDb`). Safe to call from any thread while `process` runs.
+    void setGainDb(double db) noexcept {
+        const double clamped = clampInputGainDb(db);
+        gainDb_.store(clamped, std::memory_order_relaxed);
+        gainLinear_.store(gainDbToLinear(clamped), std::memory_order_relaxed);
+    }
+    double gainDb() const noexcept { return gainDb_.load(std::memory_order_relaxed); }
+
     /// Delay from a device sample arriving to it being part of a hop, in input frames,
     /// not counting the hop being filled: the resampler's hold-back.
     std::size_t inputDelayFrames() const noexcept { return resampler_.inputDelayFrames(); }
@@ -84,6 +112,8 @@ private:
     HopAccumulator hops_;
     std::vector<float> mono_; // one chunk of picked mono at the input rate
 
+    std::atomic<double> gainDb_{0.0};
+    std::atomic<float> gainLinear_{1.0f};
     std::atomic<std::uint64_t> framesIn_{0};
     std::atomic<std::uint64_t> samplesOut_{0};
     std::atomic<std::uint64_t> hopsOut_{0};

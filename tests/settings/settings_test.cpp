@@ -45,6 +45,7 @@ TEST_CASE("settings survive a round trip through the file's text", "[settings]")
     in.machine.deviceName = "MOTU Pro Audio";
     in.machine.hostApiName = "ASIO";
     in.machine.channel = 6;
+    in.machine.inputGainDb = 12.0;
     in.machine.midiControlPort = "MOTU Pro Audio Midi In 1";
     in.machine.midiBindings = {"note 36 ch 10 -> tap", "cc 64 ch 1 -> lock",
                                "cc 21 ch 1 -> rule/drop/enable"};
@@ -95,6 +96,14 @@ TEST_CASE("settings survive a round trip through the file's text", "[settings]")
     CHECK(out.machine.deviceName == in.machine.deviceName);
     CHECK(out.machine.hostApiName == in.machine.hostApiName);
     CHECK(out.machine.channel == 6);
+    CHECK_THAT(out.machine.inputGainDb, WithinAbs(12.0, 1e-9));
+    CHECK_THAT(takt4::settings::fromJson(R"({"machine": {"inputGainDb": 99}})").machine.inputGainDb,
+               WithinAbs(takt4::audio::kMaxInputGainDb, 1e-9));
+    CHECK_THAT(
+        takt4::settings::fromJson(R"({"machine": {"inputGainDb": -99}})").machine.inputGainDb,
+        WithinAbs(takt4::audio::kMinInputGainDb, 1e-9));
+    CHECK_THAT(takt4::settings::fromJson(R"({"machine": {}})").machine.inputGainDb,
+               WithinAbs(0.0, 1e-9));
     CHECK(out.machine.midiClockPort.empty()); // a clock is an output now
     CHECK(out.machine.midiControlPort == in.machine.midiControlPort);
     CHECK(out.machine.midiBindings == in.machine.midiBindings);
@@ -483,6 +492,7 @@ TEST_CASE("settings write to a file and read back from it", "[settings]") {
     Settings in;
     in.machine.deviceName = "MOTU Pro Audio";
     in.machine.channel = 6;
+    in.machine.inputGainDb = 12.0;
     in.preset.link = true;
     // The directory does not exist yet; saving makes it.
     REQUIRE(takt4::settings::save(in, path));
@@ -491,6 +501,14 @@ TEST_CASE("settings write to a file and read back from it", "[settings]") {
     const Settings out = takt4::settings::load(path);
     CHECK(out.machine.deviceName == "MOTU Pro Audio");
     CHECK(out.machine.channel == 6);
+    CHECK_THAT(out.machine.inputGainDb, WithinAbs(12.0, 1e-9));
+    CHECK_THAT(takt4::settings::fromJson(R"({"machine": {"inputGainDb": 99}})").machine.inputGainDb,
+               WithinAbs(takt4::audio::kMaxInputGainDb, 1e-9));
+    CHECK_THAT(
+        takt4::settings::fromJson(R"({"machine": {"inputGainDb": -99}})").machine.inputGainDb,
+        WithinAbs(takt4::audio::kMinInputGainDb, 1e-9));
+    CHECK_THAT(takt4::settings::fromJson(R"({"machine": {}})").machine.inputGainDb,
+               WithinAbs(0.0, 1e-9));
     REQUIRE_FALSE(out.preset.outputs.empty());
     CHECK(out.preset.outputs.front().kind == takt4::output::OutputTarget::Kind::Link);
     CHECK(out.preset.outputs.front().enabled);
@@ -622,10 +640,10 @@ TEST_CASE("a settings file from a newer takt4 is read, and not saved over", "[se
     const TempDir dir;
     const std::filesystem::path file = dir.path() / "settings.json";
     const std::string newer =
-        R"({"version": 6, "machine": {"deviceName": "MOTU Pro Audio", "somethingNew": 7}})";
+        R"({"version": 7, "machine": {"deviceName": "MOTU Pro Audio", "somethingNew": 7}})";
     write(file, newer);
 
-    CHECK(takt4::settings::loadChecked(file).version == 6);
+    CHECK(takt4::settings::loadChecked(file).version == 7);
     const takt4::settings::Startup startup = takt4::settings::openAtStartup(file, file);
     // Read, as far as it is understood.
     CHECK(startup.settings.machine.deviceName == "MOTU Pro Audio");
@@ -636,7 +654,7 @@ TEST_CASE("a settings file from a newer takt4 is read, and not saved over", "[se
     CHECK(
         startup.notice.find("settings.json is from a newer takt4, so changes here are not saved by "
                             "themselves.") == 0);
-    CHECK(startup.notice.find("settings format 6") != std::string::npos);
+    CHECK(startup.notice.find("settings format 7") != std::string::npos);
     CHECK(startup.notice.find("SAVE saves them, and keeps that file beside the new one") !=
           std::string::npos);
     CHECK_FALSE(startup.bytes); // nothing known of it, so a SAVE does keep it
@@ -753,8 +771,8 @@ TEST_CASE("a settings file of this format or an older one opens to be saved as b
     CHECK(takt4::settings::loadChecked(file).version == takt4::settings::kFormatVersion);
     // 3 since the CDJs' card kept its hardware address and name, which a takt4 of format 2 would
     // leave out of what it saved; 4 since `phraseBars` and `ruleRemoteFolded`; 5 since
-    // `startListening` and `eventLog`.
-    CHECK(takt4::settings::kFormatVersion == 5);
+    // `startListening` and `eventLog`; 6 since `inputGainDb`.
+    CHECK(takt4::settings::kFormatVersion == 6);
 }
 
 namespace {
@@ -790,13 +808,14 @@ TEST_CASE("every key the settings file holds is one its format number says", "[s
     settings.preset.fixtures = {par};
     std::set<std::string> keys;
     keysOf(nlohmann::json::parse(takt4::settings::toJson(settings)), "", keys);
-    REQUIRE(takt4::settings::kFormatVersion == 5);
-    const std::set<std::string> format5 = {
+    REQUIRE(takt4::settings::kFormatVersion == 6);
+    const std::set<std::string> format6 = {
         "machine",
         "machine.channel",
         "machine.deviceName",
         "machine.eventLog",
         "machine.hostApiName",
+        "machine.inputGainDb",
         "machine.inputsFolded",
         "machine.midiBindings",
         "machine.midiClockInPort",
@@ -889,7 +908,7 @@ TEST_CASE("every key the settings file holds is one its format number says", "[s
         written += "        \"" + key + "\",\n";
     }
     INFO("the keys written:\n" << written);
-    CHECK(keys == format5);
+    CHECK(keys == format6);
 }
 
 TEST_CASE("a rig read from another folder is not given up for one that cannot be read there",
